@@ -1,0 +1,20 @@
+# --- Core AI & LLM ---
+google-genai>=0.3.0
+langchain-google-genai  # Пригодится для чейнов, если логика усложнится
+pydantic>=2.0           # Обязательно для валидации данных и тулзов
+
+# --- Google APIs Integration ---
+google-api-python-client
+google-auth-httplib2
+google-auth-oauthlib
+
+# --- Web Server & Async (Агент должен быть API-сервисом, а не CLI) ---
+fastapi
+uvicorn[standard]
+python-dotenv
+httpx                   # Асинхронные запросы
+
+# --- Utils ---
+loguru                  # Нормальное логирование вместо print/logging
+tenacity                # Ретраи (AI часто падает по таймаутам)
+pendulum                # Работа с датами и таймзонами (лучше чем datetime)
