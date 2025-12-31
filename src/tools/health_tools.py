@@ -1,5 +1,4 @@
 import os
-import json
 import pendulum
 from typing import Literal
 from pydantic import BaseModel, Field
@@ -9,45 +8,38 @@ from google.auth.transport.requests import Request
 from google_auth_oauthlib.flow import InstalledAppFlow
 from loguru import logger
 
-# Добавляем новые права доступа (Scopes)
-# ВАЖНО: Мы запрашиваем доступ к ФИЗИЧЕСКОЙ АКТИВНОСТИ и СНУ
 SCOPES = [
-    'https://www.googleapis.com/auth/calendar',  # Старый скоуп
-    'https://www.googleapis.com/auth/fitness.activity.read', # Шаги, спорт
-    'https://www.googleapis.com/auth/fitness.sleep.read'     # Сон
+    'https://www.googleapis.com/auth/calendar',
+    'https://www.googleapis.com/auth/fitness.activity.read',
+    'https://www.googleapis.com/auth/fitness.sleep.read'
 ]
 
 class HealthQuerySchema(BaseModel):
-    """Запрос данных о здоровье."""
     metric_type: Literal["steps", "sleep"] = Field(..., description="Тип данных: 'steps' (шаги) или 'sleep' (сон)")
     date: str = Field(..., description="Дата в формате YYYY-MM-DD")
 
 class GoogleFitManager:
     def __init__(self):
+        # Чтобы не зависеть от порядка импортов, читаем таймзону прямо при инициализации
+        self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Moscow")
         self.creds = self._authenticate()
         self.service = build('fitness', 'v1', credentials=self.creds)
 
     def _authenticate(self):
-        """Тот же метод аутентификации, но с обновленными SCOPES"""
         creds = None
         if os.path.exists('token.json'):
             creds = Credentials.from_authorized_user_file('token.json', SCOPES)
         
-        # Если токена нет или у него изменились SCOPES (а они изменились!), 
-        # нам нужно перелогиниться.
         if not creds or not creds.valid:
             if creds and creds.expired and creds.refresh_token:
                 try:
                     creds.refresh(Request())
                 except Exception:
-                    # Если обновить нельзя (например, новые скоупы), удаляем и заново
-                    if os.path.exists('token.json'):
-                        os.remove('token.json')
+                    if os.path.exists('token.json'): os.remove('token.json')
                     return self._authenticate()
             else:
                 flow = InstalledAppFlow.from_client_secrets_file('credentials.json', SCOPES)
                 creds = flow.run_local_server(port=0)
-            
             with open('token.json', 'w') as token:
                 token.write(creds.to_json())
         return creds
@@ -55,91 +47,125 @@ class GoogleFitManager:
     def get_data(self, args: dict):
         try:
             data = HealthQuerySchema(**args)
-            target_date = pendulum.parse(data.date)
+            target_date = pendulum.parse(data.date, tz=self.user_tz)
             
-            # Начало и конец дня в миллисекундах (Unix Epoch)
-            start_time = int(target_date.start_of('day').timestamp() * 1000)
-            end_time = int(target_date.end_of('day').timestamp() * 1000)
+            # Для шагов: строго текущий день
+            day_start = int(target_date.start_of('day').timestamp() * 1000)
+            day_end = int(target_date.end_of('day').timestamp() * 1000)
 
             if data.metric_type == "steps":
-                return self._get_steps(start_time, end_time)
+                return self._get_steps(day_start, day_end)
+            
             elif data.metric_type == "sleep":
-                return self._get_sleep(start_time, end_time)
+                # Окно сна: с 12:00 вчера до 12:00 сегодня
+                sleep_start = int(target_date.subtract(days=1).at(12, 0, 0).timestamp() * 1000)
+                sleep_end = int(target_date.at(12, 0, 0).timestamp() * 1000)
+                return self._get_sleep(sleep_start, sleep_end)
                 
         except Exception as e:
             logger.error(f"Health API Error: {e}")
             return {"status": "error", "message": str(e)}
 
     def _get_steps(self, start_ms, end_ms):
-        """Агрегация шагов (com.google.step_count.delta)"""
+        """Агрегация шагов"""
         body = {
             "aggregateBy": [{"dataTypeName": "com.google.step_count.delta"}],
-            "bucketByTime": {"durationMillis": end_ms - start_ms}, # Весь день одним куском
+            "bucketByTime": {"durationMillis": end_ms - start_ms},
             "startTimeMillis": start_ms,
             "endTimeMillis": end_ms
         }
-        response = self.service.users().dataset().aggregate(userId="me", body=body).execute()
-        
         try:
-            bucket = response['bucket'][0]
-            if not bucket['dataset'][0]['point']:
-                return {"status": "success", "steps": 0, "message": "Данных о шагах нет"}
+            response = self.service.users().dataset().aggregate(userId="me", body=body).execute()
+            bucket = response.get('bucket', [])[0]
+            point = bucket.get('dataset', [])[0].get('point')
+            if not point:
+                return "Данных о шагах нет (0 шагов)."
             
-            steps = bucket['dataset'][0]['point'][0]['value'][0]['intVal']
-            return {"status": "success", "steps": steps, "message": f"Шагов пройдено: {steps}"}
-        except (KeyError, IndexError):
-            return {"status": "success", "steps": 0, "message": "0 шагов"}
+            steps = point[0]['value'][0]['intVal']
+            return f"Шагов пройдено: {steps}"
+        except Exception:
+            return "0 шагов"
 
     def _get_sleep(self, start_ms, end_ms):
-        """Агрегация сна (com.google.sleep.segment)"""
-        # Для сна лучше брать диапазон пошире, так как сессия может начаться вчера
-        body = {
-            "aggregateBy": [{"dataTypeName": "com.google.sleep.segment"}],
-            "startTimeMillis": start_ms,
-            "endTimeMillis": end_ms
-        }
-        # Запрашиваем сессии
-        response = self.service.users().sessions().list(userId="me", activityType=72, startTime=os.getenv("START_ISO", None)).execute() 
-        # Activity Type 72 = Sleep
-        
-        # Упрощенная логика: берем сессии сессии сна, которые попали в этот день
-        # (Более сложная логика требует анализа сегментов внутри сессий)
-        
-        # В рамках MVP используем aggregate bucket по activity type
-        body = {
-            "aggregateBy": [{
-                "dataTypeName": "com.google.sleep.segment",
-            }],
-            "startTimeMillis": start_ms,
-            "endTimeMillis": end_ms
-        }
-        # Google Fit REST API для сна сложен, часто данные лежат в Sessions, а не в Dataset.
-        # Попробуем достать сессии напрямую.
-        
-        sessions_response = self.service.users().sessions().list(
-            userId="me", 
-            startTime=pendulum.from_timestamp(start_ms/1000).to_iso8601_string(),
-            endTime=pendulum.from_timestamp(end_ms/1000).to_iso8601_string(),
-            activityType=[72] # 72 = Sleep
-        ).execute()
+        """
+        Умная проверка сна с определением времени начала и конца.
+        """
+        # 1. Пробуем Sleep Segment (современный формат)
+        result = self._query_aggregate(start_ms, end_ms, "com.google.sleep.segment")
+        if result['minutes'] > 0:
+            return self._format_sleep(result, "Sleep Segment")
 
-        total_minutes = 0
-        for session in sessions_response.get('session', []):
-            # Считаем длительность
-            duration_ms = int(session['endTimeMillis']) - int(session['startTimeMillis'])
-            total_minutes += duration_ms / 1000 / 60
+        # 2. Если пусто — пробуем Activity Segment (устаревший формат)
+        result = self._query_aggregate(start_ms, end_ms, "com.google.activity.segment", filter_activity=72)
+        if result['minutes'] > 0:
+            return self._format_sleep(result, "Activity Segment")
+
+        return "Данных о сне не найдено (проверьте синхронизацию Google Fit)."
+
+    def _query_aggregate(self, start_ms, end_ms, data_type_name, filter_activity=None):
+        """Возвращает словарь {minutes, start_ts, end_ts}"""
+        body = {
+            "aggregateBy": [{"dataTypeName": data_type_name}],
+            "startTimeMillis": start_ms,
+            "endTimeMillis": end_ms
+        }
+        
+        total_minutes = 0.0
+        min_start = float('inf')
+        max_end = 0
+        
+        try:
+            response = self.service.users().dataset().aggregate(userId="me", body=body).execute()
             
+            for bucket in response.get('bucket', []):
+                for dataset in bucket.get('dataset', []):
+                    for point in dataset.get('point', []):
+                        # Фильтр активности (если нужен)
+                        if filter_activity is not None:
+                            val = point['value'][0]['intVal']
+                            if val != filter_activity:
+                                continue
+                        
+                        start_nano = int(point['startTimeNanos'])
+                        end_nano = int(point['endTimeNanos'])
+                        
+                        # Обновляем границы сна
+                        # Переводим в миллисекунды для сравнения
+                        start_millis = start_nano / 1_000_000
+                        end_millis = end_nano / 1_000_000
+                        
+                        if start_millis < min_start: min_start = start_millis
+                        if end_millis > max_end: max_end = end_millis
+                        
+                        duration_mins = (end_nano - start_nano) / 1_000_000 / 1000 / 60
+                        total_minutes += duration_mins
+            
+            return {
+                "minutes": total_minutes,
+                "start_ts": min_start if total_minutes > 0 else None,
+                "end_ts": max_end if total_minutes > 0 else None
+            }
+        except Exception as e:
+            logger.warning(f"Error querying {data_type_name}: {e}")
+            return {"minutes": 0, "start_ts": None, "end_ts": None}
+
+    def _format_sleep(self, data: dict, source: str):
+        total_minutes = data['minutes']
+        start_ts = data['start_ts']
+        end_ts = data['end_ts']
+        
         hours = int(total_minutes // 60)
         mins = int(total_minutes % 60)
         
-        if total_minutes == 0:
-             return {"status": "success", "sleep_minutes": 0, "message": "Данных о сне не найдено (убедитесь, что синхронизация включена)"}
+        # Форматируем время начала и конца
+        try:
+            start_dt = pendulum.from_timestamp(start_ts / 1000, tz=self.user_tz)
+            end_dt = pendulum.from_timestamp(end_ts / 1000, tz=self.user_tz)
+            time_str = f"с {start_dt.format('HH:mm')} до {end_dt.format('HH:mm')}"
+        except Exception:
+            time_str = "(время не определено)"
 
-        return {
-            "status": "success", 
-            "sleep_minutes": total_minutes, 
-            "message": f"Сон составил: {hours} ч {mins} мин"
-        }
+        return f"Сон: {time_str}. Всего: {hours} ч {mins} мин."
 
 def get_health_data_tool(args):
     manager = GoogleFitManager()

@@ -1,144 +1,147 @@
 import os
+import json
 import pendulum
-from google import genai
-from google.genai import types
+from openai import AsyncOpenAI
 from loguru import logger
-from src.tools.calendar_tools import create_calendar_event_tool, list_calendar_events_tool, CalendarEventSchema, GetEventsSchema
-from src.tools.planning_tools import decompose_goal_tool, DecomposeGoalSchema
-from src.tools.health_tools import get_health_data_tool, HealthQuerySchema
 
-USER_TIMEZONE = os.getenv("USER_TIMEZONE", "Europe/Moscow")
+from src.tools.calendar_tools import (
+    list_calendar_events_tool, 
+    create_calendar_event_tool, 
+    update_calendar_event_tool,
+    delete_calendar_event_tool
+)
+from src.tools.planning_tools import (
+    create_strategy_tool,
+    save_strategy_tool,
+    get_my_goals_tool
+)
+from src.tools.health_tools import get_health_data_tool
+from src.database.memory import AgentMemory
+
+TOOLS_SCHEMA = [
+    {"type": "function", "function": {"name": "list_calendar_events", "description": "ШАГ 1. Получить расписание.", "parameters": {"type": "object", "properties": {"date": {"type": "string"}, "days": {"type": "integer", "default": 7}}, "required": ["date"]}}},
+    {"type": "function", "function": {"name": "create_strategy", "description": "СТРАТЕГИЯ: Создать Roadmap.", "parameters": {"type": "object", "properties": {"goal": {"type": "string"}}, "required": ["goal"]}}},
+    {"type": "function", "function": {"name": "save_strategy", "description": "СТРАТЕГИЯ: Сохранить план.", "parameters": {"type": "object", "properties": {"goal_name": {"type": "string"}}, "required": ["goal_name"]}}},
+    {"type": "function", "function": {"name": "get_my_goals", "description": "Посмотреть цели.", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "create_calendar_event", "description": "ТАКТИКА: Создать событие.", "parameters": {"type": "object", "properties": {"summary": {"type": "string"}, "start_time": {"type": "string"}, "duration_minutes": {"type": "integer"}, "color_category": {"type": "string", "enum": ["work", "health", "english", "study", "rest", "sleep"]}}, "required": ["summary", "start_time", "duration_minutes", "color_category"]}}},
+    {"type": "function", "function": {"name": "update_calendar_event", "description": "ТАКТИКА: Изменить событие.", "parameters": {"type": "object", "properties": {"event_id": {"type": "string"}, "start_time": {"type": "string"}, "duration_minutes": {"type": "integer"}, "summary": {"type": "string"}}, "required": ["event_id"]}}},
+    {"type": "function", "function": {"name": "delete_calendar_event", "description": "Удалить событие.", "parameters": {"type": "object", "properties": {"event_id": {"type": "string"}}, "required": ["event_id"]}}},
+    {"type": "function", "function": {"name": "get_health_data", "description": "ЗДОРОВЬЕ.", "parameters": {"type": "object", "properties": {"metric_type": {"type": "string"}, "date": {"type": "string"}}, "required": ["metric_type", "date"]}}}
+]
 
 class LifeOSAgent:
     def __init__(self):
-        self.client = genai.Client(api_key=os.getenv("GOOGLE_API_KEY"))
-        self.model = "gemini-2.5-flash"  # Используем легкую версию модели для снижения затрат
-        self.chat_history = []
-        
-        # Конфигурация инструментов (схемы теперь совпадают с Pydantic)
-        self.tools_config = [{"function_declarations": [
-            {
-                "name": "list_calendar_events",
-                "description": "ШАГ 1. Получить расписание, чтобы найти свободное время.",
-                "parameters": {
-                    "type": "OBJECT",
-                    "properties": GetEventsSchema.model_json_schema()["properties"],
-                    "required": ["date"] # Теперь это совпадает с CalendarTools
-                }
-            },
-            {
-                "name": "decompose_goal",
-                "description": "ШАГ 2. Если цель большая, разбить её на подзадачи с помощью Стратега.",
-                "parameters": {
-                    "type": "OBJECT",
-                    "properties": DecomposeGoalSchema.model_json_schema()["properties"],
-                    "required": ["goal"]
-                }
-            },
-            {
-                "name": "create_calendar_event",
-                "description": "ШАГ 3. Поставить задачу в календарь в СВОБОДНОЕ время.",
-                "parameters": {
-                    "type": "OBJECT",
-                    "properties": CalendarEventSchema.model_json_schema()["properties"],
-                    "required": ["summary", "start_time", "duration_minutes", "color_category"]
-                }
-            },
-            {
-                "name": "get_health_data",
-                "description": "Узнать про сон или шаги.",
-                "parameters": {
-                    "type": "OBJECT",
-                    "properties": HealthQuerySchema.model_json_schema()["properties"],
-                    "required": ["metric_type", "date"]
-                }
-            }
-        ]}]
+        self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Moscow")
+        self.client = AsyncOpenAI(
+            api_key=os.getenv("OPENROUTER_API_KEY"),
+            base_url="https://openrouter.ai/api/v1",
+            default_headers={"HTTP-Referer": "https://github.com/LifeOS", "X-Title": "LifeOS Agent"}
+        )
+        self.model = "google/gemini-3-flash-preview" 
+        self.memory = AgentMemory()
 
-    def _get_system_prompt(self) -> str:
-        now = pendulum.now(USER_TIMEZONE)
-        return f"""
-        Ты — LifeOS, элитный AI-ассистент продуктивности.
-        СЕЙЧАС: {now.to_datetime_string()} ({now.format('dddd')}). Таймзона: {USER_TIMEZONE}.
+    def _get_system_message(self):
+        now = pendulum.now(self.user_tz)
+        return {
+            "role": "system",
+            "content": f"""
+            Ты — LifeOS. СЕЙЧАС: {now.to_datetime_string()} ({now.format('dddd')}).
+            
+            ОЧЕНЬ ВАЖНО: ФОРМАТИРОВАНИЕ TELEGRAM HTML
+            Ты работаешь в Telegram. Он поддерживает ОЧЕНЬ мало тегов.
+            
+            ✅ РАЗРЕШЕНО (используй это):
+            - Жирный: <b>Текст</b>
+            - Курсив: <i>Текст</i>
+            - Код: <code>Текст</code>
+            - Списки: используй эмодзи (🔹, 🔸, 1️⃣, ▫️) и переносы строк.
+            - Заголовки: используй <b>БОЛЬШИЕ БУКВЫ И ЖИРНЫЙ</b> (например: <b>🗓 ПЛАН НА ДЕНЬ:</b>).
+            
+            ❌ СТРОГО ЗАПРЕЩЕНО (сломает бота):
+            - Markdown символы: **text**, *text*, [text](link).
+            - HTML заголовки: <h1>, <h2>, <h3>.
+            - HTML списки: <ul>, <ol>, <li>.
+            - Другие теги: <p>, <div>, <br>.
+            
+            == ТВОЯ ЛОГИКА ==
+            1. **Стратегия**: Большие цели -> `create_strategy` -> покажи -> `save_strategy`.
+            2. **Тактика**: `list_calendar_events` -> `Calendar`.
+            3. **Режим дня**: Утро (до 10:00) — сон. Пик: 11:00-19:00.
+            4. **Здоровье**: Мало сна -> меньше задач.
+            """
+        }
 
-        ТВОЙ АЛГОРИТМ РАБОТЫ (СТРОГО):
-        1. Если пользователь хочет что-то сделать -> СНАЧАЛА проверь календарь (`list_calendar_events`), чтобы не ставить на занятое время.
-        2. Если это глобальная цель -> вызови `decompose_goal` чтобы получить список шагов.
-        3. Когда есть план и ты видишь свободное место -> вызывай `create_calendar_event` для каждого шага. 
-           НЕ СПРАШИВАЙ разрешения на каждый чих, если тебе дали задание "распланируй". Действуй проактивно.
-        
-        ПРАВИЛА ЗДОРОВЬЯ:
-        - Не ставь задачи на время сна (обычно 23:00 - 07:00).
-        - Между задачами оставляй 10-15 мин буфера.
-        - Цвета: Работа=work(синий), Спорт=health(зеленый), Учеба=english(фиолетовый).
+    async def run(self, user_text: str):
+        history = self.memory.get_recent_history(limit=15)
+        current_msg = {"role": "user", "content": user_text}
+        self.memory.add_message(current_msg)
+        history.append(current_msg)
 
-        Отвечай кратко и по делу. В конце покажи самари того, что сделано.
-        """
+        messages = [self._get_system_message()] + history
 
-    def process_request(self, user_query: str):
-        # Добавляем сообщение пользователя
-        self.chat_history.append(types.Content(role="user", parts=[types.Part(text=user_query)]))
-        
-        max_turns = 15 # Увеличили кол-во ходов для сложных планов
-        turn = 0
-        final_response_text = ""
-
-        logger.info(f"User Query: {user_query}")
-
-        while turn < max_turns:
-            turn += 1
+        for _ in range(5):
             try:
-                response = self.client.models.generate_content(
+                response = await self.client.chat.completions.create(
                     model=self.model,
-                    contents=self.chat_history,
-                    config=types.GenerateContentConfig(
-                        system_instruction=self._get_system_prompt(),
-                        tools=self.tools_config,
-                        temperature=0.3 # Меньше креатива, больше четкости
-                    )
+                    messages=messages,
+                    tools=TOOLS_SCHEMA,
+                    tool_choice="auto"
                 )
             except Exception as e:
-                return f"API Error: {e}"
+                logger.error(f"API Error: {e}")
+                return f"⚠️ Ошибка: {e}"
 
-            model_content = response.candidates[0].content
-            self.chat_history.append(model_content) # Сохраняем ход модели в историю
+            ai_msg = response.choices[0].message
+            ai_msg_dict = ai_msg.model_dump(exclude_none=True)
+            self.memory.add_message(ai_msg_dict)
+            messages.append(ai_msg_dict)
 
-            # Если модель просто ответила текстом (без вызова функций)
-            if not model_content.parts or not any(p.function_call for p in model_content.parts):
-                final_response_text = model_content.parts[0].text
-                break
+            if not ai_msg.tool_calls:
+                return ai_msg.content
 
-            # Обработка вызова функций
-            function_responses = []
-            for part in model_content.parts:
-                if part.function_call:
-                    fc = part.function_call
-                    args = {k: v for k, v in fc.args.items()}
-                    logger.info(f"🤖 Tool Call: {fc.name} | Args: {args}")
+            for tool_call in ai_msg.tool_calls:
+                fn_name = tool_call.function.name
+                args = json.loads(tool_call.function.arguments)
+                logger.info(f"🛠 Tool: {fn_name} | {args}")
 
-                    tool_result = {}
-                    try:
-                        if fc.name == "list_calendar_events":
-                            tool_result = list_calendar_events_tool(args)
-                        elif fc.name == "create_calendar_event":
-                            tool_result = create_calendar_event_tool(args)
-                        elif fc.name == "decompose_goal":
-                            tool_result = decompose_goal_tool(args)
-                        elif fc.name == "get_health_data":
-                            tool_result = get_health_data_tool(args)
-                    except Exception as e:
-                        tool_result = {"error": str(e)}
+                result_str = ""
+                try:
+                    if fn_name == "list_calendar_events":
+                        if "days" not in args: args["days"] = 7
+                        result_str = list_calendar_events_tool(args)
+                    elif fn_name == "create_strategy":
+                        result_str = str(create_strategy_tool(args))
+                    elif fn_name == "save_strategy":
+                        result_str = str(save_strategy_tool(args))
+                    elif fn_name == "get_my_goals":
+                        result_str = str(get_my_goals_tool(args))
+                    elif fn_name == "create_calendar_event":
+                        cat = args.get("color_category", "work")
+                        planned = args.get("duration_minutes", 60)
+                        adaptive = self.memory.get_adaptive_duration(cat, planned)
+                        note = ""
+                        if adaptive != planned:
+                            args["duration_minutes"] = adaptive
+                            note = f"(Авто-коррекция: {planned}->{adaptive} мин). "
+                        res = create_calendar_event_tool(args)
+                        self.memory.log_task(args["summary"], cat, adaptive)
+                        result_str = note + str(res)
+                    elif fn_name == "update_calendar_event":
+                        result_str = str(update_calendar_event_tool(args))
+                    elif fn_name == "delete_calendar_event":
+                        result_str = str(delete_calendar_event_tool(args))
+                    elif fn_name == "get_health_data":
+                        result_str = str(get_health_data_tool(args))
+                except Exception as e:
+                    result_str = f"Error: {e}"
 
-                    # Важно: Формируем ответ от инструмента
-                    function_responses.append(
-                        types.Part.from_function_response(
-                            name=fc.name,
-                            response={"result": tool_result}
-                        )
-                    )
-
-            # Отправляем результаты инструментов обратно модели
-            if function_responses:
-                self.chat_history.append(types.Content(role="user", parts=function_responses))
-
-        return final_response_text
+                tool_msg = {
+                    "role": "tool",
+                    "tool_call_id": tool_call.id,
+                    "name": fn_name,
+                    "content": result_str
+                }
+                self.memory.add_message(tool_msg)
+                messages.append(tool_msg)
+        
+        return "Лимит шагов исчерпан."

@@ -1,20 +1,20 @@
-# --- Core AI & LLM ---
-google-genai>=0.3.0
-langchain-google-genai  # Пригодится для чейнов, если логика усложнится
-pydantic>=2.0           # Обязательно для валидации данных и тулзов
+# --- Core AI ---
+openai>=1.10.0          # Клиент для OpenRouter
+pydantic>=2.5.0         # Валидация данных
 
-# --- Google APIs Integration ---
+# --- Telegram Bot ---
+aiogram>=3.3.0          # Асинхронный фреймворк для ТГ ботов
+
+# --- Google Services ---
 google-api-python-client
 google-auth-httplib2
 google-auth-oauthlib
 
-# --- Web Server & Async (Агент должен быть API-сервисом, а не CLI) ---
-fastapi
-uvicorn[standard]
-python-dotenv
-httpx                   # Асинхронные запросы
+# --- Database & Memory ---
+sqlalchemy>=2.0.0       # ORM для базы данных (память агента)
 
 # --- Utils ---
-loguru                  # Нормальное логирование вместо print/logging
-tenacity                # Ретраи (AI часто падает по таймаутам)
-pendulum                # Работа с датами и таймзонами (лучше чем datetime)
+python-dotenv
+loguru                  # Логирование
+pendulum                # Удобная работа с датами
+tenacity                # Повторные попытки при ошибках API

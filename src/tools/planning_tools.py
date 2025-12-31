@@ -1,37 +1,41 @@
-from pydantic import BaseModel, Field
 from src.agents.strategist import StrategistAgent
+from src.database.memory import AgentMemory
 
-class DecomposeGoalSchema(BaseModel):
-    goal: str = Field(..., description="Глобальная цель")
+_strategist = StrategistAgent()
+_memory = AgentMemory()
 
-_strategist_instance = None
-
-def get_strategist():
-    global _strategist_instance
-    if _strategist_instance is None:
-        _strategist_instance = StrategistAgent()
-    return _strategist_instance
-
-def decompose_goal_tool(args: dict):
-    goal_text = args.get("goal")
-    strategist = get_strategist()
+def create_strategy_tool(args: dict):
+    goal = args.get("goal")
+    roadmap = _strategist.create_long_term_roadmap(goal)
     
-    # Стратег возвращает Pydantic объект GoalPlan
-    plan = strategist.create_plan(goal_text)
-    
-    # Превращаем план в строку, которую легко "прочитать" Главному Агенту
-    # чтобы он мог вызвать create_calendar_event для каждого пункта
-    plan_str = f"Plan for '{plan.goal_name}':\n"
-    for task in plan.tasks:
-        plan_str += (
-            f"- TASK: {task.title} | "
-            f"DURATION: {task.estimated_minutes} min | "
-            f"CATEGORY: {task.color_category} | " # Исправил category -> color_category
-            f"WHEN: in {task.suggested_day_offset} days\n"
+    if not roadmap.phases:
+        return "Ошибка составления плана."
+
+    # Форматируем в HTML
+    report = f"🗺 <b>СТРАТЕГИЯ:</b> {roadmap.goal_name} ({roadmap.total_duration_months} мес)\n\n"
+    for i, phase in enumerate(roadmap.phases, 1):
+        report += (
+            f"🔹 <b>Этап {i}: {phase.phase_name}</b> ({phase.duration_weeks} нед)\n"
+            f"   📝 {phase.description}\n"
+            f"   🔑 Темы: {', '.join(phase.key_topics)}\n\n"
         )
     
-    return {
-        "status": "success", 
-        "structured_plan": plan_str,
-        "advice": plan.advice
-    }
+    report += "❓ Если план нравится, скажи 'Сохрани план'."
+    return report
+
+def save_strategy_tool(args: dict):
+    goal = args.get("goal_name") 
+    roadmap = _strategist.create_long_term_roadmap(goal)
+    _memory.save_goal(roadmap.goal_name, roadmap.model_dump())
+    
+    return f"✅ Стратегия '<b>{goal}</b>' сохранена.\nТеперь скажи 'Спланируй следующую неделю'."
+
+def get_my_goals_tool(args):
+    goals = _memory.get_active_goals()
+    if not goals: return "Нет активных целей."
+    
+    report = "🎯 <b>Твои активные цели:</b>\n"
+    for g in goals:
+        phases_cnt = len(g['roadmap']['phases'])
+        report += f"- {g['name']} (Этапов: {phases_cnt})\n"
+    return report
