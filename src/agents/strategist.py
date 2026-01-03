@@ -11,7 +11,7 @@ from src.database.memory import AgentMemory, UserFact
 from src.agents.health_coach import HealthCoachAgent
 
 # ==========================================
-# МОДЕЛИ ДАННЫХ (DATA MODELS)
+# МОДЕЛИ ДАННЫХ
 # ==========================================
 
 class PhaseSubGoal(BaseModel):
@@ -56,10 +56,10 @@ class ReviewResult(BaseModel):
 
 class UserIntent(BaseModel):
     action: Literal["APPROVE", "REVISE", "QUESTION", "INFO", "WAIT"] = Field(..., description="Тип действия")
-    feedback_summary: str = Field(..., description="Суть обратной связи или вопроса")
+    feedback_summary: str = Field(..., description="ВАЖНО: Суть требования пользователя из контекста (например, 'Хочет продлить план до августа')")
 
 # ==========================================
-# STRATEGIST AGENT (UNIVERSAL ENGINE)
+# STRATEGIST AGENT (SYNCED & CONTEXT-AWARE)
 # ==========================================
 
 class StrategistAgent:
@@ -124,7 +124,6 @@ class StrategistAgent:
             logger.error(f"Strategist Parse Error: {e} | Text: {text[:100]}")
             return None
 
-    # --- RESILIENCE (RETRY LOGIC) ---
     @retry(
         retry=retry_if_exception_type((APIConnectionError, RateLimitError)), 
         stop=stop_after_attempt(3), 
@@ -150,30 +149,32 @@ class StrategistAgent:
             logger.error(f"LLM Error: {e}")
             return "{}" if json_mode else "⚠️ Ошибка API. Попробуй позже."
 
-    # --- INTENT ANALYZER (ROUTER) ---
+    # --- INTENT ANALYZER (CONTEXT-AWARE) ---
     
     async def _analyze_intent(self, phase: str, user_text: str) -> UserIntent:
         system = f"""
-        Ты — Классификатор Намерений (Router). Текущая фаза: {phase}.
+        Ты — классификатор намерений. Твоя задача — понять, что хочет пользователь, ИСХОДЯ ИЗ КОНТЕКСТА БЕСЕДЫ.
+        Текущая фаза: {phase}.
         
-        ОПРЕДЕЛИ ДЕЙСТВИЕ:
         1. APPROVE: Согласие ("Ок", "Да", "Утверждаю", "Погнали").
         2. REVISE: Критика/Правки ("Не то", "Убери это", "Измени", "Добавь X").
         3. QUESTION: Вопрос ("А почему?", "Что значит?").
         4. INFO: Просто информация или нейтральный ответ.
         
-        JSON: {{ "action": "...", "feedback_summary": "краткая суть (если есть)" }}
+        ВАЖНО: Поле 'feedback_summary' должно содержать СУТЬ правки, даже если в последнем сообщении её нет явно.
+        Пример: Если пользователь раньше писал "Хочу в августе", а сейчас пишет "Переделай", то summary = "Пользователь требует переделать план, чтобы он заканчивался в августе".
+        ЧИТАЙ ИСТОРИЮ СООБЩЕНИЙ!
+        
+        JSON: {{ "action": "...", "feedback_summary": "..." }}
         """
         resp = await self._ask_llm(system, user_text, json_mode=True)
         return self._parse(resp, UserIntent)
 
-    # --- GENERATORS (UNIVERSAL PROMPTS) ---
+    # --- GENERATORS ---
 
     async def _gen_hierarchy(self, goal: str, feedback: str = "") -> GoalHierarchy:
         context = self._get_full_context(goal)
-        feedback_instr = ""
-        if feedback:
-            feedback_instr = f"⚠️ ОБРАТНАЯ СВЯЗЬ: '{feedback}'. Внеси правки, но СОХРАНИ остальные важные части плана."
+        feedback_instr = f"⚠️ ОБРАТНАЯ СВЯЗЬ: '{feedback}'. Внеси правки, но СОХРАНИ остальные важные части плана." if feedback else ""
         
         prompt = f"""
         Ты — Универсальный Архитектор Целей.
@@ -198,7 +199,11 @@ class StrategistAgent:
         
         feedback_instr = ""
         if feedback:
-            feedback_instr = f"⚠️ ПРАВКА ТАЙМЛАЙНА: '{feedback}'. Скорректируй график, сохраняя логику зависимостей."
+            feedback_instr = (
+                f"⚠️ КРИТИЧЕСКАЯ ПРАВКА: '{feedback}'.\n"
+                "Если пользователь указал конкретный месяц финиша (например, Август), план ОБЯЗАН заканчиваться в этом месяце.\n"
+                "Игнорируй свои внутренние предположения, если они противоречат прямой просьбе пользователя."
+            )
         
         prompt = f"""
         Контекст: {context}. 
@@ -239,7 +244,11 @@ class StrategistAgent:
         {phase_focus}
         
         ЗАДАЧА: Распредели задачи по 4 неделям.
-        ВАЖНО: Не теряй задачи из Roadmap и не добавляй лишнего.
+        
+        ⚠️ СТРОГИЕ ЗАПРЕТЫ:
+        1. ЗАПРЕЩЕНО добавлять задачи, которых НЕТ в списке Roadmap для этого месяца.
+        2. ЗАПРЕЩЕНО брать задачи из будущего.
+        3. Работай только с тем, что дали.
         
         JSON: {{"month_name": "...", "weeks": [{{"week_dates": "...", "week_goal": "...", "key_tasks": ["..."]}}]}}
         """
@@ -249,17 +258,23 @@ class StrategistAgent:
         if "APPROVED" in audit_result:
             return self._parse(draft_resp, TacticalMonth)
         else:
-            final_resp = await self._ask_llm("Ты — Тактик.", f"Врач нашел риски: {audit_result}. Переделай план (JSON).", json_mode=True)
+            # [FIX] Жестко требуем вернуть ПОЛНЫЙ план, а не список правок
+            remedy_prompt = f"""
+            КРИТИКА ОТ ВРАЧА: "{audit_result}".
+            
+            ЗАДАЧА: Перепиши план так, чтобы устранить эти риски (снизь нагрузку, добавь отдых, убери лишнее).
+            ВАЖНО: Верни ИСПРАВЛЕННЫЙ ПОЛНЫЙ ПЛАН в том же JSON формате.
+            
+            JSON: {{"month_name": "...", "weeks": [{{"week_dates": "...", "week_goal": "...", "key_tasks": ["..."]}}]}}
+            """
+            final_resp = await self._ask_llm("Ты — Тактик.", remedy_prompt, json_mode=True)
             return self._parse(final_resp, TacticalMonth)
 
-    # ==========================================
-    # MAIN STATE MACHINE LOOP
-    # ==========================================
+    # --- MAIN LOGIC ---
 
     async def run_conversation(self, user_text: str) -> str:
         phase = self.memory.get_planning_phase()
         
-        # --- ФАЗА 0: УНИВЕРСАЛЬНОЕ ИНТЕРВЬЮ ---
         if phase == "PHASE_0_INTERVIEW":
             sys = """
             Ты — Умный Аналитик (LifeOS). 
@@ -283,7 +298,6 @@ class StrategistAgent:
             if "READY" in resp:
                 self.memory.save_fact(f"Context: {user_text}", "planning_context")
                 self.memory.set_planning_phase("PHASE_1_HIERARCHY")
-                
                 h = await self._gen_hierarchy("Цель из контекста")
                 if h:
                     self.memory.save_fact(f"TEMP_HIERARCHY: {h.model_dump_json()}", "temp")
@@ -294,7 +308,6 @@ class StrategistAgent:
             
             return resp
 
-        # --- ФАЗА 1: СТРУКТУРА ---
         elif phase == "PHASE_1_HIERARCHY":
             intent = await self._analyze_intent(phase, user_text)
             
@@ -324,7 +337,6 @@ class StrategistAgent:
             
             return await self._ask_llm("Ответь на вопрос по структуре.", user_text)
 
-        # --- ФАЗА 2: ROADMAP ---
         elif phase == "PHASE_2_ROADMAP":
             intent = await self._analyze_intent(phase, user_text)
 
@@ -349,6 +361,8 @@ class StrategistAgent:
                 last_fact = s.query(UserFact).filter(UserFact.fact_text.like("TEMP_HIERARCHY%")).order_by(UserFact.id.desc()).first()
                 h_json = last_fact.fact_text.replace("TEMP_HIERARCHY: ", "") if last_fact else "{}"
                 s.close()
+                
+                # Передаем intent.feedback_summary, который теперь содержит "Хочу до августа"
                 rmap = await self._gen_roadmap(h_json, feedback=intent.feedback_summary)
                 if rmap:
                     self.memory.save_fact(f"TEMP_ROADMAP: {rmap.model_dump_json()}", "temp")
@@ -359,7 +373,6 @@ class StrategistAgent:
 
             return await self._ask_llm("Ответь на вопрос по таймлайну.", user_text)
 
-        # --- ФАЗА 3: ТАКТИКА ---
         elif phase == "PHASE_3_TACTICS":
             intent = await self._analyze_intent(phase, user_text)
             
