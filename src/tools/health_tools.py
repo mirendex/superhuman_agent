@@ -1,5 +1,5 @@
 import os
-import pendulum
+import time
 from typing import Literal
 from pydantic import BaseModel, Field
 from googleapiclient.discovery import build
@@ -7,21 +7,32 @@ from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from google_auth_oauthlib.flow import InstalledAppFlow
 from loguru import logger
+import pendulum
 
 SCOPES = [
     'https://www.googleapis.com/auth/calendar',
+    'https://www.googleapis.com/auth/calendar.events',
     'https://www.googleapis.com/auth/fitness.activity.read',
-    'https://www.googleapis.com/auth/fitness.sleep.read'
+    'https://www.googleapis.com/auth/fitness.sleep.read',
+    'https://www.googleapis.com/auth/fitness.nutrition.write'
 ]
 
 class HealthQuerySchema(BaseModel):
-    metric_type: Literal["steps", "sleep"] = Field(..., description="Тип данных: 'steps' (шаги) или 'sleep' (сон)")
-    date: str = Field(..., description="Дата в формате YYYY-MM-DD")
+    metric_type: Literal["steps", "sleep"] = Field(..., description="steps или sleep")
+    date: str = Field(..., description="YYYY-MM-DD")
+
+class LogNutritionSchema(BaseModel):
+    food_item_name: str = Field(..., description="Название блюда")
+    calories: int = Field(..., description="Ккал")
+    protein: int = Field(0, description="Белки (г)")
+    fat: int = Field(0, description="Жиры (г)")
+    carbs: int = Field(0, description="Углеводы (г)")
+    meal_type: str = Field("unknown", description="breakfast, lunch, dinner, snack")
 
 class GoogleFitManager:
     def __init__(self):
-        # Чтобы не зависеть от порядка импортов, читаем таймзону прямо при инициализации
-        self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Moscow")
+        # Таймзона важна для корректного отображения времени
+        self.user_tz = os.getenv("USER_TIMEZONE")
         self.creds = self._authenticate()
         self.service = build('fitness', 'v1', credentials=self.creds)
 
@@ -29,12 +40,11 @@ class GoogleFitManager:
         creds = None
         if os.path.exists('token.json'):
             creds = Credentials.from_authorized_user_file('token.json', SCOPES)
-        
         if not creds or not creds.valid:
             if creds and creds.expired and creds.refresh_token:
                 try:
                     creds.refresh(Request())
-                except Exception:
+                except:
                     if os.path.exists('token.json'): os.remove('token.json')
                     return self._authenticate()
             else:
@@ -49,124 +59,182 @@ class GoogleFitManager:
             data = HealthQuerySchema(**args)
             target_date = pendulum.parse(data.date, tz=self.user_tz)
             
-            # Для шагов: строго текущий день
-            day_start = int(target_date.start_of('day').timestamp() * 1000)
-            day_end = int(target_date.end_of('day').timestamp() * 1000)
-
             if data.metric_type == "steps":
-                return self._get_steps(day_start, day_end)
+                day_start = int(target_date.start_of('day').timestamp() * 1000)
+                day_end = int(target_date.end_of('day').timestamp() * 1000)
+                return self._get_steps_corrected(day_start, day_end)
             
             elif data.metric_type == "sleep":
-                # Окно сна: с 12:00 вчера до 12:00 сегодня
-                sleep_start = int(target_date.subtract(days=1).at(12, 0, 0).timestamp() * 1000)
-                sleep_end = int(target_date.at(12, 0, 0).timestamp() * 1000)
-                return self._get_sleep(sleep_start, sleep_end)
+                # Ищем сон с 12:00 вчера до 23:59 сегодня
+                search_start = int(target_date.subtract(days=1).at(12, 0, 0).timestamp() * 1000)
+                search_end = int(target_date.end_of('day').timestamp() * 1000)
+                return self._get_sleep(search_start, search_end, target_date)
                 
         except Exception as e:
-            logger.error(f"Health API Error: {e}")
-            return {"status": "error", "message": str(e)}
+            return f"Ошибка Health API: {e}"
 
-    def _get_steps(self, start_ms, end_ms):
-        """Агрегация шагов"""
+    def _get_steps_corrected(self, start_ms, end_ms):
         body = {
-            "aggregateBy": [{"dataTypeName": "com.google.step_count.delta"}],
+            "aggregateBy": [{
+                "dataTypeName": "com.google.step_count.delta",
+                "dataSourceId": "derived:com.google.step_count.delta:com.google.android.gms:estimated_steps"
+            }],
             "bucketByTime": {"durationMillis": end_ms - start_ms},
             "startTimeMillis": start_ms,
             "endTimeMillis": end_ms
         }
         try:
             response = self.service.users().dataset().aggregate(userId="me", body=body).execute()
-            bucket = response.get('bucket', [])[0]
-            point = bucket.get('dataset', [])[0].get('point')
-            if not point:
-                return "Данных о шагах нет (0 шагов)."
+            bucket = response.get('bucket', [])
+            if not bucket: return "Шагов: 0"
+            dataset = bucket[0].get('dataset', [])
+            if not dataset or not dataset[0].get('point'): return "Шагов: 0"
             
-            steps = point[0]['value'][0]['intVal']
-            return f"Шагов пройдено: {steps}"
-        except Exception:
-            return "0 шагов"
+            steps = dataset[0]['point'][0]['value'][0]['intVal']
+            return f"👣 Шагов (Google Fit): {steps}"
+        except Exception as e:
+            return f"Ошибка получения шагов: {e}"
 
-    def _get_sleep(self, start_ms, end_ms):
+    def _get_sleep(self, start_ms, end_ms, target_date_obj):
         """
-        Умная проверка сна с определением времени начала и конца.
+        Анализирует сон детально: время отбоя, подъема и время в постели.
         """
-        # 1. Пробуем Sleep Segment (современный формат)
-        result = self._query_aggregate(start_ms, end_ms, "com.google.sleep.segment")
-        if result['minutes'] > 0:
-            return self._format_sleep(result, "Sleep Segment")
-
-        # 2. Если пусто — пробуем Activity Segment (устаревший формат)
-        result = self._query_aggregate(start_ms, end_ms, "com.google.activity.segment", filter_activity=72)
-        if result['minutes'] > 0:
-            return self._format_sleep(result, "Activity Segment")
-
-        return "Данных о сне не найдено (проверьте синхронизацию Google Fit)."
-
-    def _query_aggregate(self, start_ms, end_ms, data_type_name, filter_activity=None):
-        """Возвращает словарь {minutes, start_ts, end_ts}"""
         body = {
-            "aggregateBy": [{"dataTypeName": data_type_name}],
-            "startTimeMillis": start_ms,
-            "endTimeMillis": end_ms
+            "aggregateBy": [{"dataTypeName": "com.google.sleep.segment"}],
+            "startTimeMillis": start_ms, "endTimeMillis": end_ms
         }
-        
-        total_minutes = 0.0
-        min_start = float('inf')
-        max_end = 0
-        
         try:
             response = self.service.users().dataset().aggregate(userId="me", body=body).execute()
             
+            # Собираем все сегменты
+            segments = []
+            
+            # 1: Awake (в постели), 2: Sleep, 4: Light, 5: Deep, 6: REM
+            # Для "Времени в постели" нам важны все, кроме, возможно, "Out of bed" (3)
+            # Но Google Fit часто ставит 1 (Awake) внутри сна.
+            ALL_SLEEP_TYPES = [1, 2, 4, 5, 6]
+            REAL_SLEEP_TYPES = [2, 4, 5, 6] # Без бодрствования
+
             for bucket in response.get('bucket', []):
                 for dataset in bucket.get('dataset', []):
                     for point in dataset.get('point', []):
-                        # Фильтр активности (если нужен)
-                        if filter_activity is not None:
-                            val = point['value'][0]['intVal']
-                            if val != filter_activity:
-                                continue
-                        
-                        start_nano = int(point['startTimeNanos'])
-                        end_nano = int(point['endTimeNanos'])
-                        
-                        # Обновляем границы сна
-                        # Переводим в миллисекунды для сравнения
-                        start_millis = start_nano / 1_000_000
-                        end_millis = end_nano / 1_000_000
-                        
-                        if start_millis < min_start: min_start = start_millis
-                        if end_millis > max_end: max_end = end_millis
-                        
-                        duration_mins = (end_nano - start_nano) / 1_000_000 / 1000 / 60
-                        total_minutes += duration_mins
+                        val = point['value'][0]['intVal']
+                        if val in ALL_SLEEP_TYPES:
+                            start_ns = int(point['startTimeNanos'])
+                            end_ns = int(point['endTimeNanos'])
+                            segments.append({
+                                "start": start_ns,
+                                "end": end_ns,
+                                "type": val
+                            })
+
+            if not segments:
+                return f"Данных о сне за {target_date_obj.to_date_string()} нет."
+
+            # Сортируем по времени
+            segments.sort(key=lambda x: x["start"])
+
+            # Группируем сегменты в "Сессии сна" (разрыв > 2 часов = новая сессия)
+            sessions = []
+            if segments:
+                current_session = [segments[0]]
+                for i in range(1, len(segments)):
+                    prev_end = current_session[-1]["end"]
+                    curr_start = segments[i]["start"]
+                    # Разрыв в наносекундах (2 часа = 2 * 60 * 60 * 1e9)
+                    if (curr_start - prev_end) > (2 * 60 * 60 * 1000000000):
+                        sessions.append(current_session)
+                        current_session = []
+                    current_session.append(segments[i])
+                sessions.append(current_session)
+
+            # Ищем "Главную сессию" (ту, что закончилась сегодня)
+            target_session = None
+            for sess in sessions:
+                # Берем время окончания последнего сегмента сессии
+                last_segment_end = sess[-1]["end"]
+                end_dt = pendulum.from_timestamp(last_segment_end / 1e9, tz=self.user_tz)
+                
+                # Если сессия закончилась в целевой день (или чуть раньше утром)
+                if end_dt.is_same_day(target_date_obj):
+                    # Если найдено несколько (например, дневной сон), берем самую длинную
+                    if target_session is None or (sess[-1]["end"] - sess[0]["start"]) > (target_session[-1]["end"] - target_session[0]["start"]):
+                        target_session = sess
+
+            if not target_session:
+                 return f"Сон за {target_date_obj.format('DD.MM')} не найден (возможно, еще не синхронизировался)."
+
+            # --- РАСЧЕТЫ ПО СЕССИИ ---
+            session_start_ns = target_session[0]["start"]
+            session_end_ns = target_session[-1]["end"]
             
-            return {
-                "minutes": total_minutes,
-                "start_ts": min_start if total_minutes > 0 else None,
-                "end_ts": max_end if total_minutes > 0 else None
-            }
+            # Время в постели
+            bed_start_dt = pendulum.from_timestamp(session_start_ns / 1e9, tz=self.user_tz)
+            bed_end_dt = pendulum.from_timestamp(session_end_ns / 1e9, tz=self.user_tz)
+            
+            time_in_bed_min = (session_end_ns - session_start_ns) / 1e9 / 60
+            
+            # Реальный сон (сумма фаз)
+            real_sleep_min = 0
+            for seg in target_session:
+                if seg["type"] in REAL_SLEEP_TYPES:
+                    real_sleep_min += (seg["end"] - seg["start"]) / 1e9 / 60
+            
+            # Форматирование
+            bed_h = int(time_in_bed_min // 60)
+            bed_m = int(time_in_bed_min % 60)
+            
+            real_h = int(real_sleep_min // 60)
+            real_m = int(real_sleep_min % 60)
+
+            return (
+                f"🛏 <b>Сон за {target_date_obj.format('DD.MM')}:</b>\n"
+                f"• Лег: {bed_start_dt.format('HH:mm')}\n"
+                f"• Встал: {bed_end_dt.format('HH:mm')}\n"
+                f"• <b>В постели:</b> {bed_h} ч {bed_m} мин\n"
+                f"• <b>Чистый сон:</b> {real_h} ч {real_m} мин"
+            )
+            
         except Exception as e:
-            logger.warning(f"Error querying {data_type_name}: {e}")
-            return {"minutes": 0, "start_ts": None, "end_ts": None}
+            return f"Ошибка обработки сна: {e}"
 
-    def _format_sleep(self, data: dict, source: str):
-        total_minutes = data['minutes']
-        start_ts = data['start_ts']
-        end_ts = data['end_ts']
-        
-        hours = int(total_minutes // 60)
-        mins = int(total_minutes % 60)
-        
-        # Форматируем время начала и конца
+    # ... (Ниже код для log_nutrition без изменений) ...
+    def _get_or_create_nutrition_datasource(self):
         try:
-            start_dt = pendulum.from_timestamp(start_ts / 1000, tz=self.user_tz)
-            end_dt = pendulum.from_timestamp(end_ts / 1000, tz=self.user_tz)
-            time_str = f"с {start_dt.format('HH:mm')} до {end_dt.format('HH:mm')}"
+            data_sources = self.service.users().dataSources().list(userId="me", dataTypeName="com.google.nutrition").execute()
+            for ds in data_sources.get("dataSource", []):
+                if "LifeOS_Nutrition_v2" in ds.get("dataStreamName", ""):
+                    return ds["dataStreamId"]
         except Exception:
-            time_str = "(время не определено)"
+            pass
+        body = {
+            "dataStreamName": "LifeOS_Nutrition_v2", "type": "raw", "application": {"name": "LifeOS Agent", "version": "1"},
+            "dataType": {"name": "com.google.nutrition", "field": [{"name": "nutrients", "format": "map"}, {"name": "meal_type", "format": "integer"}, {"name": "food_item", "format": "string"}]},
+            "device": {"manufacturer": "LifeOS", "model": "Agent", "type": "unknown", "uid": "lifeos_agent_device_v2", "version": "1"}
+        }
+        try:
+            created_ds = self.service.users().dataSources().create(userId="me", body=body).execute()
+            return created_ds['dataStreamId']
+        except Exception as e:
+            raise e
 
-        return f"Сон: {time_str}. Всего: {hours} ч {mins} мин."
+    def log_nutrition(self, args: dict):
+        try:
+            data = LogNutritionSchema(**args)
+            datasource_id = self._get_or_create_nutrition_datasource()
+            now_ns = time.time_ns()
+            end_ns = now_ns + 1000000000 
+            dataset_id = f"{now_ns}-{end_ns}"
+            nutrients = {"calories": float(data.calories), "protein": float(data.protein), "fat.total": float(data.fat), "carbs.total": float(data.carbs)}
+            meal_map = {"breakfast": 2, "lunch": 3, "dinner": 4, "snack": 5}
+            meal_val = meal_map.get(data.meal_type, 5)
+            point = {"dataTypeName": "com.google.nutrition", "startTimeNanos": now_ns, "endTimeNanos": end_ns, "value": [{"mapVal": [{"key": k, "value": {"fpVal": v}} for k, v in nutrients.items()]}, {"intVal": meal_val}, {"strVal": data.food_item_name}]}
+            dataset_payload = {"dataSourceId": datasource_id, "minStartTimeNs": now_ns, "maxEndTimeNs": end_ns, "point": [point]}
+            self.service.users().dataSources().datasets().patch(userId="me", dataSourceId=datasource_id, datasetId=dataset_id, body=dataset_payload).execute()
+            return f"✅ <b>Записано в Google Fit:</b> {data.food_item_name} ({data.calories} ккал)"
+        except Exception as e:
+            logger.error(f"Fit Write Error: {e}")
+            return f"Ошибка записи еды: {e}"
 
-def get_health_data_tool(args):
-    manager = GoogleFitManager()
-    return manager.get_data(args)
+def get_health_data_tool(args): return GoogleFitManager().get_data(args)
+def log_nutrition_tool(args): return GoogleFitManager().log_nutrition(args)
