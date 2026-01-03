@@ -1,9 +1,10 @@
 # --- Core AI ---
-openai>=1.10.0          # Клиент для OpenRouter
-pydantic>=2.5.0         # Валидация данных
+openai>=1.10.0
+pydantic>=2.5.0
+numpy    
 
 # --- Telegram Bot ---
-aiogram>=3.3.0          # Асинхронный фреймворк для ТГ ботов
+aiogram>=3.3.0
 
 # --- Google Services ---
 google-api-python-client
@@ -11,10 +12,11 @@ google-auth-httplib2
 google-auth-oauthlib
 
 # --- Database & Memory ---
-sqlalchemy>=2.0.0       # ORM для базы данных (память агента)
+sqlalchemy>=2.0.0
 
 # --- Utils ---
 python-dotenv
-loguru                  # Логирование
-pendulum                # Удобная работа с датами
-tenacity                # Повторные попытки при ошибках API
+loguru
+pendulum
+tenacity
+apscheduler>=3.10.0

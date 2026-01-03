@@ -1,17 +1,53 @@
 import json
+import os
+import numpy as np
 from datetime import datetime
-from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime
+from typing import List, Optional, Dict, Any
+from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, Float
 from sqlalchemy.orm import declarative_base, sessionmaker
+from openai import OpenAI
 
 Base = declarative_base()
 
-class TaskLog(Base):
-    __tablename__ = 'task_logs'
+# ==========================================
+# ТАБЛИЦЫ
+# ==========================================
+
+class UserProfile(Base):
+    __tablename__ = 'user_profile'
     id = Column(Integer, primary_key=True)
-    task_name = Column(String)
+    height = Column(Integer, default=0)
+    weight = Column(Float, default=0.0)
+    equipment = Column(Text, default="[]")
+    preferences = Column(Text, default="{}")
+
+class UserFact(Base):
+    __tablename__ = 'user_facts'
+    id = Column(Integer, primary_key=True)
     category = Column(String)
-    planned_minutes = Column(Integer)
-    actual_minutes = Column(Integer)
+    fact_text = Column(String)
+    # Храним эмбеддинг как JSON-список чисел
+    embedding_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+class StrategicGoal(Base):
+    __tablename__ = 'strategic_goals'
+    id = Column(Integer, primary_key=True)
+    goal_name = Column(String)
+    status = Column(String, default="active")
+    roadmap_json = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+class WeeklyReviewLog(Base):
+    __tablename__ = 'weekly_reviews'
+    id = Column(Integer, primary_key=True)
+    week_start_date = Column(String)
+    week_end_date = Column(String)
+    focus_area = Column(String)
+    completion_percentage = Column(Integer)
+    summary_text = Column(Text)
+    key_wins = Column(Text)
+    blockers = Column(Text)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 class ChatMessage(Base):
@@ -21,70 +57,189 @@ class ChatMessage(Base):
     content_json = Column(Text)
     created_at = Column(DateTime, default=datetime.utcnow)
 
-# --- НОВАЯ ТАБЛИЦА: Долгосрочные цели ---
-class StrategicGoal(Base):
-    __tablename__ = 'strategic_goals'
-    id = Column(Integer, primary_key=True)
-    goal_name = Column(String)       # "Английский B2"
-    status = Column(String)          # active, completed, on_hold
-    roadmap_json = Column(Text)      # Весь план по месяцам (JSON)
-    created_at = Column(DateTime, default=datetime.utcnow)
+class SystemState(Base):
+    __tablename__ = 'system_state'
+    key = Column(String, primary_key=True)
+    value = Column(String)
+
+# ==========================================
+# МЕНЕДЖЕР ПАМЯТИ
+# ==========================================
 
 class AgentMemory:
     def __init__(self, db_path="lifeos.db"):
         self.engine = create_engine(f'sqlite:///{db_path}')
         Base.metadata.create_all(self.engine)
         self.Session = sessionmaker(bind=self.engine)
-
-    # ... (старые методы log_task, add_message остаются без изменений) ...
-    def log_task(self, name, category, planned, actual=None):
-        s = self.Session(); s.add(TaskLog(task_name=name, category=category, planned_minutes=planned, actual_minutes=actual or planned)); s.commit(); s.close()
-    
-    def get_adaptive_duration(self, category, default):
-        s = self.Session(); logs = s.query(TaskLog).filter_by(category=category).limit(20).all(); s.close()
-        if len(logs) < 3: return default
-        return max(15, int(round((sum(l.actual_minutes for l in logs)/len(logs))/5.0)*5))
-
-    def add_message(self, message):
-        s = self.Session(); s.add(ChatMessage(role=message.get("role"), content_json=json.dumps(message, ensure_ascii=False))); s.commit(); s.close()
+        self._init_defaults()
         
-    def get_recent_history(self, limit=15):
-        s = self.Session(); msgs = s.query(ChatMessage).order_by(ChatMessage.id.desc()).limit(limit).all(); s.close()
+        # Клиент для генерации эмбеддингов
+        self.embedding_client = OpenAI(
+            api_key=os.getenv("OPENROUTER_API_KEY"),
+            base_url="https://openrouter.ai/api/v1"
+        )
+
+    def _init_defaults(self):
+        s = self.Session()
+        if not s.query(UserProfile).first():
+            s.add(UserProfile())
+        if not s.query(SystemState).filter_by(key="planning_phase").first():
+            s.add(SystemState(key="planning_phase", value="IDLE"))
+        s.commit()
+        s.close()
+
+    # --- VECTOR UTILS ---
+    def _get_embedding(self, text: str) -> List[float]:
+        """Получает вектор текста через API (используем text-embedding-3-small или аналог)"""
+        try:
+            # Если OpenRouter не поддерживает embeddings, используй напрямую OpenAI
+            # Или замени модель на доступную в OpenRouter
+            resp = self.embedding_client.embeddings.create(
+                input=text,
+                model="text-embedding-3-small" 
+            )
+            return resp.data[0].embedding
+        except Exception as e:
+            print(f"⚠️ Embedding Error: {e}")
+            return []
+
+    def _cosine_similarity(self, vec_a, vec_b):
+        return np.dot(vec_a, vec_b) / (np.linalg.norm(vec_a) * np.linalg.norm(vec_b))
+
+    # --- STATE MANAGEMENT ---
+    def set_planning_phase(self, phase: str):
+        s = self.Session()
+        state = s.query(SystemState).filter_by(key="planning_phase").first()
+        if state: state.value = phase
+        else: s.add(SystemState(key="planning_phase", value=phase))
+        s.commit()
+        s.close()
+
+    def get_planning_phase(self) -> str:
+        s = self.Session()
+        state = s.query(SystemState).filter_by(key="planning_phase").first()
+        val = state.value if state else "IDLE"
+        s.close()
+        return val
+
+    # --- HISTORY ---
+    def add_message(self, message: Dict[str, Any]):
+        s = self.Session()
+        s.add(ChatMessage(role=message.get("role"), content_json=json.dumps(message, ensure_ascii=False)))
+        s.commit()
+        s.close()
+        
+    def get_recent_history(self, limit=20) -> List[Dict]:
+        s = self.Session()
+        msgs = s.query(ChatMessage).order_by(ChatMessage.id.desc()).limit(limit).all()
+        s.close()
         return [json.loads(m.content_json) for m in reversed(msgs)]
     
     def clear_history(self):
-        s = self.Session(); s.query(ChatMessage).delete(); s.commit(); s.close()
+        s = self.Session()
+        s.query(ChatMessage).delete()
+        state = s.query(SystemState).filter_by(key="planning_phase").first()
+        if state: state.value = "IDLE"
+        s.commit()
+        s.close()
 
-    # --- НОВЫЕ МЕТОДЫ ДЛЯ СТРАТЕГИИ ---
-    def save_goal(self, name: str, roadmap: dict):
-        """Сохраняет долгосрочную цель и план."""
-        session = self.Session()
-        # Если цель с таким именем есть - обновляем
-        existing = session.query(StrategicGoal).filter_by(goal_name=name).first()
-        if existing:
-            existing.roadmap_json = json.dumps(roadmap, ensure_ascii=False)
-            existing.status = "active"
-        else:
-            new_goal = StrategicGoal(
-                goal_name=name,
-                status="active",
-                roadmap_json=json.dumps(roadmap, ensure_ascii=False)
-            )
-            session.add(new_goal)
-        session.commit()
-        session.close()
+    # --- FACTS (SEMANTIC SEARCH) ---
+    def get_profile_str(self) -> str:
+        s = self.Session()
+        p = s.query(UserProfile).first()
+        # Берем последние 5 фактов просто для контекста
+        recent_facts = s.query(UserFact).order_by(UserFact.id.desc()).limit(5).all()
+        s.close()
+        fact_list = [f"- {f.fact_text}" for f in recent_facts]
+        return f"👤 **Профиль** (Рост {p.height}, Вес {p.weight})\n🧠 **Последние факты**:\n" + "\n".join(fact_list)
 
-    def get_active_goals(self):
-        """Возвращает список активных целей."""
-        session = self.Session()
-        goals = session.query(StrategicGoal).filter_by(status="active").all()
-        session.close()
+    def save_fact(self, text: str, category: str = "general"):
+        """Сохраняет факт и генерирует для него вектор"""
+        vec = self._get_embedding(text)
+        s = self.Session()
+        # Простая проверка на дубликат по тексту
+        if not s.query(UserFact).filter(UserFact.fact_text == text).first():
+            s.add(UserFact(
+                fact_text=text, 
+                category=category,
+                embedding_json=json.dumps(vec) if vec else None
+            ))
+            s.commit()
+        s.close()
+
+    def search_relevant_facts(self, query: str, limit=5) -> str:
+        """Семантический поиск фактов"""
+        query_vec = self._get_embedding(query)
+        if not query_vec: return ""
+
+        s = self.Session()
+        all_facts = s.query(UserFact).filter(UserFact.embedding_json.isnot(None)).all()
+        s.close()
+
+        results = []
+        for f in all_facts:
+            f_vec = json.loads(f.embedding_json)
+            score = self._cosine_similarity(query_vec, f_vec)
+            results.append((score, f.fact_text))
         
-        result = []
-        for g in goals:
-            try:
-                roadmap = json.loads(g.roadmap_json)
-                result.append({"id": g.id, "name": g.goal_name, "roadmap": roadmap})
-            except:
-                continue
-        return result
+        # Сортируем по схожести (от большего к меньшему)
+        results.sort(key=lambda x: x[0], reverse=True)
+        
+        top_facts = [r[1] for r in results[:limit]]
+        if not top_facts: return "Нет релевантных фактов."
+        return "🧠 **Память (найдено по смыслу)**:\n" + "\n".join([f"- {t}" for t in top_facts])
+
+    # --- PROFILES UPDATER ---
+    def update_profile(self, updates: dict):
+        s = self.Session()
+        p = s.query(UserProfile).first()
+        if 'height' in updates: p.height = updates['height']
+        if 'weight' in updates: p.weight = updates['weight']
+        if 'equipment' in updates: p.equipment = updates['equipment']
+        
+        # Обновление JSON настроек
+        current_prefs = json.loads(p.preferences)
+        if 'preference_key' in updates:
+            current_prefs[updates['preference_key']] = updates['preference_val']
+        p.preferences = json.dumps(current_prefs)
+        
+        s.commit()
+        s.close()
+
+    # --- GOALS ---
+    def save_goal(self, name: str, roadmap: dict):
+        s = self.Session()
+        s.query(StrategicGoal).delete()
+        s.add(StrategicGoal(goal_name=name, status="active", roadmap_json=json.dumps(roadmap, ensure_ascii=False)))
+        s.commit()
+        s.close()
+
+    def get_active_goals_context(self) -> str:
+        s = self.Session()
+        goal = s.query(StrategicGoal).filter_by(status="active").first()
+        s.close()
+        if not goal: return "Нет активной стратегии."
+        try:
+            rmap = json.loads(goal.roadmap_json)
+            phases = rmap.get('phases', [])
+            return f"🎯 ЦЕЛЬ: {goal.goal_name}\n⏳ ЭТАП: {phases[0]['phase_name'] if phases else 'Start'}"
+        except: return f"🎯 ЦЕЛЬ: {goal.goal_name}"
+
+    # --- REVIEWS ---
+    def save_weekly_review(self, start, end, focus, percent, summary, wins, blockers):
+        s = self.Session()
+        s.add(WeeklyReviewLog(week_start_date=start, week_end_date=end, focus_area=focus, completion_percentage=percent, summary_text=summary, key_wins=wins, blockers=blockers))
+        s.commit()
+        s.close()
+
+    def get_month_reviews(self) -> str:
+        s = self.Session()
+        # Берем последние 4 ревью
+        reviews = s.query(WeeklyReviewLog).order_by(WeeklyReviewLog.id.desc()).limit(4).all()
+        s.close()
+        if not reviews: return "Нет данных за месяц."
+        
+        report = ""
+        for r in reversed(reviews):
+            report += f"Week ({r.week_start_date}): {r.completion_percentage}% done. Wins: {r.key_wins}. Issues: {r.blockers}\n"
+        return report
