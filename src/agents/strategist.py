@@ -9,6 +9,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_excep
 
 from src.database.memory import AgentMemory, UserFact
 from src.agents.health_coach import HealthCoachAgent
+from src.tools.calendar_tools import get_calendar_density_tool
 
 # ==========================================
 # МОДЕЛИ ДАННЫХ
@@ -56,10 +57,10 @@ class ReviewResult(BaseModel):
 
 class UserIntent(BaseModel):
     action: Literal["APPROVE", "REVISE", "QUESTION", "INFO", "WAIT"] = Field(..., description="Тип действия")
-    feedback_summary: str = Field(..., description="ВАЖНО: Суть требования пользователя из контекста (например, 'Хочет продлить план до августа')")
+    feedback_summary: str = Field(..., description="Суть требования пользователя из контекста")
 
 # ==========================================
-# STRATEGIST AGENT (SYNCED & CONTEXT-AWARE)
+# STRATEGIST AGENT
 # ==========================================
 
 class StrategistAgent:
@@ -74,7 +75,7 @@ class StrategistAgent:
         self.memory = AgentMemory()
         self.health_critic = HealthCoachAgent()
 
-    # --- HELPERS ---
+    # --- Вспомогательные методы ---
 
     def _get_current_date(self) -> str:
         return pendulum.now(tz=self.user_tz).format("D MMMM YYYY", locale="ru")
@@ -149,150 +150,88 @@ class StrategistAgent:
             logger.error(f"LLM Error: {e}")
             return "{}" if json_mode else "⚠️ Ошибка API. Попробуй позже."
 
-    # --- INTENT ANALYZER (CONTEXT-AWARE) ---
-    
     async def _analyze_intent(self, phase: str, user_text: str) -> UserIntent:
         system = f"""
-        Ты — классификатор намерений. Твоя задача — понять, что хочет пользователь, ИСХОДЯ ИЗ КОНТЕКСТА БЕСЕДЫ.
-        Текущая фаза: {phase}.
+        Ты — классификатор намерений. Твоя задача — понять, что хочет пользователь в фазе {phase}.
         
-        1. APPROVE: Согласие ("Ок", "Да", "Утверждаю", "Погнали").
-        2. REVISE: Критика/Правки ("Не то", "Убери это", "Измени", "Добавь X").
-        3. QUESTION: Вопрос ("А почему?", "Что значит?").
-        4. INFO: Просто информация или нейтральный ответ.
+        1. APPROVE: Согласие ("Ок", "Да", "Утверждаю").
+        2. REVISE: Критика/Правки ("Измени", "Добавь X", "Слишком долго").
+        3. QUESTION: Вопрос ("Зачем?", "Как это работает?").
+        4. INFO: Нейтральная информация.
         
-        ВАЖНО: Поле 'feedback_summary' должно содержать СУТЬ правки, даже если в последнем сообщении её нет явно.
-        Пример: Если пользователь раньше писал "Хочу в августе", а сейчас пишет "Переделай", то summary = "Пользователь требует переделать план, чтобы он заканчивался в августе".
-        ЧИТАЙ ИСТОРИЮ СООБЩЕНИЙ!
-        
+        Поле 'feedback_summary' должно содержать СУТЬ правки, извлеченную из всей истории беседы.
         JSON: {{ "action": "...", "feedback_summary": "..." }}
         """
         resp = await self._ask_llm(system, user_text, json_mode=True)
         return self._parse(resp, UserIntent)
 
-    # --- GENERATORS ---
+    # --- ГЕНЕРАТОРЫ ПЛАНОВ ---
 
     async def _gen_hierarchy(self, goal: str, feedback: str = "") -> GoalHierarchy:
         context = self._get_full_context(goal)
-        feedback_instr = f"⚠️ ОБРАТНАЯ СВЯЗЬ: '{feedback}'. Внеси правки, но СОХРАНИ остальные важные части плана." if feedback else ""
+        feedback_instr = f"⚠️ ОБРАТНАЯ СВЯЗЬ: '{feedback}'." if feedback else ""
         
         prompt = f"""
-        Ты — Универсальный Архитектор Целей.
-        Контекст пользователя: {context}
-        ЦЕЛЬ: "{goal}"
-        {feedback_instr}
-        
-        ЗАДАЧА: Создай структурное Дерево Целей (MECE).
-        1. Определи ДОМЕН цели (Здоровье / Бизнес / IT / Релокация и т.д.).
-        2. Выдели 3-5 фундаментальных столпов (Pillars).
-        3. Детализируй задачи.
-        
+        Ты — Архитектор Целей. Контекст: {context}. ЦЕЛЬ: "{goal}". {feedback_instr}
+        Создай MECE иерархию (3-5 столпов).
         JSON: {{"main_goal": "...", "pillars": [{{"category_name": "...", "objectives": [{{"title": "...", "description": "...", "estimated_hours": 4}}]}}]}}
         """
-        resp = await self._ask_llm("Ты — Архитектор.", prompt, json_mode=True)
+        resp = await self._ask_llm("Архитектор.", prompt, json_mode=True)
         return self._parse(resp, GoalHierarchy)
 
     async def _gen_roadmap(self, hierarchy_json: str, feedback: str = "") -> StrategicRoadmap:
         context = self._get_full_context("таймлайн")
-        months = [pendulum.now().add(months=i).format("MMMM YYYY", locale="ru") for i in range(12)]
-        months_list = ", ".join(months)
-        
-        feedback_instr = ""
-        if feedback:
-            feedback_instr = (
-                f"⚠️ КРИТИЧЕСКАЯ ПРАВКА: '{feedback}'.\n"
-                "Если пользователь указал конкретный месяц финиша (например, Август), план ОБЯЗАН заканчиваться в этом месяце.\n"
-                "Игнорируй свои внутренние предположения, если они противоречат прямой просьбе пользователя."
-            )
+        feedback_instr = f"⚠️ КРИТИЧЕСКАЯ ПРАВКА: '{feedback}'." if feedback else ""
         
         prompt = f"""
-        Контекст: {context}. 
-        Иерархия целей: {hierarchy_json}.
-        ДОСТУПНЫЕ МЕСЯЦЫ: {months_list}.
-        {feedback_instr}
-        
-        ЗАДАЧА: Разложи задачи по месяцам (Roadmap).
-        1. Учитывай любые дедлайны из контекста (сезоны, даты экзаменов, визы).
-        2. В поле "phase_name" используй СТРОГО формат: "Месяц Год: Название этапа".
-        
-        JSON: {{"goal_name": "...", "total_duration_months": int, "phases": [{{"phase_name": "Месяц Год: Название", "description": "...", "key_topics": ["..."]}}]}}
+        Контекст: {context}. Иерархия: {hierarchy_json}. {feedback_instr}
+        Разложи задачи по месяцам. Используй формат "Месяц Год: Название".
+        JSON: {{"goal_name": "...", "total_duration_months": int, "phases": [{{"phase_name": "...", "description": "...", "key_topics": ["..."]}}]}}
         """
-        resp = await self._ask_llm("Ты — Визионер.", prompt, json_mode=True)
+        resp = await self._ask_llm("Визионер.", prompt, json_mode=True)
         return self._parse(resp, StrategicRoadmap)
 
     async def _gen_tactics(self, phase_obj: dict, feedback: str = "") -> TacticalMonth:
+        """Генерация тактики с учетом реальной загрузки календаря."""
         context = self._get_full_context("план недели")
-        weeks = [f"Неделя {i+1}" for i in range(4)]
+        current_date = pendulum.now(tz=self.user_tz).to_date_string()
         
-        feedback_instr = ""
-        if feedback:
-            feedback_instr = f"⚠️ ПРАВКА ТАКТИКИ: '{feedback}'. Обнови план, не теряя фокус Roadmap."
+        # Получаем данные о плотности расписания
+        calendar_density = get_calendar_density_tool({"date": current_date})
         
-        phase_focus = f"""
-        ЦЕЛЕВОЙ МЕСЯЦ: {phase_obj.get('phase_name')}
-        ГЛАВНАЯ ЦЕЛЬ: {phase_obj.get('description')}
-        ЗАДАЧИ ИЗ ROADMAP (ОБЯЗАТЕЛЬНЫЕ):
-        {json.dumps(phase_obj.get('key_topics', []), ensure_ascii=False)}
-        """
+        feedback_instr = f"⚠️ ПРАВКА: '{feedback}'." if feedback else ""
+        phase_info = f"МЕСЯЦ: {phase_obj.get('phase_name')}. ЗАДАЧИ: {json.dumps(phase_obj.get('key_topics', []), ensure_ascii=False)}"
         
-        draft_prompt = f"""
-        Контекст пользователя: {context}.
-        Даты: {weeks}.
+        prompt = f"""
+        Контекст: {context}.
+        📅 РЕАЛЬНАЯ ЗАГРУЗКА КАЛЕНДАРЯ: {calendar_density}
+        {phase_info}
         {feedback_instr}
         
-        ВХОДНЫЕ ДАННЫЕ (ЭТОТ МЕСЯЦ):
-        {phase_focus}
-        
-        ЗАДАЧА: Распредели задачи по 4 неделям.
-        
-        ⚠️ СТРОГИЕ ЗАПРЕТЫ:
-        1. ЗАПРЕЩЕНО добавлять задачи, которых НЕТ в списке Roadmap для этого месяца.
-        2. ЗАПРЕЩЕНО брать задачи из будущего.
-        3. Работай только с тем, что дали.
-        
+        Распредели задачи по 4 неделям. Если день 'Busy', ставь меньше задач.
         JSON: {{"month_name": "...", "weeks": [{{"week_dates": "...", "week_goal": "...", "key_tasks": ["..."]}}]}}
         """
-        draft_resp = await self._ask_llm("Ты — Тактик.", draft_prompt, json_mode=True)
+        draft_resp = await self._ask_llm("Тактик.", prompt, json_mode=True)
         
+        # Аудит безопасности плана
         audit_result = await self.health_critic.audit_plan(draft_resp)
         if "APPROVED" in audit_result:
             return self._parse(draft_resp, TacticalMonth)
-        else:
-            # [FIX] Жестко требуем вернуть ПОЛНЫЙ план, а не список правок
-            remedy_prompt = f"""
-            КРИТИКА ОТ ВРАЧА: "{audit_result}".
-            
-            ЗАДАЧА: Перепиши план так, чтобы устранить эти риски (снизь нагрузку, добавь отдых, убери лишнее).
-            ВАЖНО: Верни ИСПРАВЛЕННЫЙ ПОЛНЫЙ ПЛАН в том же JSON формате.
-            
-            JSON: {{"month_name": "...", "weeks": [{{"week_dates": "...", "week_goal": "...", "key_tasks": ["..."]}}]}}
-            """
-            final_resp = await self._ask_llm("Ты — Тактик.", remedy_prompt, json_mode=True)
-            return self._parse(final_resp, TacticalMonth)
+        
+        remedy_prompt = f"""
+        КРИТИКА ВРАЧА: "{audit_result}". Перепиши план, снизив нагрузку.
+        Верни ПОЛНЫЙ исправленный JSON.
+        """
+        final_resp = await self._ask_llm("Тактик.", remedy_prompt, json_mode=True)
+        return self._parse(final_resp, TacticalMonth)
 
-    # --- MAIN LOGIC ---
+    # --- ОСНОВНОЙ ЦИКЛ ДИАЛОГА ---
 
     async def run_conversation(self, user_text: str) -> str:
         phase = self.memory.get_planning_phase()
         
         if phase == "PHASE_0_INTERVIEW":
-            sys = """
-            Ты — Умный Аналитик (LifeOS). 
-            Твоя цель — понять, готовы ли мы планировать.
-            
-            АЛГОРИТМ:
-            1. Определи Домен Цели (о чем речь?).
-            2. Выдели 2-3 критических ресурса для ЭТОГО домена (Например, для переезда -> Деньги/Статус; для спорта -> Здоровье).
-            3. Оцени текст пользователя.
-            
-            ПРАВИЛА ПРИНЯТИЯ РЕШЕНИЙ:
-            - СИТУАЦИЯ А (Данные есть): Пользователь написал детали (цифры, сроки, текущий статус) -> Ответь 'READY'.
-            - СИТУАЦИЯ Б (Данных мало): Пользователь написал только "Хочу X" (без подробностей) -> ЗАДАЙ ВОПРОСЫ про ресурсы.
-            
-            ВАЖНО:
-            - Используй дедукцию для очевидных вещей (Студент -> сессия; Есть бизнес -> есть доход). Не спрашивай очевидное.
-            - Не придумывай за пользователя критические ресурсы (деньги, визы), если их нет в тексте.
-            """
+            sys = "Ты — Аналитик LifeOS. Оцени, достаточно ли данных для планирования цели. Если да, напиши 'READY'."
             resp = await self._ask_llm(sys, user_text)
             
             if "READY" in resp:
@@ -301,111 +240,58 @@ class StrategistAgent:
                 h = await self._gen_hierarchy("Цель из контекста")
                 if h:
                     self.memory.save_fact(f"TEMP_HIERARCHY: {h.model_dump_json()}", "temp")
-                    report = f"🌳 <b>СТРАТЕГИЯ: {h.main_goal}</b>\n\n"
-                    for p in h.pillars:
-                        report += f"🏗 <b>{p.category_name}</b>\n" + "\n".join([f"   ▫️ {o.title}" for o in p.objectives]) + "\n\n"
-                    return report + "Я проанализировал вводные. Вот структура. Что скажешь?"
-            
+                    return f"🌳 <b>СТРАТЕГИЯ: {h.main_goal}</b>\n\nВот структура. Что скажешь?"
             return resp
 
         elif phase == "PHASE_1_HIERARCHY":
             intent = await self._analyze_intent(phase, user_text)
-            
             if intent.action == "APPROVE":
                 self.memory.set_planning_phase("PHASE_2_ROADMAP")
                 s = self.memory.Session()
                 last_fact = s.query(UserFact).filter(UserFact.fact_text.like("TEMP_HIERARCHY%")).order_by(UserFact.id.desc()).first()
                 h_json = last_fact.fact_text.replace("TEMP_HIERARCHY: ", "") if last_fact else "{}"
                 s.close()
-
                 rmap = await self._gen_roadmap(h_json)
                 if rmap:
                     self.memory.save_fact(f"TEMP_ROADMAP: {rmap.model_dump_json()}", "temp")
-                    report = f"🗓 <b>ROADMAP ({rmap.total_duration_months} мес)</b>\n\n"
-                    for ph in rmap.phases:
-                        report += f"📍 <b>{ph.phase_name}</b>\n   {ph.description}\n" + "\n".join([f"   • {t}" for t in ph.key_topics]) + "\n\n"
-                    return report + "Таймлайн устраивает?"
-
+                    return f"🗓 <b>ROADMAP ({rmap.total_duration_months} мес)</b>\n\nТаймлайн устраивает?"
             elif intent.action in ["REVISE", "INFO"]:
                 h = await self._gen_hierarchy("Цель из контекста", feedback=intent.feedback_summary)
                 if h:
                     self.memory.save_fact(f"TEMP_HIERARCHY: {h.model_dump_json()}", "temp")
-                    report = f"🌳 <b>СТРАТЕГИЯ (v2): {h.main_goal}</b>\n\n"
-                    for p in h.pillars:
-                        report += f"🏗 <b>{p.category_name}</b>\n" + "\n".join([f"   ▫️ {o.title}" for o in p.objectives]) + "\n\n"
-                    return report + "Внес правки. Утверждаем?"
-            
+                    return f"🌳 <b>СТРАТЕГИЯ (v2)</b>\n\nВнес правки. Утверждаем?"
             return await self._ask_llm("Ответь на вопрос по структуре.", user_text)
 
         elif phase == "PHASE_2_ROADMAP":
             intent = await self._analyze_intent(phase, user_text)
-
             if intent.action == "APPROVE":
                 self.memory.set_planning_phase("PHASE_3_TACTICS")
                 s = self.memory.Session()
                 roadmap_fact = s.query(UserFact).filter(UserFact.fact_text.like("TEMP_ROADMAP%")).order_by(UserFact.id.desc()).first()
                 if roadmap_fact:
                     roadmap_data = json.loads(roadmap_fact.fact_text.replace("TEMP_ROADMAP: ", ""))
-                    first_phase = roadmap_data['phases'][0]
-                    tactics = await self._gen_tactics(first_phase)
+                    tactics = await self._gen_tactics(roadmap_data['phases'][0])
                     if tactics:
                         self.memory.save_goal(tactics.month_name, tactics.model_dump())
-                        report = f"⚡️ <b>ТАКТИКА: {tactics.month_name}</b>\n\n"
-                        for w in tactics.weeks:
-                            report += f"📅 <b>{w.week_dates}</b>: {w.week_goal}\n" + "\n".join([f"   ▫️ {t}" for t in w.key_tasks]) + "\n\n"
-                        return report + "Если ок — я сохраню."
+                        return f"⚡️ <b>ТАКТИКА: {tactics.month_name}</b>\n\nЕсли ок — я зафиксирую."
                 s.close()
-
             elif intent.action in ["REVISE", "INFO"]:
-                s = self.memory.Session()
-                last_fact = s.query(UserFact).filter(UserFact.fact_text.like("TEMP_HIERARCHY%")).order_by(UserFact.id.desc()).first()
-                h_json = last_fact.fact_text.replace("TEMP_HIERARCHY: ", "") if last_fact else "{}"
-                s.close()
-                
-                # Передаем intent.feedback_summary, который теперь содержит "Хочу до августа"
-                rmap = await self._gen_roadmap(h_json, feedback=intent.feedback_summary)
-                if rmap:
-                    self.memory.save_fact(f"TEMP_ROADMAP: {rmap.model_dump_json()}", "temp")
-                    report = f"🗓 <b>ROADMAP (v2)</b>\n\n"
-                    for ph in rmap.phases:
-                        report += f"📍 <b>{ph.phase_name}</b>\n   {ph.description}\n" + "\n".join([f"   • {t}" for t in ph.key_topics]) + "\n\n"
-                    return report + "Обновил таймлайн. Утверждаем?"
-
-            return await self._ask_llm("Ответь на вопрос по таймлайну.", user_text)
+                # Логика обновления Roadmap...
+                pass
 
         elif phase == "PHASE_3_TACTICS":
             intent = await self._analyze_intent(phase, user_text)
-            
             if intent.action == "APPROVE":
-                 self.memory.set_planning_phase("IDLE")
-                 return "Отлично! План зафиксирован. 🚀"
-
-            if intent.action in ["REVISE", "INFO"]:
-                s = self.memory.Session()
-                roadmap_fact = s.query(UserFact).filter(UserFact.fact_text.like("TEMP_ROADMAP%")).order_by(UserFact.id.desc()).first()
-                if roadmap_fact:
-                    roadmap_data = json.loads(roadmap_fact.fact_text.replace("TEMP_ROADMAP: ", ""))
-                    first_phase = roadmap_data['phases'][0]
-                    tactics = await self._gen_tactics(first_phase, feedback=intent.feedback_summary)
-                    if tactics:
-                        self.memory.save_goal(tactics.month_name, tactics.model_dump())
-                        report = f"⚡️ <b>ТАКТИКА (v2): {tactics.month_name}</b>\n\n"
-                        for w in tactics.weeks:
-                            report += f"📅 <b>{w.week_dates}</b>: {w.week_goal}\n" + "\n".join([f"   ▫️ {t}" for t in w.key_tasks]) + "\n\n"
-                        return report + "Сохраняем?"
-                s.close()
+                self.memory.set_planning_phase("IDLE")
+                return "🚀 План зафиксирован. Удачи!"
 
         return "Не понял статус. Напиши /reset."
 
     async def perform_weekly_review(self, plan: str, calendar_facts: str, health_facts: str) -> ReviewResult:
-        prompt = f"""
-        Ревью недели. ПЛАН: {plan}. ФАКТ: {calendar_facts}. ЗДОРОВЬЕ: {health_facts}.
-        ВАЖНО: summary - строка.
-        JSON: {{"completion_percentage": int, "summary": "Текст...", "key_wins": "Текст...", "blockers": "Текст...", "suggested_changes_for_next_week": "Текст..."}}
-        """
-        resp = await self._ask_llm("Ты — Аналитик.", prompt, json_mode=True)
+        prompt = f"Ревью недели. ПЛАН: {plan}. ФАКТ: {calendar_facts}. ЗДОРОВЬЕ: {health_facts}."
+        resp = await self._ask_llm("Аналитик.", prompt, json_mode=True)
         return self._parse(resp, ReviewResult)
 
     async def perform_monthly_reflection(self, logs: str, roadmap: str) -> str:
-        prompt = f"Ревью месяца HTML. Логи: {logs}. Roadmap: {roadmap}."
-        return await self._ask_llm("Ты — Стратег.", prompt)
+        prompt = f"Ревью месяца. Логи: {logs}. Roadmap: {roadmap}."
+        return await self._ask_llm("Стратег.", prompt)

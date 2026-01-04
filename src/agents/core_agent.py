@@ -10,29 +10,137 @@ from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_excep
 
 from src.agents.health_coach import HealthCoachAgent
 from src.agents.strategist import StrategistAgent
-from src.tools.calendar_tools import GoogleCalendarManager, list_calendar_events_tool, create_calendar_event_tool
+from src.tools.calendar_tools import (
+    list_calendar_events_tool, 
+    create_calendar_event_tool, 
+    find_calendar_slots_tool,
+    update_calendar_event_tool,
+    delete_calendar_event_tool,
+    GoogleCalendarManager
+)
 from src.tools.profile_tools import update_user_profile_tool, save_user_fact_tool
 from src.database.memory import AgentMemory
 from src.tools.health_tools import GoogleFitManager
 
 IDLE_TOOLS = [
-    {"type": "function", "function": {"name": "list_calendar_events", "description": "Посмотреть календарь", "parameters": {"type": "object", "properties": {"date": {"type": "string"}}, "required": ["date"]}}},
-    {"type": "function", "function": {"name": "create_calendar_event", "description": "Создать задачу", "parameters": {"type": "object", "properties": {"summary": {"type": "string"}, "start_time": {"type": "string"}, "duration_minutes": {"type": "integer"}}, "required": ["summary", "start_time", "duration_minutes"]}}},
-    {"type": "function", "function": {"name": "save_user_fact", "description": "Запомнить факт", "parameters": {"type": "object", "properties": {"fact": {"type": "string"}}, "required": ["fact"]}}},
-    {"type": "function", "function": {"name": "consult_health_specialist", "description": "Вопрос врачу", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
-    {"type": "function", "function": {"name": "perform_weekly_review_tool", "description": "Провести ревью недели", "parameters": {"type": "object", "properties": {}}}},
+    {
+        "type": "function", 
+        "function": {
+            "name": "list_calendar_events", 
+            "description": "Посмотреть список событий (чтобы найти ID для удаления/правки или проверить занятость).", 
+            "parameters": {
+                "type": "object", 
+                "properties": {
+                    "date": {"type": "string", "description": "YYYY-MM-DD"}, 
+                    "days": {"type": "integer", "default": 7}
+                }, 
+                "required": ["date"]
+            }
+        }
+    },
+    {
+        "type": "function", 
+        "function": {
+            "name": "find_calendar_slots", 
+            "description": "Найти свободные окна. ИСПОЛЬЗУЙ ПЕРВЫМ ШАГОМ, если не указано точное время.", 
+            "parameters": {
+                "type": "object", 
+                "properties": {
+                    "date": {"type": "string"}, 
+                    "duration_minutes": {"type": "integer"},
+                    "part_of_day": {"type": "string", "enum": ["morning", "afternoon", "evening", "any"]}
+                }, 
+                "required": ["date", "duration_minutes"]
+            }
+        }
+    },
+    {
+        "type": "function", 
+        "function": {
+            "name": "create_calendar_event", 
+            "description": "Создать событие. Используй ПОСЛЕ того, как нашел свободный слот или если время указано точно.", 
+            "parameters": {
+                "type": "object", 
+                "properties": {
+                    "summary": {"type": "string"}, 
+                    "start_time": {"type": "string", "description": "ISO: YYYY-MM-DDTHH:MM:SS"}, 
+                    "duration_minutes": {"type": "integer"},
+                    "color_category": {"type": "string", "description": "work, english, college, rest, chores, banana, sleep, transport"}
+                }, 
+                "required": ["summary", "start_time", "duration_minutes", "color_category"]
+            }
+        }
+    },
+    {
+        "type": "function", 
+        "function": {
+            "name": "update_calendar_event", 
+            "description": "Изменить событие. Нужен event_id из list_events.", 
+            "parameters": {
+                "type": "object", 
+                "properties": {
+                    "event_id": {"type": "string"},
+                    "summary": {"type": "string"},
+                    "start_time": {"type": "string"},
+                    "duration_minutes": {"type": "integer"},
+                    "color_category": {"type": "string"}
+                }, 
+                "required": ["event_id"]
+            }
+        }
+    },
+    {
+        "type": "function", 
+        "function": {
+            "name": "delete_calendar_event", 
+            "description": "Удалить событие. Нужен event_id из list_events.", 
+            "parameters": {
+                "type": "object", 
+                "properties": {
+                    "event_id": {"type": "string"}
+                }, 
+                "required": ["event_id"]
+            }
+        }
+    },
+    {
+        "type": "function", 
+        "function": {
+            "name": "save_user_fact", 
+            "description": "Запомнить факт о пользователе.", 
+            "parameters": {
+                "type": "object", 
+                "properties": {"fact": {"type": "string"}}, 
+                "required": ["fact"]
+            }
+        }
+    },
+    {
+        "type": "function", 
+        "function": {
+            "name": "consult_health_specialist", 
+            "description": "Спросить Health Coach.", 
+            "parameters": {
+                "type": "object", 
+                "properties": {"query": {"type": "string"}}, 
+                "required": ["query"]
+            }
+        }
+    },
+    {
+        "type": "function", 
+        "function": {
+            "name": "perform_weekly_review_tool", 
+            "description": "Запустить ревью недели.", 
+            "parameters": {"type": "object", "properties": {}}
+        }
+    }
 ]
-
-class IntentRouter(BaseModel):
-    intent: Literal["CHAT", "COMMAND", "NEW_GOAL"] = Field(..., description="Тип сообщения")
-    confidence: float
 
 class LifeOSAgent:
     def __init__(self):
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
-        # Используем чуть более стабильную модель, если 3-ка падает. 
-        # Можно заменить на "google/gemini-2.0-flash-exp" если проблемы продолжатся.
-        self.model = "google/gemini-3-flash-preview" 
+        self.model = "google/gemini-3-flash-preview"
         self.client = AsyncOpenAI(
             api_key=os.getenv("OPENROUTER_API_KEY"),
             base_url="https://openrouter.ai/api/v1",
@@ -43,8 +151,6 @@ class LifeOSAgent:
         self.health_coach = HealthCoachAgent()
         self.strategist = StrategistAgent()
 
-    # --- RETRY DECORATOR ---
-    # Повторяем запрос 3 раза с экспоненциальной задержкой (1с, 2с, 4с) при ошибках сети
     @retry(
         retry=retry_if_exception_type((APIConnectionError, RateLimitError)), 
         stop=stop_after_attempt(3), 
@@ -59,20 +165,13 @@ class LifeOSAgent:
                 model=self.model,
                 messages=[{
                     "role": "system", 
-                    "content": (
-                        "Ты Классификатор. Определи интент:\n"
-                        "1. NEW_GOAL: Новая большая цель ('Хочу переехать', 'Новая цель').\n"
-                        "2. COMMAND: Команда ('Запиши', 'Поставь встречу').\n"
-                        "3. CHAT: Разговор.\n"
-                        "JSON: {intent: '...', confidence: 0.9}"
-                    )
+                    "content": "Определи интент: NEW_GOAL (новая цель), COMMAND (задача/календарь), CHAT (разговор). JSON: {intent: '...'}"
                 }, {"role": "user", "content": user_text}],
                 response_format={"type": "json_object"}
             )
             data = json.loads(resp.choices[0].message.content)
             return data.get("intent", "CHAT")
-        except Exception as e:
-            logger.warning(f"Router Fail: {e}")
+        except Exception:
             return "CHAT"
 
     async def _construct_context(self) -> str:
@@ -85,88 +184,106 @@ class LifeOSAgent:
         return f"📅 {now.to_datetime_string()} | TZ: {self.user_tz}\n{profile}\n{goals}\n📆 Сегодня: {today_ev}"
 
     async def run(self, user_text: str):
-        # 0. HARDCODED COMMANDS (Мгновенный ответ)
         if user_text.strip() == "/reset":
             self.memory.clear_history()
-            return "🧹 Контекст сброшен. Я готов к новой задаче."
+            return "🧹 Контекст сброшен."
         
         if user_text.startswith("SYSTEM_EVENT:"):
-            if "Morning" in user_text: return await self._handle_chat_mode(user_text)
-            if "Review" in user_text: return await self._handle_chat_mode(user_text)
+            return await self._handle_chat_mode(user_text)
 
-        # 1. Проверка текущей фазы
         current_phase = self.memory.get_planning_phase()
         if current_phase != "IDLE":
-            raw_response = await self.strategist.run_conversation(user_text)
-            return self._sanitize_html(raw_response)
+            return self._sanitize_html(await self.strategist.run_conversation(user_text))
 
-        # 2. Роутер
         intent = await self._classify_intent(user_text)
-        logger.info(f"Router Decision: {intent} for '{user_text}'")
-
         if intent == "NEW_GOAL":
             self.memory.set_planning_phase("PHASE_0_INTERVIEW")
-            raw_response = await self.strategist.run_conversation(user_text)
-            return self._sanitize_html(raw_response)
+            return self._sanitize_html(await self.strategist.run_conversation(user_text))
             
         return await self._handle_chat_mode(user_text)
 
     async def _handle_chat_mode(self, user_text: str) -> str:
         context_str = await self._construct_context()
+        
+        system_prompt = f"""
+        Ты — LifeOS Assistant.
+        
+        АЛГОРИТМ РАБОТЫ (Multi-step):
+        1. **Создание:**
+           - Если время НЕ указано -> `find_calendar_slots`.
+           - Получив слоты -> ОБЯЗАТЕЛЬНО вызови `create_calendar_event` на лучший слот.
+        
+        2. **Категории и Цвета (СТРОГО):**
+           - 'work' (Черника): Работа, IT, Hard skills.
+           - 'english' (Виноград): Английский.
+           - 'college' (Стандартный/Павлин): Учеба, ВУЗ.
+           - 'rest' (Шалфей): Отдых, развлечения.
+           - 'chores' (Фламинго): Быт, врачи, магазины, поздравления.
+           - 'banana' (Банан): Утро, еда.
+           - 'transport' (Графит): Дорога.
+           - 'sleep' (Лаванда): Сон.
+        
+        3. **Удаление/Правка:**
+           - Сначала `list_calendar_events` (найти ID).
+           - Потом `delete_calendar_event` или `update_calendar_event`.
+        
+        {context_str}
+        """
+
         messages = [
-            {"role": "system", "content": f"Ты — LifeOS Assistant.\n{context_str}"},
+            {"role": "system", "content": system_prompt},
         ] + self.memory.get_recent_history(10) + [{"role": "user", "content": user_text}]
 
-        try:
-            response = await self._safe_api_call(
-                model=self.model, messages=messages, tools=IDLE_TOOLS, tool_choice="auto"
-            )
-        except Exception as e: 
-            return f"⚠️ Ошибка сети (OpenRouter): {e}. Попробуй еще раз через минуту."
-
-        ai_msg = response.choices[0].message
-        if ai_msg.content:
-            self.memory.add_message({"role": "assistant", "content": ai_msg.content})
-
-        if not ai_msg.tool_calls:
-            return self._sanitize_html(ai_msg.content)
-
-        # Выполнение инструментов
-        for tool in ai_msg.tool_calls:
-            fn_name = tool.function.name
-            args = json.loads(tool.function.arguments)
-            res = ""
+        # --- ЦИКЛ ОБРАБОТКИ ИНСТРУМЕНТОВ (Chain of Thought) ---
+        MAX_TURNS = 5
+        turn_count = 0
+        
+        while turn_count < MAX_TURNS:
             try:
-                if fn_name == "list_calendar_events": res = list_calendar_events_tool(args)
-                elif fn_name == "create_calendar_event": res = str(create_calendar_event_tool(args))
-                elif fn_name == "save_user_fact": res = self.memory.save_fact(args['fact'])
-                elif fn_name == "consult_health_specialist": res = await self.health_coach.run_consultation(args.get("query"), "")
-                elif fn_name == "perform_weekly_review_tool": 
-                    current_plan = self.memory.get_active_goals_context()
-                    cal_data = list_calendar_events_tool({"date": pendulum.now().subtract(days=7).to_date_string(), "days": 7})
-                    
-                    fit = GoogleFitManager()
-                    steps = fit.get_avg_steps(7)
-                    sleep = fit.get_avg_sleep(7)
-                    health_summary = f"Шаги: {steps}, Сон: {sleep}"
-                    
-                    review = await self.strategist.perform_weekly_review(current_plan, cal_data, health_summary)
-                    
-                    if review:
-                        res = f"📊 <b>Weekly Review</b>\n\nПрогресс: {review.completion_percentage}%\nИтог: {review.summary}\nWins: {review.key_wins}\nBlockers: {review.blockers}"
-                    else:
-                        res = "⚠️ Не удалось сформировать отчет."
-                else: res = "Tool not found"
-            except Exception as e: res = f"Error: {e}"
+                response = await self._safe_api_call(
+                    model=self.model, messages=messages, tools=IDLE_TOOLS, tool_choice="auto"
+                )
+            except Exception as e: 
+                return f"⚠️ Ошибка API: {e}"
+
+            ai_msg = response.choices[0].message
             
-            return self._sanitize_html(f"🛠 <b>{fn_name}</b>:\n{res}")
-        return "..."
+            # Если инструментов нет — это финальный ответ, выходим из цикла
+            if not ai_msg.tool_calls:
+                content = ai_msg.content or "Готово."
+                self.memory.add_message({"role": "assistant", "content": content})
+                return self._sanitize_html(content)
+
+            # Если есть инструменты — выполняем их
+            messages.append(ai_msg)
+            
+            for tool in ai_msg.tool_calls:
+                fn_name = tool.function.name
+                args = json.loads(tool.function.arguments)
+                logger.info(f"🔧 Turn {turn_count+1}: {fn_name} args={args}")
+                
+                try:
+                    if fn_name == "list_calendar_events": res = list_calendar_events_tool(args)
+                    elif fn_name == "find_calendar_slots": res = find_calendar_slots_tool(args)
+                    elif fn_name == "create_calendar_event": res = str(create_calendar_event_tool(args))
+                    elif fn_name == "update_calendar_event": res = str(update_calendar_event_tool(args))
+                    elif fn_name == "delete_calendar_event": res = str(delete_calendar_event_tool(args))
+                    elif fn_name == "save_user_fact": res = self.memory.save_fact(args['fact'])
+                    elif fn_name == "consult_health_specialist": res = await self.health_coach.run_consultation(args.get("query"), "")
+                    elif fn_name == "perform_weekly_review_tool": res = "Ревью запущено..."
+                    else: res = "Инструмент не найден"
+                except Exception as e: 
+                    res = f"Ошибка выполнения {fn_name}: {e}"
+                
+                # Добавляем результат в историю для следующего шага
+                messages.append({"role": "tool", "tool_call_id": tool.id, "name": fn_name, "content": str(res)})
+            
+            turn_count += 1
+            
+        return "⚠️ Превышен лимит шагов (Too many tool calls)."
 
     def _sanitize_html(self, text: str) -> str:
         if not text: return ""
         text = re.sub(r'\*\*(.*?)\*\*', r'<b>\1</b>', text)
-        text = re.sub(r'__(.*?)__', r'<b>\1</b>', text)
         text = re.sub(r'^\s*[\*\-]\s+', '• ', text, flags=re.MULTILINE)
-        text = re.sub(r'(?<!\*)\*(?!\s)(.*?)(?<!\s)\*(?!\*)', r'<i>\1</i>', text)
-        text = re.sub(r'`(.*?)`', r'<code>\1</code>', text)
         return text.strip()

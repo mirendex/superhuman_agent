@@ -1,6 +1,7 @@
 import os
+import json
 import pendulum
-from typing import Optional
+from typing import Optional, List, Dict
 from pydantic import BaseModel, Field
 from googleapiclient.discovery import build
 from google.oauth2.credentials import Credentials
@@ -16,32 +17,51 @@ SCOPES = [
     'https://www.googleapis.com/auth/fitness.nutrition.write'
 ]
 
-# Обновленный список категорий
+# Допустимые ключи категорий
 CATEGORIES = [
-    "work",      # Черника (Работа, IT, Tech)
-    "english",   # Виноград (Английский)
-    "college",   # По умолчанию/Peacock (Колледж, Учеба)
-    "rest",      # Шалфей (Отдых, Развлечения)
-    "sleep",     # Лаванда (Сон)
-    "banana",    # Банан (Проснуться, Утро)
-    "transport", # Графит (Дорога)
-    "chores"     # Фламинго (Быт, Врачи, Обследования)
+    "work",      # Черника (ID 9)
+    "english",   # Виноград (ID 3)
+    "college",   # Павлин (ID 7)
+    "rest",      # Шалфей (ID 2)
+    "sleep",     # Лаванда (ID 1)
+    "banana",    # Банан (ID 5)
+    "transport", # Графит (ID 8)
+    "chores"     # Фламинго (ID 4)
 ]
 
 class CalendarEventSchema(BaseModel):
     summary: str = Field(..., description="Название задачи")
     start_time: str = Field(..., description="ISO: YYYY-MM-DDTHH:MM:SS")
     duration_minutes: int = Field(..., description="Длительность (мин)")
-    color_category: str = Field("work", description=f"Категория: {', '.join(CATEGORIES)}")
+    color_category: str = Field(
+        ..., 
+        description=(
+            "СТРОГО ВЫБЕРИ ОДНУ КАТЕГОРИЮ (влияет на цвет):\n"
+            "- 'work': Работа, IT, программирование, изучение технологий для работы. (Черника)\n"
+            "- 'english': Уроки английского языка. (Виноград)\n"
+            "- 'college': ВУЗ, колледж, школа, пары, экзамены. (Стандартный/Павлин)\n"
+            "- 'rest': Отдых, кино, друзья, дни рождения, развлечения. (Шалфей)\n"
+            "- 'chores': Домашние дела, быт, врачи, магазины, поздравления, звонки родным. (Фламинго)\n"
+            "- 'banana': Проснуться, утренняя рутина, еда. (Банан)\n"
+            "- 'sleep': Сон. (Лаванда)\n"
+            "- 'transport': Дорога, такси, метро. (Графит)\n"
+        )
+    )
+
+class FindSlotsSchema(BaseModel):
+    date: str = Field(..., description="YYYY-MM-DD")
+    duration_minutes: int = Field(..., description="Необходимая длительность")
+    part_of_day: str = Field("any", description="morning (6-12), afternoon (12-18), evening (18-23), any")
+
+class DeleteEventSchema(BaseModel):
+    event_id: str = Field(..., description="ID события (из list_calendar_events)")
 
 class UpdateEventSchema(BaseModel):
     event_id: str = Field(..., description="ID события")
     summary: Optional[str] = Field(None, description="Новое название")
-    start_time: Optional[str] = Field(None, description="Новое время начала (ISO)")
+    start_time: Optional[str] = Field(None, description="Новое время (ISO)")
     duration_minutes: Optional[int] = Field(None, description="Новая длительность")
-
-class DeleteEventSchema(BaseModel):
-    event_id: str = Field(..., description="ID события")
+    color_category: Optional[str] = Field(None, description="Новая категория (work, rest, chores...)")
 
 class GoogleCalendarManager:
     def __init__(self):
@@ -49,16 +69,16 @@ class GoogleCalendarManager:
         self.service = build('calendar', 'v3', credentials=self.creds)
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
         
-        # --- НОВАЯ КАРТА ЦВЕТОВ ---
+        # КАРТА ЦВЕТОВ (Google Calendar IDs)
         self.COLOR_MAP = {
-            "sleep": "1",      # Lavender (Лаванда) - Сон
-            "rest": "2",       # Sage (Шалфей) - Отдых, Кино
-            "english": "3",    # Grape (Виноград) - Английский
-            "chores": "4",     # Flamingo (Фламинго) - Быт, Врачи
-            "banana": "5",     # Banana (Банан) - Утро, Проснуться
-            "college": "7",    # Peacock (Павлин) - Колледж (Цвет по умолчанию)
-            "transport": "8",  # Graphite (Графит) - Дорога
-            "work": "9",       # Blueberry (Черника) - Работа, IT, Tech study
+            "sleep": "1",      # 1 = Lavender (Лаванда) -> Сон
+            "rest": "2",       # 2 = Sage (Шалфей) -> Отдых/Развлечения
+            "english": "3",    # 3 = Grape (Виноград) -> Английский
+            "chores": "4",     # 4 = Flamingo (Фламинго) -> Быт/Дом/Врачи
+            "banana": "5",     # 5 = Banana (Банан) -> Проснуться/Утро
+            "college": "7",    # 7 = Peacock (Павлин) -> Учёба (Default)
+            "transport": "8",  # 8 = Graphite (Графит) -> Дорога
+            "work": "9",       # 9 = Blueberry (Черника) -> Работа/IT
         }
 
     def _authenticate(self):
@@ -79,44 +99,74 @@ class GoogleCalendarManager:
                 token.write(creds.to_json())
         return creds
 
-    def _check_overlap(self, start_dt: pendulum.DateTime, end_dt: pendulum.DateTime) -> Optional[str]:
-        day_start = start_dt.start_of('day').isoformat()
-        day_end = start_dt.end_of('day').isoformat()
-        
+    def _get_raw_events(self, start_dt: pendulum.DateTime, end_dt: pendulum.DateTime) -> List[Dict]:
         events_result = self.service.events().list(
-            calendarId='primary', timeMin=day_start, timeMax=day_end,
-            singleEvents=True, orderBy='startTime'
+            calendarId='primary', 
+            timeMin=start_dt.isoformat(), 
+            timeMax=end_dt.isoformat(),
+            singleEvents=True, 
+            orderBy='startTime'
         ).execute()
-        
-        new_start_utc = start_dt.in_timezone('UTC')
-        new_end_utc = end_dt.in_timezone('UTC')
+        return events_result.get('items', [])
 
-        for event in events_result.get('items', []):
-            if 'dateTime' not in event['start']: continue
+    # --- 1. FIND SLOTS ---
+    def find_slots(self, args: dict) -> str:
+        try:
+            data = FindSlotsSchema(**args)
+            day_start = pendulum.parse(data.date, tz=self.user_tz).start_of('day').add(hours=7)
+            day_end = pendulum.parse(data.date, tz=self.user_tz).end_of('day').subtract(hours=1)
             
-            ev_start = pendulum.parse(event['start']['dateTime']).in_timezone('UTC')
-            ev_end = pendulum.parse(event['end']['dateTime']).in_timezone('UTC')
+            events = self._get_raw_events(day_start, day_end)
+            available_slots = []
+            current_pointer = day_start
             
-            if new_start_utc < ev_end and new_end_utc > ev_start:
-                summary = event.get('summary', 'Без названия')
-                local_start = ev_start.in_timezone(self.user_tz).format('HH:mm')
-                local_end = ev_end.in_timezone(self.user_tz).format('HH:mm')
-                return f"Конфликт с '{summary}' ({local_start}-{local_end})"
-        return None
+            def is_in_part(dt):
+                h = dt.hour
+                if data.part_of_day == "morning": return 6 <= h < 12
+                if data.part_of_day == "afternoon": return 12 <= h < 18
+                if data.part_of_day == "evening": return 18 <= h < 23
+                return True
 
+            for event in events:
+                if event.get('transparency') == 'transparent': continue
+                if 'dateTime' not in event['start']: continue
+                
+                ev_start = pendulum.parse(event['start']['dateTime']).in_timezone(self.user_tz)
+                ev_end = pendulum.parse(event['end']['dateTime']).in_timezone(self.user_tz)
+                
+                gap_minutes = ev_start.diff(current_pointer).in_minutes()
+                if gap_minutes >= data.duration_minutes and is_in_part(current_pointer):
+                    available_slots.append(f"{current_pointer.format('HH:mm')} - {ev_start.format('HH:mm')}")
+                
+                if ev_end > current_pointer:
+                    current_pointer = ev_end
+
+            final_gap = day_end.diff(current_pointer).in_minutes()
+            if final_gap >= data.duration_minutes and is_in_part(current_pointer):
+                available_slots.append(f"{current_pointer.format('HH:mm')} - {day_end.format('HH:mm')}")
+
+            if not available_slots:
+                return f"❌ Нет свободных окон."
+            
+            return (
+                f"✅ НАЙДЕНЫ СЛОТЫ ({data.date}):\n" + 
+                "\n".join([f"• {s}" for s in available_slots[:5]]) + 
+                "\nВАЖНО: Теперь вызови create_calendar_event для одного из этих слотов."
+            )
+
+        except Exception as e:
+            return f"Error finding slots: {e}"
+
+    # --- 2. LIST EVENTS ---
     def list_events(self, date_str: str, days: int = 7) -> str:
         try:
             start_date = pendulum.parse(date_str, tz=self.user_tz).start_of('day')
             end_date = start_date.add(days=days).end_of('day')
-            events_result = self.service.events().list(
-                calendarId='primary', timeMin=start_date.isoformat(), 
-                timeMax=end_date.isoformat(), singleEvents=True, orderBy='startTime'
-            ).execute()
+            events = self._get_raw_events(start_date, end_date)
             
-            events = events_result.get('items', [])
-            if not events: return f"🗓 Календарь пуст с {date_str} на {days} дн."
+            if not events: return f"🗓 Календарь пуст с {date_str}."
 
-            report = f"📅 РАСПИСАНИЕ (IDs включены):\n"
+            report = f"📅 СПИСОК (ID нужен для удаления):\n"
             current_day = ""
             for event in events:
                 start = event['start'].get('dateTime', event['start'].get('date'))
@@ -135,10 +185,38 @@ class GoogleCalendarManager:
                     end = event['end'].get('dateTime')
                     end_dt = pendulum.parse(end).in_timezone(self.user_tz)
                     duration = end_dt.diff(dt).in_minutes()
-                    report += f"[ID: {event_id}] {dt.format('HH:mm')}-{end_dt.format('HH:mm')} ({duration} мин) | {summary}\n"
+                    report += f"[ID: {event_id}] {dt.format('HH:mm')}-{end_dt.format('HH:mm')} | {summary}\n"
             return report
         except Exception as e:
             return f"Error: {e}"
+
+    # --- 3. DENSITY CHECK ---
+    def get_week_density(self, start_date_str: str) -> str:
+        try:
+            start_dt = pendulum.parse(start_date_str, tz=self.user_tz)
+            end_dt = start_dt.add(days=7)
+            events = self._get_raw_events(start_dt, end_dt)
+            daily_load = {start_dt.add(days=i).format('YYYY-MM-DD'): 0 for i in range(7)}
+            
+            for event in events:
+                if 'dateTime' not in event['start']: continue
+                s = pendulum.parse(event['start']['dateTime'])
+                e = pendulum.parse(event['end']['dateTime'])
+                day_key = s.format('YYYY-MM-DD')
+                if day_key in daily_load and "sleep" not in event.get('summary', '').lower():
+                    daily_load[day_key] += e.diff(s).in_minutes()
+
+            report = []
+            for date, minutes in daily_load.items():
+                load_pct = min(100, int((minutes / 600) * 100))
+                status = "🟢" if load_pct <= 50 else "🟡" if load_pct <= 80 else "🔴"
+                d_obj = pendulum.parse(date)
+                report.append(f"{d_obj.format('ddd')}: {status} {load_pct}%")
+            return " | ".join(report)
+        except Exception as e:
+            return "Density Error"
+
+    # --- 4. CRUD OPERATIONS ---
 
     def create_event(self, args: dict):
         try:
@@ -146,64 +224,61 @@ class GoogleCalendarManager:
             start_dt = pendulum.parse(data.start_time, tz=self.user_tz)
             end_dt = start_dt.add(minutes=data.duration_minutes)
             
-            conflict_msg = self._check_overlap(start_dt, end_dt)
-            if conflict_msg:
-                return f"❌ ОШИБКА: Время занято! {conflict_msg}. Выбери другое."
+            # Конфликт-чекер
+            events = self._get_raw_events(start_dt, end_dt)
+            for e in events:
+                e_start = pendulum.parse(e['start'].get('dateTime', start_dt.isoformat()))
+                e_end = pendulum.parse(e['end'].get('dateTime', end_dt.isoformat()))
+                if start_dt < e_end and end_dt > e_start:
+                    return json.dumps({"status": "error", "message": f"Конфликт с '{e.get('summary')}'."})
+
+            # Выбор ID цвета по категории
+            color_id = self.COLOR_MAP.get(data.color_category.lower(), "7") # По умолчанию Павлин (College/Default)
 
             event_body = {
                 'summary': data.summary,
                 'description': "Created by LifeOS AI",
                 'start': {'dateTime': start_dt.isoformat(), 'timeZone': self.user_tz},
                 'end': {'dateTime': end_dt.isoformat(), 'timeZone': self.user_tz},
-                'colorId': self.COLOR_MAP.get(data.color_category.lower(), "7") # 7 - Default (Peacock)
+                'colorId': color_id
             }
             self.service.events().insert(calendarId='primary', body=event_body).execute()
-            return f"✅ Создано: {data.summary} ({start_dt.format('HH:mm')})"
+            return f"✅ Создано: {data.summary} в {start_dt.format('HH:mm')} [Category: {data.color_category}]"
         except Exception as e:
             return f"Error create: {e}"
 
     def update_event(self, args: dict):
         try:
             data = UpdateEventSchema(**args)
-            current_event = self.service.events().get(calendarId='primary', eventId=data.event_id).execute()
-            if not current_event: return "❌ Событие не найдено."
+            patch_body = {}
+            if data.summary: patch_body['summary'] = data.summary
+            if data.color_category: 
+                patch_body['colorId'] = self.COLOR_MAP.get(data.color_category.lower(), "7")
             
-            event_body = {}
-            if data.summary: event_body['summary'] = data.summary
-            
-            start_dt = None
-            if data.start_time or data.duration_minutes:
-                if data.start_time:
-                    start_dt = pendulum.parse(data.start_time, tz=self.user_tz)
-                else:
-                    start_dt = pendulum.parse(current_event['start']['dateTime']).in_timezone(self.user_tz)
-                
+            if data.start_time:
+                start_dt = pendulum.parse(data.start_time, tz=self.user_tz)
+                patch_body['start'] = {'dateTime': start_dt.isoformat(), 'timeZone': self.user_tz}
                 if data.duration_minutes:
-                    duration = data.duration_minutes
-                else:
-                    old_s = pendulum.parse(current_event['start']['dateTime'])
-                    old_e = pendulum.parse(current_event['end']['dateTime'])
-                    duration = old_e.diff(old_s).in_minutes()
-                
-                end_dt = start_dt.add(minutes=duration)
-                event_body['start'] = {'dateTime': start_dt.isoformat(), 'timeZone': self.user_tz}
-                event_body['end'] = {'dateTime': end_dt.isoformat(), 'timeZone': self.user_tz}
+                    end_dt = start_dt.add(minutes=data.duration_minutes)
+                    patch_body['end'] = {'dateTime': end_dt.isoformat(), 'timeZone': self.user_tz}
 
-            updated_event = self.service.events().patch(calendarId='primary', eventId=data.event_id, body=event_body).execute()
-            return f"✏️ Обновлено: {updated_event.get('summary')}"
+            self.service.events().patch(calendarId='primary', eventId=data.event_id, body=patch_body).execute()
+            return f"✅ Обновлено событие (ID {data.event_id[-4:]})"
         except Exception as e:
-            return f"Ошибка обновления: {e}"
+            return f"Error update: {e}"
 
     def delete_event(self, args: dict):
         try:
             data = DeleteEventSchema(**args)
             self.service.events().delete(calendarId='primary', eventId=data.event_id).execute()
-            return "🗑 Событие удалено."
+            return "✅ Событие удалено."
         except Exception as e:
-            return f"Ошибка удаления: {e}"
+            return f"Error delete: {e}"
 
 # Wrappers
 def list_calendar_events_tool(args): return GoogleCalendarManager().list_events(args.get('date'), args.get('days', 7))
 def create_calendar_event_tool(args): return GoogleCalendarManager().create_event(args)
+def find_calendar_slots_tool(args): return GoogleCalendarManager().find_slots(args)
+def get_calendar_density_tool(args): return GoogleCalendarManager().get_week_density(args.get('date'))
 def update_calendar_event_tool(args): return GoogleCalendarManager().update_event(args)
 def delete_calendar_event_tool(args): return GoogleCalendarManager().delete_event(args)
