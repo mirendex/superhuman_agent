@@ -3,7 +3,6 @@ from src.agents.strategist import StrategistAgent
 from src.database.memory import AgentMemory
 from src.tools.calendar_tools import GoogleCalendarManager
 
-# Инициализация
 _strategist = StrategistAgent()
 _memory = AgentMemory()
 
@@ -17,7 +16,6 @@ def create_goal_hierarchy_tool(args: dict):
     
     # Стратег сам прочитает профиль из БД
     hierarchy = _strategist.create_goal_hierarchy(goal)
-    
     if not hierarchy.pillars:
         return "⚠️ Не удалось создать структуру. Попробуй уточнить цель."
     
@@ -47,10 +45,7 @@ def create_strategy_tool(args: dict):
         _memory.UserFact.fact_text.like("TEMP_HIERARCHY_JSON:%")
     ).order_by(_memory.UserFact.id.desc()).first()
     s.close()
-    
-    # Если нашли — используем, если нет — пустой контекст (Стратег попробует сам)
     hierarchy_json = fact.fact_text.replace("TEMP_HIERARCHY_JSON: ", "") if fact else ""
-    
     roadmap = _strategist.create_long_term_roadmap(hierarchy_json)
     
     if not roadmap.phases:
@@ -63,7 +58,6 @@ def create_strategy_tool(args: dict):
         for topic in phase.key_topics:
             report += f"   • {topic}\n"
         report += "\n"
-    
     return report + "❓ <b>Утверждаем план по месяцам?</b>"
 
 # --- 3. СОХРАНЕНИЕ ---
@@ -85,11 +79,7 @@ def save_strategy_tool(args: dict):
     ).order_by(_memory.UserFact.id.desc()).first()
     s.close()
     hierarchy_json = fact.fact_text.replace("TEMP_HIERARCHY_JSON: ", "") if fact else ""
-    
-    # Генерируем финальную версию
     roadmap = _strategist.create_long_term_roadmap(hierarchy_json)
-    
-    # Сохраняем в БД как активную цель
     _memory.save_goal(roadmap.goal_name, roadmap.model_dump())
     
     return (
@@ -98,23 +88,40 @@ def save_strategy_tool(args: dict):
         f"Следующий шаг — создать тактический план на ближайшие 4 недели."
     )
 
-# --- 4. ТАКТИКА (4 НЕДЕЛИ) ---
+# --- НОВЫЕ ИНСТРУМЕНТЫ ДЛЯ РЕДАКТИРОВАНИЯ ---
+def get_current_strategy_json_tool(args):
+    """Возвращает полный raw JSON стратегии для анализа и правки."""
+    data = _memory.get_active_goal_json()
+    if not data: return "Нет активной стратегии."
+    return json.dumps(data, ensure_ascii=False)
+
+def update_strategy_tool(args: dict):
+    """Инструмент для ПЕРЕЗАПИСИ стратегии."""
+    new_json_str = args.get("new_roadmap_json")
+    try:
+        if isinstance(new_json_str, str):
+            roadmap = json.loads(new_json_str)
+        else:
+            roadmap = new_json_str
+            
+        success = _memory.update_active_goal_roadmap(roadmap)
+        if not success: return "⚠️ Ошибка: Активная цель не найдена в БД."
+        return "✅ Стратегия в базе данных успешно обновлена."
+    except Exception as e:
+        return f"⚠️ Ошибка обновления стратегии: {e}"
+
+# --- 4. ТАКТИКА ---
 def create_tactical_plan_tool(args: dict):
     """
     Шаг 4: План на 4 недели.
     """
     focus = args.get("current_month_focus", "Текущие цели")
-    
     tactical = _strategist.create_tactical_month(focus)
-    
     if not tactical.weeks: return "⚠️ Ошибка генерации тактики."
     
-    report = f"⚡️ <b>ТАКТИЧЕСКИЙ ПЛАН (4 НЕДЕЛИ)</b>\n"
-    report += f"Фокус: {tactical.month_name}\n\n"
-    
+    report = f"⚡️ <b>ТАКТИЧЕСКИЙ ПЛАН (4 НЕДЕЛИ)</b>\nФокус: {tactical.month_name}\n\n"
     for week in tactical.weeks:
-        report += f"📆 <b>{week.week_dates}</b>\n"
-        report += f"   🚩 <i>{week.week_goal}</i>\n"
+        report += f"📆 <b>{week.week_dates}</b>\n   🚩 <i>{week.week_goal}</i>\n"
         for task in week.key_tasks:
             report += f"   ▫️ {task}\n"
         report += "\n"

@@ -19,7 +19,15 @@ from src.tools.calendar_tools import (
     delete_calendar_event_tool,
     GoogleCalendarManager
 )
-from src.tools.profile_tools import save_user_fact_tool
+from src.tools.planning_tools import (
+    get_current_strategy_json_tool,
+    update_strategy_tool
+)
+from src.tools.profile_tools import (
+    save_user_fact_tool,
+    get_knowledge_base_tool,
+    manage_memory_tool
+)
 from src.database.memory import AgentMemory
 
 # --- Tool Definitions ---
@@ -118,6 +126,34 @@ IDLE_TOOLS = [
         }
     },
     {
+        "type": "function",
+        "function": {
+            "name": "get_knowledge_base",
+            "description": "Посмотреть список всех сохраненных фактов и их ID. Используй перед удалением или изменением памяти.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "manage_memory",
+            "description": "Удалить или изменить факт о пользователе. СНАЧАЛА вызови get_knowledge_base, чтобы узнать ID.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["delete", "edit"]},
+                    "fact_id": {"type": "integer", "description": "ID факта из базы"},
+                    "new_text": {"type": "string", "description": "Новый текст (только для action='edit')"}
+                },
+                "required": ["action", "fact_id"]
+            }
+        }
+    },
+    {
         "type": "function", 
         "function": {
             "name": "consult_health_specialist", 
@@ -128,6 +164,35 @@ IDLE_TOOLS = [
                     "query": {"type": "string"}
                 }, 
                 "required": ["query"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_current_strategy_json",
+            "description": "Прочитать ПОЛНУЮ структуру текущей долгосрочной цели (JSON). Используй перед тем, как что-то менять в планах.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_strategy",
+            "description": "КРИТИЧЕСКИ ВАЖНО: Вызывай ЭТОТ инструмент, если пользователь просит изменить, удалить или добавить цель в долгосрочный план. Если ты ответишь текстом без вызова этого инструмента — изменения НЕ сохранятся. Принимает ПОЛНЫЙ обновленный JSON.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "new_roadmap_json": {
+                        "type": "string", 
+                        "description": "Исправленный JSON стратегии (со всеми фазами и задачами)"
+                    }
+                },
+                "required": ["new_roadmap_json"]
             }
         }
     }
@@ -160,23 +225,28 @@ class LifeOSAgent:
     @trace_span("classify_intent")
     async def _classify_intent(self, user_text: str) -> str:
         try:
-            # ИСПРАВЛЕНИЕ: Более строгий промпт для разделения задач и стратегии
+            # Улучшенный промпт классификации с поддержкой STRATEGY_UPDATE
             resp = await self._safe_api_call(
                 model=self.model,
                 messages=[{
                     "role": "system", 
                     "content": """
-                    Classify intent JSON: {"intent": "COMMAND" | "NEW_GOAL" | "CHAT"}
+                    Classify intent JSON: {"intent": "COMMAND" | "STRATEGY_UPDATE" | "NEW_GOAL" | "CHAT"}
                     
                     COMMAND: 
                     - Работа с календарем: "Поставь встречу", "Запиши английский на завтра", "Удали задачу".
                     - Работа с фактами и здоровьем.
                     - ВАЖНО: Если пользователь называет конкретное действие и время (на завтра, в понедельник) — это COMMAND, даже если речь об учебе.
                     
+                    STRATEGY_UPDATE:
+                    - Изменение ДОЛГОСРОЧНЫХ планов/целей.
+                    - Фразы: "Удали гитару", "Замени бег на плавание в стратегии", "Добавь новую цель", "Я передумал насчет X", "Скорректируй план".
+                    - Ключевое отличие: Пользователь меняет ГЛОБАЛЬНЫЕ ПРАВИЛА игры, а не одну задачу в календаре.
+                    
                     NEW_GOAL: 
-                    - Глобальное планирование и создание стратегий.
+                    - Глобальное планирование и создание НОВЫХ стратегий (когда активной цели еще нет или создается новая).
                     - Фразы: "Хочу составить план на год", "Помоги спланировать карьеру", "Нужна стратегия похудения".
-                    - Создает дерево целей (Roadmap), а не одну задачу.
+                    - Создает дерево целей (Roadmap) С НУЛЯ.
                     
                     CHAT: Просто разговор, приветствие, философия.
                     """
@@ -212,8 +282,24 @@ class LifeOSAgent:
 
         intent = await self._classify_intent(user_text)
         
-        if intent == "COMMAND":
-            return self.security.sanitize_output(await self._handle_chat_mode(user_text))
+        # ЛОГИКА "НАДЗИРАТЕЛЯ" для изменений стратегии
+        # ВАЖНО: Теперь мы заставляем агента чистить и стратегию, И старые факты
+        extra_instruction = ""
+        if intent == "STRATEGY_UPDATE":
+            extra_instruction = (
+                "\n\nSYSTEM ENFORCEMENT: Пользователь меняет долгосрочные планы. "
+                "Ты должен выполнить ДВА действия (можно в одном сообщении или по очереди):"
+                "\n1. ОБНОВЛЕНИЕ СТРАТЕГИИ: Вызови `get_current_strategy_json` -> удали/измени цель в JSON -> `update_strategy`."
+                "\n2. ЧИСТКА ПАМЯТИ: Пользователь может иметь старые факты. "
+                "Ты ОБЯЗАН вызвать `get_knowledge_base`, найти ID устаревших фактов и удалить их через `manage_memory`."
+                "\nТолько так изменение будет полным."
+            )
+        
+        if intent in ["COMMAND", "STRATEGY_UPDATE"]:
+            # Передаем текст вместе с жесткой инструкцией (невидимой для пользователя, но видимой для LLM)
+            return self.security.sanitize_output(
+                await self._handle_chat_mode(user_text + extra_instruction)
+            )
 
         current_phase = self.memory.get_planning_phase()
         if current_phase != "IDLE":
@@ -245,12 +331,17 @@ class LifeOSAgent:
         2. **Будь умным в выборе времени:**
            - Если время не указано, предложи ЛУЧШЕЕ свободное окно, объяснив почему (например: "Поставил на 11:00, так как у вас там окно перед обедом").
         
-        3. **Тон общения:**
-           - Дружелюбный, но по делу.
-           - Если задача выглядит нереалистичной (например, 3 часа зубрежки подряд), мягко предупреди.
+        3. **Изменение стратегии (ВАЖНО):**
+           - При удалении/изменении цели, работай на ДВУХ уровнях:
+             1) JSON стратегии (`update_strategy`).
+             2) Список фактов (`manage_memory`). Если не удалить старый факт, агент вспомнит его после перезагрузки!
+           - Избегай циклов: Если инструмент вернул "✅ Success", не вызывай его снова.
            
         4. **Порядок действий:**
            - Если нужно удалить/изменить событие, а ID неизвестен — СНАЧАЛА вызови list_calendar_events.
+
+        5. **Управление памятью:**
+           - Если пользователь просит "забудь" или "измени факт", ОБЯЗАТЕЛЬНО сначала вызови get_knowledge_base, чтобы найти ID факта, а затем manage_memory.
         """
 
         messages = [
@@ -258,7 +349,7 @@ class LifeOSAgent:
         ] + self.memory.get_recent_history(10) + [{"role": "user", "content": user_text}]
 
         turn_count = 0
-        while turn_count < 5:
+        while turn_count < 6: # Увеличили лимит шагов, так как теперь нужно больше действий (чтение + удаление)
             try:
                 response = await self._safe_api_call(
                     model=self.model, messages=messages, tools=IDLE_TOOLS, tool_choice="auto"
@@ -289,8 +380,15 @@ class LifeOSAgent:
                         elif fn_name == "update_calendar_event": res = update_calendar_event_tool(args)
                         elif fn_name == "delete_calendar_event": res = delete_calendar_event_tool(args)
                         elif fn_name == "save_user_fact": res = save_user_fact_tool(args)
+                        # --- Memory Management Tools ---
+                        elif fn_name == "get_knowledge_base": res = get_knowledge_base_tool(args)
+                        elif fn_name == "manage_memory": res = manage_memory_tool(args)
+                        # -------------------------------
                         elif fn_name == "consult_health_specialist": 
                             res = await self.health_coach.run_consultation(args.get("query"), "")
+                        # Обработка новых инструментов стратегии
+                        elif fn_name == "get_current_strategy_json": res = get_current_strategy_json_tool(args)
+                        elif fn_name == "update_strategy": res = update_strategy_tool(args)
                         else: res = "Unknown Tool"
                     except Exception as e: res = f"Error: {e}"
                 
@@ -298,7 +396,7 @@ class LifeOSAgent:
             
             turn_count += 1
             
-        return "⚠️ Слишком много шагов."
+        return "⚠️ Слишком много шагов, но я постарался выполнить всё."
 
     def _sanitize_html(self, text: str) -> str:
         if not text: return ""

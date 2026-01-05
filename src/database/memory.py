@@ -26,7 +26,6 @@ class UserFact(Base):
     id = Column(Integer, primary_key=True)
     category = Column(String)
     fact_text = Column(String)
-    # Храним эмбеддинг как JSON-список чисел
     embedding_json = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -73,7 +72,6 @@ class AgentMemory:
         self.Session = sessionmaker(bind=self.engine)
         self._init_defaults()
         
-        # Клиент для генерации эмбеддингов
         self.embedding_client = OpenAI(
             api_key=os.getenv("OPENROUTER_API_KEY"),
             base_url="https://openrouter.ai/api/v1"
@@ -92,8 +90,6 @@ class AgentMemory:
     def _get_embedding(self, text: str) -> List[float]:
         """Получает вектор текста через API (используем text-embedding-3-small или аналог)"""
         try:
-            # Если OpenRouter не поддерживает embeddings, используй напрямую OpenAI
-            # Или замени модель на доступную в OpenRouter
             resp = self.embedding_client.embeddings.create(
                 input=text,
                 model="text-embedding-3-small" 
@@ -143,11 +139,10 @@ class AgentMemory:
         s.commit()
         s.close()
 
-    # --- FACTS (SEMANTIC SEARCH) ---
+    # --- FACTS ---
     def get_profile_str(self) -> str:
         s = self.Session()
         p = s.query(UserProfile).first()
-        # Берем последние 5 фактов просто для контекста
         recent_facts = s.query(UserFact).order_by(UserFact.id.desc()).limit(5).all()
         s.close()
         fact_list = [f"- {f.fact_text}" for f in recent_facts]
@@ -157,7 +152,6 @@ class AgentMemory:
         """Сохраняет факт и генерирует для него вектор"""
         vec = self._get_embedding(text)
         s = self.Session()
-        # Простая проверка на дубликат по тексту
         if not s.query(UserFact).filter(UserFact.fact_text == text).first():
             s.add(UserFact(
                 fact_text=text, 
@@ -171,40 +165,76 @@ class AgentMemory:
         """Семантический поиск фактов"""
         query_vec = self._get_embedding(query)
         if not query_vec: return ""
-
         s = self.Session()
         all_facts = s.query(UserFact).filter(UserFact.embedding_json.isnot(None)).all()
         s.close()
-
         results = []
         for f in all_facts:
             f_vec = json.loads(f.embedding_json)
             score = self._cosine_similarity(query_vec, f_vec)
             results.append((score, f.fact_text))
-        
-        # Сортируем по схожести (от большего к меньшему)
         results.sort(key=lambda x: x[0], reverse=True)
-        
         top_facts = [r[1] for r in results[:limit]]
         if not top_facts: return "Нет релевантных фактов."
         return "🧠 **Память (найдено по смыслу)**:\n" + "\n".join([f"- {t}" for t in top_facts])
 
-    # --- PROFILES UPDATER ---
     def update_profile(self, updates: dict):
         s = self.Session()
         p = s.query(UserProfile).first()
         if 'height' in updates: p.height = updates['height']
         if 'weight' in updates: p.weight = updates['weight']
         if 'equipment' in updates: p.equipment = updates['equipment']
-        
-        # Обновление JSON настроек
         current_prefs = json.loads(p.preferences)
         if 'preference_key' in updates:
             current_prefs[updates['preference_key']] = updates['preference_val']
         p.preferences = json.dumps(current_prefs)
-        
         s.commit()
         s.close()
+    
+    def get_all_facts_with_ids(self, limit=50) -> str:
+        """Возвращает список последних фактов с ID для управления ими"""
+        s = self.Session()
+        facts = s.query(UserFact).order_by(UserFact.id.desc()).limit(limit).all()
+        s.close()
+        if not facts:
+            return "📭 База фактов пуста."
+        
+        report = "🧠 **Сохраненные факты**:\n"
+        for f in facts:
+            report += f"[ID: {f.id}] ({f.category}) {f.fact_text}\n"
+        return report
+
+    def delete_fact(self, fact_id: int) -> str:
+        """Удаляет факт по ID"""
+        s = self.Session()
+        fact = s.query(UserFact).filter_by(id=fact_id).first()
+        if fact:
+            deleted_text = fact.fact_text
+            s.delete(fact)
+            s.commit()
+            msg = f"🗑 Факт удален: '{deleted_text}'"
+        else:
+            msg = f"⚠️ Факт с ID {fact_id} не найден."
+        s.close()
+        return msg
+
+    def edit_fact(self, fact_id: int, new_text: str) -> str:
+        """Изменяет текст факта и обновляет эмбеддинг"""
+        s = self.Session()
+        fact = s.query(UserFact).filter_by(id=fact_id).first()
+        if fact:
+            old_text = fact.fact_text
+            fact.fact_text = new_text
+            # Обновляем вектор, так как смысл изменился
+            vec = self._get_embedding(new_text)
+            fact.embedding_json = json.dumps(vec) if vec else None
+            
+            s.commit()
+            msg = f"✏️ Факт обновлен.\nБыло: {old_text}\nСтало: {new_text}"
+        else:
+            msg = f"⚠️ Факт с ID {fact_id} не найден."
+        s.close()
+        return msg
 
     # --- GOALS ---
     def save_goal(self, name: str, roadmap: dict):
@@ -213,6 +243,30 @@ class AgentMemory:
         s.add(StrategicGoal(goal_name=name, status="active", roadmap_json=json.dumps(roadmap, ensure_ascii=False)))
         s.commit()
         s.close()
+
+    def update_active_goal_roadmap(self, new_roadmap: dict) -> bool:
+        """Обновляет JSON существующей активной цели"""
+        s = self.Session()
+        goal = s.query(StrategicGoal).filter_by(status="active").first()
+        success = False
+        if goal:
+            goal.roadmap_json = json.dumps(new_roadmap, ensure_ascii=False)
+            if 'goal_name' in new_roadmap:
+                goal.goal_name = new_roadmap['goal_name']
+            s.commit()
+            success = True
+        s.close()
+        return success
+
+    def get_active_goal_json(self) -> Optional[dict]:
+        """Возвращает полный JSON стратегии для редактирования"""
+        s = self.Session()
+        goal = s.query(StrategicGoal).filter_by(status="active").first()
+        s.close()
+        if not goal: return None
+        try:
+            return json.loads(goal.roadmap_json)
+        except: return None
 
     def get_active_goals_context(self) -> str:
         s = self.Session()
@@ -234,11 +288,9 @@ class AgentMemory:
 
     def get_month_reviews(self) -> str:
         s = self.Session()
-        # Берем последние 4 ревью
         reviews = s.query(WeeklyReviewLog).order_by(WeeklyReviewLog.id.desc()).limit(4).all()
         s.close()
         if not reviews: return "Нет данных за месяц."
-        
         report = ""
         for r in reversed(reviews):
             report += f"Week ({r.week_start_date}): {r.completion_percentage}% done. Wins: {r.key_wins}. Issues: {r.blockers}\n"

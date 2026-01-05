@@ -20,5 +20,31 @@ def save_user_fact_tool(args: dict):
     _memory.save_fact(fact, category)
     return f"💾 Запомнил факт: {fact}"
 
+def get_knowledge_base_tool(args: dict):
+    """Показывает список фактов, чтобы узнать их ID перед удалением/правкой"""
+    return _memory.get_all_facts_with_ids()
+
+def manage_memory_tool(args: dict):
+    """Инструмент для удаления или изменения фактов по ID"""
+    action = args.get("action") # delete / edit
+    fact_id = args.get("fact_id")
+    
+    # Защита от передачи строки вместо числа
+    try:
+        f_id = int(fact_id)
+    except:
+        return "⚠️ Ошибка: ID факта должен быть числом."
+
+    if action == "delete":
+        return _memory.delete_fact(f_id)
+    
+    elif action == "edit":
+        new_text = args.get("new_text")
+        if not new_text:
+            return "⚠️ Для редактирования нужен new_text."
+        return _memory.edit_fact(f_id, new_text)
+    
+    return "⚠️ Неизвестное действие. Используй 'delete' или 'edit'."
+
 def get_full_profile_tool(args):
     return _memory.get_profile_str()
