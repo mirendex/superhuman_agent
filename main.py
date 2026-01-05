@@ -43,6 +43,23 @@ scheduler = AsyncIOScheduler(timezone=USER_TZ)
 memory = AgentMemory()
 calendar = GoogleCalendarManager()
 
+# --- ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ---
+
+async def _keep_typing(chat_id: int):
+    """
+    Фоновая задача, которая поддерживает статус 'печатает',
+    пока агент думает. Telegram сбрасывает статус каждые ~5 сек,
+    поэтому мы обновляем его каждые 4 сек.
+    """
+    try:
+        while True:
+            await bot.send_chat_action(chat_id=chat_id, action="typing")
+            await asyncio.sleep(4.0)
+    except asyncio.CancelledError:
+        pass # Задача отменена, это нормально
+    except Exception as e:
+        logger.error(f"Error in keep_typing: {e}")
+
 # --- ПРОАКТИВНЫЕ ЗАДАЧИ (SCHEDULER) ---
 
 async def daily_health_check():
@@ -139,6 +156,10 @@ async def handle_photo(message: types.Message):
         return
     
     msg = await message.answer("📸 <i>Анализирую блюдо...</i>")
+    
+    # Запускаем "вечный" статус печатает, пока идет анализ
+    typing_task = asyncio.create_task(_keep_typing(message.chat.id))
+    
     try:
         photo = message.photo[-1]
         file = await bot.get_file(photo.file_id)
@@ -155,6 +176,8 @@ async def handle_photo(message: types.Message):
     except Exception as e:
         logger.error(f"Photo analysis error: {e}")
         await msg.edit_text(f"⚠️ Не удалось распознать еду: {e}")
+    finally:
+        typing_task.cancel() # Останавливаем статус
 
 @dp.message(F.text)
 async def handle_text(message: types.Message):
@@ -162,8 +185,8 @@ async def handle_text(message: types.Message):
     if str(message.from_user.id) != ALLOWED_USER_ID:
         return
     
-    # Визуальная индикация печати
-    await bot.send_chat_action(chat_id=message.chat.id, action="typing")
+    # Запускаем фоновую задачу, которая будет слать "typing" каждые 4 сек
+    typing_task = asyncio.create_task(_keep_typing(message.chat.id))
     
     try:
         response = await agent.run(message.text)
@@ -171,6 +194,9 @@ async def handle_text(message: types.Message):
     except Exception as e:
         logger.error(f"Text handler error: {e}")
         await message.answer(f"⚠️ <b>Ошибка:</b> {e}")
+    finally:
+        # Гарантированно убиваем задачу тайпинга, даже если была ошибка
+        typing_task.cancel()
 
 # --- ЗАПУСК СИСТЕМЫ ---
 
@@ -191,7 +217,6 @@ async def main():
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
-    # Специфично для Windows при использовании asyncio с subprocess/сетью
     if sys.platform == 'win32':
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     
