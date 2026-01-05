@@ -26,7 +26,8 @@ from src.tools.planning_tools import (
 from src.tools.profile_tools import (
     save_user_fact_tool,
     get_knowledge_base_tool,
-    manage_memory_tool
+    manage_memory_tool,
+    forget_topic_tool
 )
 from src.database.memory import AgentMemory
 
@@ -274,11 +275,24 @@ class LifeOSAgent:
         now = pendulum.now(self.user_tz)
         profile = self.memory.get_profile_str()
         goals = self.memory.get_active_goals_context()
+        
+        # --- Explicit Time Context ---
+        # Определяем часть дня, чтобы агент не путал 00:xx (ночь) с 12:xx (день)
+        if 0 <= now.hour < 5: part_of_day = "ГЛУБОКАЯ НОЧЬ (Спи!)"
+        elif 5 <= now.hour < 12: part_of_day = "УТРО"
+        elif 12 <= now.hour < 18: part_of_day = "ДЕНЬ"
+        elif 18 <= now.hour < 23: part_of_day = "ВЕЧЕР"
+        else: part_of_day = "НОЧЬ"
+        
+        # Строка с тройной проверкой: ISO, AM/PM, Словесное описание
+        time_str = f"{now.to_datetime_string()} | {now.format('h:mm A')} | {part_of_day}"
+        # -----------------------------
+
         # Запрашиваем календарь, чтобы агент видел контекст ДО вызова инструментов
         try:
             today_ev = self.calendar_manager.list_events(now.to_date_string(), days=2)
         except: today_ev = "Нет данных."
-        return f"📅 СЕЙЧАС: {now.to_datetime_string()} (День: {now.day_of_week})\nTZ: {self.user_tz}\n{profile}\n{goals}\n📆 КАЛЕНДАРЬ НА СЕГОДНЯ/ЗАВТРА:\n{today_ev}"
+        return f"📅 СЕЙЧАС: {time_str} (День: {now.day_of_week})\nTZ: {self.user_tz}\n{profile}\n{goals}\n📆 КАЛЕНДАРЬ НА СЕГОДНЯ/ЗАВТРА:\n{today_ev}"
 
     @trace_span("agent_run")
     async def run(self, user_text: str):
@@ -310,7 +324,7 @@ class LifeOSAgent:
                 "Ты должен выполнить ДВА действия (можно в одном сообщении или по очереди):"
                 "\n1. ОБНОВЛЕНИЕ СТРАТЕГИИ: Вызови `get_current_strategy_json` -> удали/измени цель в JSON -> `update_strategy`."
                 "\n2. ЧИСТКА ПАМЯТИ: Пользователь может иметь старые факты. "
-                "Ты ОБЯЗАН вызвать `get_knowledge_base`, найти ID устаревших фактов и удалить их через `manage_memory`."
+                "Ты ОБЯЗАН вызвать `get_knowledge_base`, найти ID устаревших фактов и удалить их через `manage_memory` или `forget_topic`."
                 "\nТолько так изменение будет полным."
             )
         
@@ -362,6 +376,10 @@ class LifeOSAgent:
 
         6. **Управление памятью:**
            - Если пользователь просит "забудь" или "измени факт", ОБЯЗАТЕЛЬНО сначала вызови get_knowledge_base, чтобы найти ID факта, а затем manage_memory.
+
+        7. **Следи за временем суток:**
+           - Если в контексте "НОЧЬ" или "ГЛУБОКАЯ НОЧЬ", а пользователь пишет не про сон — мягко напомни, что пора отдыхать.
+           - Не путай 00:xx (ночь) и 12:xx (день). Если сейчас ночь, не предлагай задачи на "сегодня днем" (так как это уже прошло или будет через 12 часов сна).
         """
 
         messages = [
@@ -403,6 +421,7 @@ class LifeOSAgent:
                         # --- Memory Management Tools ---
                         elif fn_name == "get_knowledge_base": res = get_knowledge_base_tool(args)
                         elif fn_name == "manage_memory": res = manage_memory_tool(args)
+                        elif fn_name == "forget_topic": res = forget_topic_tool(args)
                         # -------------------------------
                         elif fn_name == "consult_health_specialist": 
                             res = await self.health_coach.run_consultation(args.get("query"), "")
