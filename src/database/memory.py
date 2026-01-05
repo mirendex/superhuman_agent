@@ -235,6 +235,39 @@ class AgentMemory:
             msg = f"⚠️ Факт с ID {fact_id} не найден."
         s.close()
         return msg
+    
+    def delete_facts_by_topic(self, topic: str, threshold: float = 0.85) -> str:
+        """
+        Удаляет ВСЕ факты, семантически похожие на topic.
+        Решает проблему 'зомби-фактов', когда старые записи противоречат новым решениям.
+        """
+        query_vec = self._get_embedding(topic)
+        if not query_vec:
+            return "⚠️ Ошибка генерации вектора для поиска."
+
+        s = self.Session()
+        all_facts = s.query(UserFact).filter(UserFact.embedding_json.isnot(None)).all()
+        
+        deleted_count = 0
+        deleted_texts = []
+        
+        for f in all_facts:
+            f_vec = json.loads(f.embedding_json)
+            score = self._cosine_similarity(query_vec, f_vec)
+            
+            # Если факт сильно похож на тему (например, "учиться гитаре" vs "игра на гитаре")
+            if score > threshold:
+                deleted_texts.append(f"[ID {f.id}] {f.fact_text}")
+                s.delete(f)
+                deleted_count += 1
+        
+        s.commit()
+        s.close()
+        
+        if deleted_count == 0:
+            return f"🤷‍♂️ Фактов по теме '{topic}' не найдено (порог {threshold})."
+            
+        return f"🗑 Удалено {deleted_count} фактов по теме '{topic}':\n" + "\n".join(deleted_texts)
 
     # --- GOALS ---
     def save_goal(self, name: str, roadmap: dict):

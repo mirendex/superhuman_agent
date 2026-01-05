@@ -1,29 +1,59 @@
 import json
+import pendulum
+from sqlalchemy import or_
 from src.agents.strategist import StrategistAgent
-from src.database.memory import AgentMemory
+from src.database.memory import AgentMemory, UserFact
 from src.tools.calendar_tools import GoogleCalendarManager
 
 _strategist = StrategistAgent()
 _memory = AgentMemory()
 
+# --- ВСПОМОГАТЕЛЬНАЯ ФУНКЦИЯ ОЧИСТКИ ---
+def _clean_planning_artifacts() -> int:
+    """
+    Удаляет временные JSON-дампы (черновики), чтобы они не становились 'зомби-фактами'
+    и не противоречили утвержденной стратегии.
+    """
+    s = _memory.Session()
+    try:
+        # Ищем факты, которые начинаются с технических заголовков
+        artifacts = s.query(UserFact).filter(
+            or_(
+                UserFact.fact_text.like("TEMP_HIERARCHY%"),
+                UserFact.fact_text.like("TEMP_ROADMAP%"),
+                UserFact.fact_text.like("TEMP_STRATEGY%")
+            )
+        ).all()
+        
+        count = len(artifacts)
+        for art in artifacts:
+            s.delete(art)
+        
+        s.commit()
+        return count
+    except Exception as e:
+        print(f"Cleanup error: {e}")
+        return 0
+    finally:
+        s.close()
+
 # --- 1. СОЗДАНИЕ ИЕРАРХИИ ---
 def create_goal_hierarchy_tool(args: dict):
     """
     Шаг 1: Генерирует дерево целей.
-    Принимает: goal (строка)
     """
     goal = args.get("goal")
     
-    # Стратег сам прочитает профиль из БД
+    # Сначала чистим старые черновики, чтобы не смешивать контексты
+    _clean_planning_artifacts()
+    
     hierarchy = _strategist.create_goal_hierarchy(goal)
     if not hierarchy.pillars:
         return "⚠️ Не удалось создать структуру. Попробуй уточнить цель."
     
-    # Сохраняем результат как временный факт, чтобы использовать на Шаге 2
-    # Это ключевой момент для передачи контекста между инструментами без участия LLM
+    # Сохраняем новый черновик
     _memory.save_fact(f"TEMP_HIERARCHY_JSON: {hierarchy.model_dump_json()}", category="planning_temp")
 
-    # Формируем красивый отчет для пользователя
     report = f"🌳 <b>ДЕРЕВО ЦЕЛЕЙ: {hierarchy.main_goal}</b>\n\n"
     for pillar in hierarchy.pillars:
         report += f"🔹 <b>{pillar.category_name}</b>\n"
@@ -39,17 +69,21 @@ def create_strategy_tool(args: dict):
     """
     Шаг 2: Генерирует план по месяцам.
     """
-    # Пытаемся найти JSON иерархии в памяти (сохраненный на шаге 1)
     s = _memory.Session()
-    fact = s.query(_memory.UserFact).filter(
-        _memory.UserFact.fact_text.like("TEMP_HIERARCHY_JSON:%")
-    ).order_by(_memory.UserFact.id.desc()).first()
+    # Ищем последний актуальный черновик иерархии
+    fact = s.query(UserFact).filter(
+        UserFact.fact_text.like("TEMP_HIERARCHY_JSON:%")
+    ).order_by(UserFact.id.desc()).first()
     s.close()
+    
     hierarchy_json = fact.fact_text.replace("TEMP_HIERARCHY_JSON: ", "") if fact else ""
     roadmap = _strategist.create_long_term_roadmap(hierarchy_json)
     
     if not roadmap.phases:
         return "⚠️ Ошибка генерации Roadmap."
+    
+    # Сохраняем черновик roadmap
+    _memory.save_fact(f"TEMP_ROADMAP: {roadmap.model_dump_json()}", category="planning_temp")
 
     report = f"🗓 <b>ROADMAP (План по месяцам)</b>\n\n"
     for phase in roadmap.phases:
@@ -63,34 +97,35 @@ def create_strategy_tool(args: dict):
 # --- 3. СОХРАНЕНИЕ ---
 def save_strategy_tool(args: dict):
     """
-    Шаг 3: Финализация и сохранение в таблицу StrategicGoal.
+    Шаг 3: Финализация и сохранение.
     """
     goal_name = args.get("goal_name")
-    refined_details = args.get("refined_details", "")
     
-    # Чтобы сохранить чистоту, мы перегенерируем roadmap с учетом финальных правок (refined_details)
-    # Или, если правок нет, можно было бы сохранить предыдущий JSON. 
-    # Но надежнее пересоздать.
-    
-    # Достаем иерархию
+    # Достаем иерархию для финальной генерации
     s = _memory.Session()
-    fact = s.query(_memory.UserFact).filter(
-        _memory.UserFact.fact_text.like("TEMP_HIERARCHY_JSON:%")
-    ).order_by(_memory.UserFact.id.desc()).first()
+    fact = s.query(UserFact).filter(
+        UserFact.fact_text.like("TEMP_HIERARCHY_JSON:%")
+    ).order_by(UserFact.id.desc()).first()
     s.close()
+    
     hierarchy_json = fact.fact_text.replace("TEMP_HIERARCHY_JSON: ", "") if fact else ""
+    
+    # Генерируем и сохраняем
     roadmap = _strategist.create_long_term_roadmap(hierarchy_json)
     _memory.save_goal(roadmap.goal_name, roadmap.model_dump())
     
+    # 🔥 ВАЖНО: Удаляем все черновики, так как стратегия утверждена
+    deleted_count = _clean_planning_artifacts()
+    
     return (
         f"✅ <b>Стратегия '{roadmap.goal_name}' сохранена!</b>\n"
-        f"Теперь я переключаюсь в режим выполнения.\n"
-        f"Следующий шаг — создать тактический план на ближайшие 4 недели."
+        f"🧹 Очищено временных файлов: {deleted_count}.\n"
+        f"Теперь я переключаюсь в режим выполнения."
     )
 
-# --- НОВЫЕ ИНСТРУМЕНТЫ ДЛЯ РЕДАКТИРОВАНИЯ ---
+# --- ИНСТРУМЕНТЫ РЕДАКТИРОВАНИЯ ---
 def get_current_strategy_json_tool(args):
-    """Возвращает полный raw JSON стратегии для анализа и правки."""
+    """Возвращает полный raw JSON стратегии."""
     data = _memory.get_active_goal_json()
     if not data: return "Нет активной стратегии."
     return json.dumps(data, ensure_ascii=False)
@@ -106,7 +141,12 @@ def update_strategy_tool(args: dict):
             
         success = _memory.update_active_goal_roadmap(roadmap)
         if not success: return "⚠️ Ошибка: Активная цель не найдена в БД."
-        return "✅ Стратегия в базе данных успешно обновлена."
+        
+        # 🔥 ВАЖНО: Если мы меняем стратегию вручную, старые черновики (с гитарой)
+        # становятся неактуальными и опасными. Удаляем их.
+        deleted_count = _clean_planning_artifacts()
+        
+        return f"✅ Стратегия обновлена. Старые черновики ({deleted_count} шт.) удалены, чтобы не путать память."
     except Exception as e:
         return f"⚠️ Ошибка обновления стратегии: {e}"
 
@@ -126,30 +166,21 @@ def create_tactical_plan_tool(args: dict):
             report += f"   ▫️ {task}\n"
         report += "\n"
         
-    return report + "❓ <b>Утверждаем этот план?</b> (После этого я буду использовать его для еженедельных ревью)"
+    return report + "❓ <b>Утверждаем этот план?</b>"
 
 # --- 5. РЕВЬЮ ---
 def perform_weekly_review_tool(args: dict):
-    """
-    Анализ недели (Вызывается планировщиком или вручную).
-    """
-    import pendulum
     now = pendulum.now()
     start_of_week = now.subtract(days=7).to_date_string()
     
-    # 1. Читаем календарь
     try:
         calendar_data = GoogleCalendarManager().list_events(start_of_week, days=7)
     except:
         calendar_data = "Нет доступа к календарю."
 
-    # 2. Получаем текущую активную цель
     current_focus = _memory.get_active_goals_context()
-    
-    # 3. Анализ
     result = _strategist.perform_weekly_review(current_focus, calendar_data)
     
-    # 4. Сохранение лога
     _memory.save_weekly_review(
         start_date=start_of_week,
         end_date=now.to_date_string(),

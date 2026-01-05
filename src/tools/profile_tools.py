@@ -46,5 +46,17 @@ def manage_memory_tool(args: dict):
     
     return "⚠️ Неизвестное действие. Используй 'delete' или 'edit'."
 
+def forget_topic_tool(args: dict):
+    """
+    Мощный инструмент забвения. Удаляет все воспоминания, связанные с темой.
+    Использовать, когда пользователь ОТМЕНЯЕТ цель (например: "не хочу учить гитару").
+    """
+    topic = args.get("topic")
+    if not topic:
+        return "⚠️ Укажите topic."
+    
+    # Можно добавить "safeguard" - сохранить удаленное в лог-файл, если нужно
+    return _memory.delete_facts_by_topic(topic)
+
 def get_full_profile_tool(args):
     return _memory.get_profile_str()
