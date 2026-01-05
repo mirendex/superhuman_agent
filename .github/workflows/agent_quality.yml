@@ -1,0 +1,37 @@
+name: Agent Quality Gate
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  quality-gate:
+    runs-on: ubuntu-latest
+    env:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      USER_TIMEZONE: "UTC"
+      
+    steps:
+    - uses: actions/checkout@v3
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: "3.11"
+        
+    - name: Install Dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+        
+    - name: Run Static Analysis (Linting)
+      run: |
+        pip install flake8
+        # Проверяем синтаксис, но не блокируем (пока)
+        flake8 src --count --select=E9,F63,F7,F82 --show-source --statistics
+        
+    - name: Run Agent Evaluation (LLM-as-a-Judge)
+      # Это и есть Quality Gate [cite: 988]
+      run: python tests/evaluation/run_evals.py

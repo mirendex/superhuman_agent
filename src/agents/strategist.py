@@ -237,7 +237,10 @@ class StrategistAgent:
             if "READY" in resp:
                 self.memory.save_fact(f"Context: {user_text}", "planning_context")
                 self.memory.set_planning_phase("PHASE_1_HIERARCHY")
-                h = await self._gen_hierarchy("Цель из контекста")
+                
+                # ИСПРАВЛЕНИЕ: Передаем реальный ввод пользователя вместо заглушки "Цель из контекста"
+                h = await self._gen_hierarchy(user_text)
+                
                 if h:
                     self.memory.save_fact(f"TEMP_HIERARCHY: {h.model_dump_json()}", "temp")
                     return f"🌳 <b>СТРАТЕГИЯ: {h.main_goal}</b>\n\nВот структура. Что скажешь?"
@@ -256,7 +259,9 @@ class StrategistAgent:
                     self.memory.save_fact(f"TEMP_ROADMAP: {rmap.model_dump_json()}", "temp")
                     return f"🗓 <b>ROADMAP ({rmap.total_duration_months} мес)</b>\n\nТаймлайн устраивает?"
             elif intent.action in ["REVISE", "INFO"]:
-                h = await self._gen_hierarchy("Цель из контекста", feedback=intent.feedback_summary)
+                # При ревизии используем обратную связь
+                # Можно улучшить, пытаясь извлечь текущую цель из памяти, но пока используем контекстный промпт
+                h = await self._gen_hierarchy(f"Уточни цель на основе: {user_text}", feedback=intent.feedback_summary)
                 if h:
                     self.memory.save_fact(f"TEMP_HIERARCHY: {h.model_dump_json()}", "temp")
                     return f"🌳 <b>СТРАТЕГИЯ (v2)</b>\n\nВнес правки. Утверждаем?"
@@ -276,7 +281,6 @@ class StrategistAgent:
                         return f"⚡️ <b>ТАКТИКА: {tactics.month_name}</b>\n\nЕсли ок — я зафиксирую."
                 s.close()
             elif intent.action in ["REVISE", "INFO"]:
-                # Логика обновления Roadmap...
                 pass
 
         elif phase == "PHASE_3_TACTICS":

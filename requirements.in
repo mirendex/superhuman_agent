@@ -1,7 +1,7 @@
 # --- Core AI ---
 openai>=1.10.0
 pydantic>=2.5.0
-numpy    
+numpy
 
 # --- Telegram Bot ---
 aiogram>=3.3.0
@@ -20,3 +20,8 @@ loguru
 pendulum
 tenacity
 apscheduler>=3.10.0
+
+# --- DevOps, Testing & Quality Assurance ---
+flake8              # Для линтинга кода в CI/CD (Static Analysis)
+pytest              # Фреймворк для запуска тестов
+pytest-asyncio      # Поддержка асинхронных тестов в pytest

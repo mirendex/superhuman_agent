@@ -122,7 +122,6 @@ class GoogleFitManager:
                         if 'value' in point:
                             val = point['value'][0]['intVal']
                             # Отсекаем пустые дни (если API вернул 0, но это был просто сбой синхронизации)
-                            # Хотя можно считать и нули, если юзер лежал пластом.
                             if val > 0:
                                 total_steps += val
                                 valid_days += 1
@@ -136,31 +135,69 @@ class GoogleFitManager:
             return "Ошибка данных шагов"
 
     def get_avg_sleep(self, days: int = 7) -> str:
-        """
-        Считает среднее время сна. 
-        Google Fit API сложен для агрегации сна "из коробки", поэтому
-        мы делаем упрощенный запрос по вчерашнему дню как референс,
-        либо возвращаем текстовое описание, если данных мало.
-        """
+        """Считает честное среднее время чистого сна за N дней."""
         try:
-            # Попробуем получить данные за вчерашнюю ночь как индикатор "текущего режима"
-            yesterday = pendulum.now(self.user_tz).subtract(days=1)
-            yesterday_res = self.get_data({"metric_type": "sleep", "date": yesterday.to_date_string()})
+            total_minutes = 0
+            valid_days = 0
             
-            if "не найден" in yesterday_res:
-                return "Нет данных за последние дни"
+            # Итерируемся по дням назад
+            for i in range(1, days + 1):
+                # Берем дату i дней назад
+                date_cursor = pendulum.now(self.user_tz).subtract(days=i)
+                
+                # Ищем сон с 12:00 (предыдущего дня) до 23:59 (целевого дня)
+                start_search = int(date_cursor.subtract(days=1).at(12, 0, 0).timestamp() * 1000)
+                end_search = int(date_cursor.end_of('day').timestamp() * 1000)
+                
+                # Запрос сегментов
+                body = {
+                    "aggregateBy": [{"dataTypeName": "com.google.sleep.segment"}],
+                    "startTimeMillis": start_search, "endTimeMillis": end_search
+                }
+                
+                try:
+                    response = self.service.users().dataset().aggregate(userId="me", body=body).execute()
+                    bucket = response.get('bucket', [])
+                    
+                    daily_sleep_min = 0
+                    has_data = False
+                    
+                    # Типы сна: 2 (Sleep), 4 (Light), 5 (Deep), 6 (REM)
+                    REAL_SLEEP_TYPES = [2, 4, 5, 6]
+                    
+                    for b in bucket:
+                        for ds in b.get('dataset', []):
+                            for p in ds.get('point', []):
+                                sleep_type = p['value'][0]['intVal']
+                                start_t = int(p['startTimeNanos'])
+                                end_t = int(p['endTimeNanos'])
+                                
+                                if sleep_type in REAL_SLEEP_TYPES:
+                                    # Конвертируем наносекунды в минуты
+                                    duration_min = (end_t - start_t) / 1e9 / 60
+                                    daily_sleep_min += duration_min
+                                    has_data = True
+                    
+                    # Если сна было больше 3 часов (отсекаем дневной сон или ошибки)
+                    if has_data and daily_sleep_min > 180:
+                        total_minutes += daily_sleep_min
+                        valid_days += 1
+                        
+                except Exception:
+                    continue # Пропускаем сбойный день
+
+            if valid_days == 0:
+                return "Нет данных о сне за неделю."
             
-            # Парсим результат метода _get_sleep (он возвращает форматированную строку)
-            # Пример: "• Чистый сон: 7 ч 30 мин"
-            match = re.search(r'Чистый сон: (\d+) ч (\d+) мин', yesterday_res)
-            if match:
-                return f"~{match.group(1)}ч {match.group(2)}мин (посл. ночь)"
+            avg_min = int(total_minutes / valid_days)
+            hours = avg_min // 60
+            minutes = avg_min % 60
             
-            return "Есть данные, но не удалось усреднить"
-            
+            return f"{hours}ч {minutes}мин (в среднем за {valid_days} дн.)"
+
         except Exception as e:
             logger.error(f"Avg Sleep Error: {e}")
-            return "Ошибка данных сна"
+            return "Ошибка расчета сна"
 
     # --- INTERNAL HELPERS ---
 

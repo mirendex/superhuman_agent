@@ -6,3 +6,15 @@ credentials.json
 .vscode/
 token.json
 lifeos.db
+
+# Testing artifacts
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Logs
+*.log
+logs/
+
+# Evaluation outputs
+test-results/
