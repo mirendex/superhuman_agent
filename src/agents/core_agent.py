@@ -5,11 +5,8 @@ import pendulum
 from openai import AsyncOpenAI, APIConnectionError, RateLimitError
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 
-# --- Infrastructure Imports ---
 from src.infrastructure.telemetry import logger, trace_span
 from src.infrastructure.security import SecurityGuardrails
-
-# --- Agent & Tool Imports ---
 from src.agents.health_coach import HealthCoachAgent
 from src.agents.strategist import StrategistAgent
 from src.tools.calendar_tools import (
@@ -17,6 +14,8 @@ from src.tools.calendar_tools import (
     create_calendar_event_tool,
     update_calendar_event_tool,
     delete_calendar_event_tool,
+    batch_update_schedule_tool,
+    shift_day_schedule_tool,
     GoogleCalendarManager
 )
 from src.tools.planning_tools import (
@@ -31,13 +30,12 @@ from src.tools.profile_tools import (
 )
 from src.database.memory import AgentMemory
 
-# --- Tool Definitions ---
 IDLE_TOOLS = [
     {
         "type": "function", 
         "function": {
             "name": "list_calendar_events", 
-            "description": "Посмотреть список событий. Используй, чтобы найти СВОБОДНОЕ ОКНО перед созданием задачи.", 
+            "description": "Посмотреть список событий. Используй, чтобы найти СВОБОДНОЕ ОКНО перед созданием задачи или прочитать ID.", 
             "parameters": {
                 "type": "object", 
                 "properties": {
@@ -83,7 +81,7 @@ IDLE_TOOLS = [
         "type": "function",
         "function": {
             "name": "update_calendar_event",
-            "description": "Изменить существующее событие (время, название или категорию).",
+            "description": "Изменить ОДНО событие (время, название или категорию). Для массовых изменений используй batch_update_schedule.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -105,9 +103,48 @@ IDLE_TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "event_id": {"type": "string", "description": "ID события (возьми из list_calendar_events)"}
+                    "event_id": {"type": "string"}
                 },
                 "required": ["event_id"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "shift_day_schedule",
+            "description": "ЭКСТРЕННЫЙ ПЕРЕНОС: Передвинуть ВСЕ события дня на другую дату. Используй, если пользователь говорит 'Заболел, перенеси всё на завтра' или 'Сдвинь график'. Это происходит мгновенно.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "source_date": {"type": "string", "description": "Откуда берем (YYYY-MM-DD)"},
+                    "target_date": {"type": "string", "description": "Куда ставим (YYYY-MM-DD)"}
+                },
+                "required": ["source_date", "target_date"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "batch_update_schedule",
+            "description": "ОПТИМИЗАЦИЯ ГРАФИКА: Используй этот инструмент, чтобы изменить МНОГО событий за один раз. Сначала прочитай календарь (list_events), придумай новый план, а затем пришли полный список изменений в этот инструмент.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "moves": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "event_id": {"type": "string"},
+                                "new_start_time": {"type": "string", "description": "ISO format"},
+                                "new_end_time": {"type": "string", "description": "ISO format"}
+                            }
+                        }
+                    }
+                },
+                "required": ["moves"]
             }
         }
     },
@@ -186,7 +223,7 @@ IDLE_TOOLS = [
         "type": "function",
         "function": {
             "name": "get_current_strategy_json",
-            "description": "Прочитать ПОЛНУЮ структуру текущей долгосрочной цели (JSON). Используй перед тем, как что-то менять в планах.",
+            "description": "Прочитать структуру текущей долгосрочной цели.",
             "parameters": {
                 "type": "object",
                 "properties": {},
@@ -198,7 +235,7 @@ IDLE_TOOLS = [
         "type": "function",
         "function": {
             "name": "update_strategy",
-            "description": "КРИТИЧЕСКИ ВАЖНО: Вызывай ЭТОТ инструмент, если пользователь просит изменить, удалить или добавить цель в долгосрочный план. Если ты ответишь текстом без вызова этого инструмента — изменения НЕ сохранятся. Принимает ПОЛНЫЙ обновленный JSON.",
+            "description": "Изменить долгосрочный план.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -240,7 +277,6 @@ class LifeOSAgent:
     @trace_span("classify_intent")
     async def _classify_intent(self, user_text: str) -> str:
         try:
-            # Улучшенный промпт классификации с четким разделением ЧТЕНИЯ и СОЗДАНИЯ
             resp = await self._safe_api_call(
                 model=self.model,
                 messages=[{
@@ -249,20 +285,16 @@ class LifeOSAgent:
                     Classify intent JSON: {"intent": "COMMAND" | "STRATEGY_UPDATE" | "NEW_GOAL" | "CHAT"}
                     
                     COMMAND: 
-                    - Работа с календарем: "Поставь встречу", "Запиши английский на завтра", "Удали задачу".
-                    - ЧТЕНИЕ стратегии: "Покажи дорожную карту", "Напиши текущий план", "Какие у меня цели?". (Если пользователь хочет ПРОЧИТАТЬ или УВИДЕТЬ, а не СОЗДАТЬ с нуля — это COMMAND).
-                    - Работа с фактами и здоровьем.
+                    - Работа с календарем: "Поставь встречу", "Запиши английский на завтра", "Оптимизируй график".
+                    - ЧТЕНИЕ стратегии.
                     
                     STRATEGY_UPDATE:
-                    - ИЗМЕНЕНИЕ существующих долгосрочных планов.
-                    - Фразы: "Удали гитару", "Замени бег на плавание в стратегии", "Добавь новую цель", "Я передумал насчет X", "Скорректируй план".
+                    - ИЗМЕНЕНИЕ долгосрочных планов ("Удали гитару", "Скорректируй план").
                     
                     NEW_GOAL: 
-                    - Глобальное планирование и создание НОВЫХ стратегий С НУЛЯ (когда активной цели еще нет или пользователь явно хочет переделать всё).
-                    - Фразы: "Хочу составить НОВЫЙ план на год", "Давай создадим стратегию", "Спланируй мне карьеру с нуля".
-                    - ВАЖНО: Фраза "Напиши дорожную карту" без слова "новая" чаще всего значит "Покажи текущую" -> COMMAND.
+                    - Создание НОВЫХ стратегий С НУЛЯ.
                     
-                    CHAT: Просто разговор, приветствие, философия, "Нет", "Да", "Спасибо".
+                    CHAT: Просто разговор.
                     """
                 }, {"role": "user", "content": user_text}],
                 response_format={"type": "json_object"}
@@ -276,19 +308,14 @@ class LifeOSAgent:
         profile = self.memory.get_profile_str()
         goals = self.memory.get_active_goals_context()
         
-        # --- Explicit Time Context ---
-        # Определяем часть дня, чтобы агент не путал 00:xx (ночь) с 12:xx (день)
         if 0 <= now.hour < 5: part_of_day = "ГЛУБОКАЯ НОЧЬ (Спи!)"
         elif 5 <= now.hour < 12: part_of_day = "УТРО"
         elif 12 <= now.hour < 18: part_of_day = "ДЕНЬ"
         elif 18 <= now.hour < 23: part_of_day = "ВЕЧЕР"
         else: part_of_day = "НОЧЬ"
         
-        # Строка с тройной проверкой: ISO, AM/PM, Словесное описание
         time_str = f"{now.to_datetime_string()} | {now.format('h:mm A')} | {part_of_day}"
-        # -----------------------------
 
-        # Запрашиваем календарь, чтобы агент видел контекст ДО вызова инструментов
         try:
             today_ev = self.calendar_manager.list_events(now.to_date_string(), days=2)
         except: today_ev = "Нет данных."
@@ -310,23 +337,14 @@ class LifeOSAgent:
         intent = await self._classify_intent(user_text)
         current_phase = self.memory.get_planning_phase()
 
-        # FIX: Защита от застревания в Planning Phase при явных командах
         if intent == "COMMAND" and current_phase != "IDLE":
              logger.warning(f"Force exiting planning phase '{current_phase}' due to explicit COMMAND.")
              self.memory.set_planning_phase("IDLE")
              current_phase = "IDLE"
 
-        # ЛОГИКА "НАДЗИРАТЕЛЯ" для изменений стратегии
         extra_instruction = ""
         if intent == "STRATEGY_UPDATE":
-            extra_instruction = (
-                "\n\nSYSTEM ENFORCEMENT: Пользователь меняет долгосрочные планы. "
-                "Ты должен выполнить ДВА действия (можно в одном сообщении или по очереди):"
-                "\n1. ОБНОВЛЕНИЕ СТРАТЕГИИ: Вызови `get_current_strategy_json` -> удали/измени цель в JSON -> `update_strategy`."
-                "\n2. ЧИСТКА ПАМЯТИ: Пользователь может иметь старые факты. "
-                "Ты ОБЯЗАН вызвать `get_knowledge_base`, найти ID устаревших фактов и удалить их через `manage_memory` или `forget_topic`."
-                "\nТолько так изменение будет полным."
-            )
+            extra_instruction = "\n\nSYSTEM ENFORCEMENT: Пользователь меняет долгосрочные планы. Вызови update_strategy и почисти память."
         
         if intent in ["COMMAND", "STRATEGY_UPDATE"]:
             return self.security.sanitize_output(
@@ -345,41 +363,19 @@ class LifeOSAgent:
     async def _handle_chat_mode(self, user_text: str) -> str:
         context_str = await self._construct_context()
         
-        # --- ГЛАВНЫЙ МОЗГ АГЕНТА (СИСТЕМНЫЙ ПРОМПТ) ---
         system_prompt = f"""
         Ты — LifeOS Partner, умный и проактивный ассистент.
         Твоя задача — не просто выполнять команды, а ОПТИМИЗИРОВАТЬ жизнь пользователя.
         
-        КОНТЕКСТ ПОЛЬЗОВАТЕЛЯ:
+        КОНТЕКСТ:
         {context_str}
         
-        ПРИНЦИПЫ РАБОТЫ:
-        1. **Показ стратегии:**
-           - Если пользователь просит "Покажи дорожную карту" или "Напиши план", НЕ ПРИДУМЫВАЙ НОВЫЙ.
-           - Вызови `get_current_strategy_json` (или используй контекст `active_goal` выше), чтобы показать то, что УЖЕ ЕСТЬ.
-        
-        2. **Анализируй календарь перед действием:**
-           - Если пользователь просит "поставь задачу на завтра", сначала посмотри (в Context выше), что там уже есть.
-           - Не ставь важные задачи вплотную к другим (нужен перерыв).
-
-        3. **Будь умным в выборе времени:**
-           - Если время не указано, предложи ЛУЧШЕЕ свободное окно, объяснив почему (например: "Поставил на 11:00, так как у вас там окно перед обедом").
-        
-        4. **Чистота вывода:**
-           - НИКОГДА не показывай пользователю ID событий (например [ID: xyz] или (ID: 123)). Это техническая информация только для тебя (для вызова инструментов).
-
-        5. **Изменение стратегии (ВАЖНО):**
-           - Если пользователь отказывается от цели:
-             1) Вызови `update_strategy`, чтобы убрать это из JSON плана.
-             2) ОБЯЗАТЕЛЬНО вызови `forget_topic(topic='гитара')`. 
-             Если ты просто удалишь один факт по ID, старые факты всплывут снова!
-
-        6. **Управление памятью:**
-           - Если пользователь просит "забудь" или "измени факт", ОБЯЗАТЕЛЬНО сначала вызови get_knowledge_base, чтобы найти ID факта, а затем manage_memory.
-
-        7. **Следи за временем суток:**
-           - Если в контексте "НОЧЬ" или "ГЛУБОКАЯ НОЧЬ", а пользователь пишет не про сон — мягко напомни, что пора отдыхать.
-           - Не путай 00:xx (ночь) и 12:xx (день). Если сейчас ночь, не предлагай задачи на "сегодня днем" (так как это уже прошло или будет через 12 часов сна).
+        ПРИНЦИПЫ:
+        1. **Оптимизация:** Если нужно изменить много задач, используй `batch_update_schedule` или `shift_day_schedule`. Не меняй задачи по одной.
+        2. **Календарь:** Сначала читай (`list_calendar_events`), потом действуй.
+        3. **Время:** Предлагай слоты с умом, не ставь впритык.
+        4. **Стратегия:** Для отмены целей используй `update_strategy` + `forget_topic`.
+        5. **Чистота:** Не показывай ID пользователю.
         """
 
         messages = [
@@ -417,15 +413,17 @@ class LifeOSAgent:
                         elif fn_name == "create_calendar_event": res = str(create_calendar_event_tool(args))
                         elif fn_name == "update_calendar_event": res = update_calendar_event_tool(args)
                         elif fn_name == "delete_calendar_event": res = delete_calendar_event_tool(args)
+                        
+                        # --- NEW BATCH TOOLS ---
+                        elif fn_name == "batch_update_schedule": res = batch_update_schedule_tool(args)
+                        elif fn_name == "shift_day_schedule": res = shift_day_schedule_tool(args)
+                        
                         elif fn_name == "save_user_fact": res = save_user_fact_tool(args)
-                        # --- Memory Management Tools ---
                         elif fn_name == "get_knowledge_base": res = get_knowledge_base_tool(args)
                         elif fn_name == "manage_memory": res = manage_memory_tool(args)
                         elif fn_name == "forget_topic": res = forget_topic_tool(args)
-                        # -------------------------------
                         elif fn_name == "consult_health_specialist": 
                             res = await self.health_coach.run_consultation(args.get("query"), "")
-                        # Обработка новых инструментов стратегии
                         elif fn_name == "get_current_strategy_json": res = get_current_strategy_json_tool(args)
                         elif fn_name == "update_strategy": res = update_strategy_tool(args)
                         else: res = "Unknown Tool"
@@ -438,32 +436,12 @@ class LifeOSAgent:
         return "⚠️ Слишком много шагов, но я постарался выполнить всё."
 
     def _sanitize_html(self, text: str) -> str:
-        """
-        Преобразует Markdown в чистый HTML для Telegram.
-        """
         if not text: return ""
-        
-        # 1. Удаляем технические ID [ID: ...]
         text = re.sub(r'[\[\(]ID:.*?[\]\)]', '', text, flags=re.IGNORECASE)
-        
-        # 2. Удаляем "уродливые" линии (--- или ___) полностью
         text = re.sub(r'^\s*[-*_]{3,}\s*$', '', text, flags=re.MULTILINE)
-        
-        # 3. Заголовки (### Header) -> <b>Header</b>
         text = re.sub(r'^\s*#{1,6}\s+(.*?)\s*$', r'\n<b>\1</b>', text, flags=re.MULTILINE)
-        
-        # 4. Списки (- Item или * Item) -> • Item
-        # Важно делать это ДО обработки курсива, чтобы звездочка списка не стала курсивом
         text = re.sub(r'^\s*[\-\*]\s+', '• ', text, flags=re.MULTILINE)
-        
-        # 5. Жирный текст (**text**) -> <b>text</b>
         text = re.sub(r'\*\*(.*?)\*\*', r'<b>\1</b>', text)
-        
-        # 6. Курсив (*text*) -> <i>text</i>
-        # Регулярка ищет *текст*, который НЕ является частью **жирного**
         text = re.sub(r'(?<!\*)\*(.*?)\*(?!\*)', r'<i>\1</i>', text)
-        
-        # 7. Финальная зачистка: убираем лишние пустые строки
         text = re.sub(r'\n{3,}', '\n\n', text)
-        
         return text.strip()

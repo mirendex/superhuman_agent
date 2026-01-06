@@ -47,82 +47,73 @@ calendar = GoogleCalendarManager()
 
 async def _keep_typing(chat_id: int):
     """
-    Фоновая задача, которая поддерживает статус 'печатает',
-    пока агент думает. Telegram сбрасывает статус каждые ~5 сек,
-    поэтому мы обновляем его каждые 4 сек.
+    Фоновая задача, которая поддерживает статус 'печатает'
     """
     try:
         while True:
             await bot.send_chat_action(chat_id=chat_id, action="typing")
             await asyncio.sleep(4.0)
     except asyncio.CancelledError:
-        pass # Задача отменена, это нормально
+        pass
     except Exception as e:
         logger.error(f"Error in keep_typing: {e}")
 
-# --- ПРОАКТИВНЫЕ ЗАДАЧИ (SCHEDULER) ---
+# --- НОВАЯ ПРОАКТИВНАЯ ЗАДАЧА (ВЕЧЕРНИЙ ЦИКЛ) ---
 
-async def daily_health_check():
+async def evening_daily_review():
     """
-    Проверка биометрии ранним утром (08:00).
-    Если сон был критически плохим, агент отправит предупреждение.
+    Единый вечерний запуск (21:30).
+    1. Анализ прошедшего дня (выполненные задачи + шаги).
+    2. Планирование следующего дня (проверка расписания).
     """
     try:
-        logger.info("Запуск daily_health_check...")
-        # Получаем данные о сне за текущую ночь
-        sleep_report = get_health_data_tool({"metric_type": "sleep", "date": "today"})
+        logger.info("Запуск evening_daily_review...")
         
-        if "Сон" in sleep_report: 
-            prompt = (
-                f"SYSTEM_EVENT: Утренняя проверка биометрии. Данные: {sleep_report}. "
-                "Если сон был короче 6 часов, напиши пользователю короткое предупреждение "
-                "о рисках высокой нагрузки сегодня. Если сон в норме — проигнорируй этот ивент."
-            )
-            response = await agent.run(prompt)
-            if response and "ПРЕДУПРЕЖДЕНИЕ" in response.upper():
-                await bot.send_message(ALLOWED_USER_ID, f"🩺 <b>Health Alert</b>\n\n{response}")
-            
-    except Exception as e:
-        logger.error(f"Ошибка в daily_health_check: {e}")
-
-async def morning_briefing():
-    """
-    Умный синтез дня (09:00).
-    Объединяет сон, календарь и долгосрочные цели.
-    """
-    try:
-        logger.info("Запуск morning_briefing...")
-        today_str = pendulum.now(USER_TZ).to_date_string()
+        now = pendulum.now(USER_TZ)
+        today_str = now.to_date_string()
+        tomorrow_str = now.add(days=1).to_date_string()
         
-        # 1. Собираем контекст из разных модулей
-        sleep_data = get_health_data_tool({"metric_type": "sleep", "date": "today"})
-        calendar_data = calendar.list_events(today_str, days=1)
+        # 1. Сбор данных
+        # Шаги за сегодня (к вечеру данные уже должны быть точными)
+        steps_data = get_health_data_tool({"metric_type": "steps", "date": "today"})
+        
+        # Календарь: что было сегодня и что будет завтра
+        # today_events покажет, что планировалось. Агент сравнит это с фактом (можно добавить промпт "что ты сделал?")
+        today_calendar = calendar.list_events(today_str, days=1) 
+        tomorrow_calendar = calendar.list_events(tomorrow_str, days=1)
+        
         active_goal = memory.get_active_goals_context()
         
-        # 2. Формируем комплексный запрос агенту
+        # 2. Формируем промпт для Agents
         prompt = (
-            f"SYSTEM_EVENT: Morning Briefing.\n\n"
-            f"КОНТЕКСТ:\n"
-            f"- 🛌 СОН: {sleep_data}\n"
-            f"- 📅 КАЛЕНДАРЬ: {calendar_data}\n"
-            f"- 🎯 ТЕКУЩАЯ ЦЕЛЬ: {active_goal}\n\n"
-            f"ЗАДАЧА: Проанализируй данные. Если сон плохой, предложи облегчить график. "
-            f"Если есть свободные окна, предложи сделать шаг к цели. "
-            f"Напиши вдохновляющий, но реалистичный план на день."
+            f"SYSTEM_EVENT: Evening Review & Planning.\n\n"
+            f"📅 ДАННЫЕ ЗА СЕГОДНЯ ({today_str}):\n"
+            f"- Активность: {steps_data}\n"
+            f"- Расписание (было): {today_calendar}\n\n"
+            f"🔮 ДАННЫЕ НА ЗАВТРА ({tomorrow_str}):\n"
+            f"- План: {tomorrow_calendar}\n\n"
+            f"🎯 ЦЕЛЬ: {active_goal}\n\n"
+            f"ЗАДАЧА:\n"
+            f"1. Подведи короткий итог дня. Если шагов мало — пожури. Если много задач — похвали.\n"
+            f"2. Посмотри на ЗАВТРА. Есть ли там 'дыры' в расписании? Если да — предложи заполнить их шагами к Цели.\n"
+            f"3. Если завтра перегруз — предложи оптимизацию.\n"
+            f"4. Спроси пользователя: 'Какие планы утвердить на завтра? Может добавить спорт или Deep Work?'"
         )
         
+        # Отправляем сообщение
         response = await agent.run(prompt)
-        await bot.send_message(ALLOWED_USER_ID, f"🌅 <b>Доброе утро!</b>\n\n{response}")
+        await bot.send_message(ALLOWED_USER_ID, f"🌙 <b>Вечерний брифинг</b>\n\n{response}")
+        
     except Exception as e:
-        logger.error(f"Ошибка в morning_briefing: {e}")
+        logger.error(f"Ошибка в evening_daily_review: {e}")
 
 async def weekly_review_job():
     """
-    Автоматическое ревью недели (Воскресенье, 21:00).
+    Автоматическое ревью недели (Воскресенье, 22:00, после дневного отчета).
     """
     try:
         logger.info("Запуск weekly_review_job...")
-        prompt = "SYSTEM_EVENT: Weekly Review. Вызови инструмент perform_weekly_review_tool и подведи итоги."
+        prompt = "SYSTEM_EVENT: Weekly Review. Вызови инструмент perform_weekly_review_tool и подведи большие итоги недели."
         response = await agent.run(prompt)
         await bot.send_message(ALLOWED_USER_ID, f"📊 <b>Итоги недели</b>\n\n{response}")
     except Exception as e:
@@ -136,82 +127,69 @@ async def cmd_start(message: types.Message):
     if str(message.from_user.id) != ALLOWED_USER_ID:
         return
     await message.answer(
-        "🚀 <b>LifeOS v2.5 Online</b>\n\n"
-        "Я готов управлять твоим календарем, следить за здоровьем и двигать тебя к целям.\n"
-        "Используй обычный язык для команд или /reset для сброса контекста."
+        "🚀 <b>LifeOS v2.6 (Evening Mode)</b>\n\n"
+        "Я перешел в режим 'Вечерний СЕО'.\n"
+        "Я не буду будить тебя утром. Мы будем подводить итоги и планировать день в 21:30."
     )
 
 @dp.message(Command("reset"))
 async def cmd_reset(message: types.Message):
-    """Сброс памяти текущей сессии"""
-    if str(message.from_user.id) != ALLOWED_USER_ID:
-        return
+    if str(message.from_user.id) != ALLOWED_USER_ID: return
     response = await agent.run("/reset")
     await message.answer(response)
 
 @dp.message(F.photo)
 async def handle_photo(message: types.Message):
-    """Анализ еды по фотографии"""
-    if str(message.from_user.id) != ALLOWED_USER_ID:
-        return
+    if str(message.from_user.id) != ALLOWED_USER_ID: return
     
     msg = await message.answer("📸 <i>Анализирую блюдо...</i>")
-    
-    # Запускаем "вечный" статус печатает, пока идет анализ
     typing_task = asyncio.create_task(_keep_typing(message.chat.id))
     
     try:
         photo = message.photo[-1]
         file = await bot.get_file(photo.file_id)
         file_content = await bot.download_file(file.file_path)
-        
-        # Вызов эксперта по питанию
         analysis_json = await nutritionist.analyze_food(file_content.read())
         
-        # Передаем результат основному агенту для логирования в Google Fit и ответа
-        prompt = f"SYSTEM_EVENT: Пользователь прислал фото еды. Результат анализа: {analysis_json}. Запиши это в лог питания и дай совет."
+        prompt = f"SYSTEM_EVENT: Фото еды. Анализ: {analysis_json}. Запиши в лог и дай совет."
         response = await agent.run(prompt)
-        
         await msg.edit_text(response)
     except Exception as e:
-        logger.error(f"Photo analysis error: {e}")
-        await msg.edit_text(f"⚠️ Не удалось распознать еду: {e}")
+        logger.error(f"Photo error: {e}")
+        await msg.edit_text(f"⚠️ Ошибка: {e}")
     finally:
-        typing_task.cancel() # Останавливаем статус
+        typing_task.cancel()
 
 @dp.message(F.text)
 async def handle_text(message: types.Message):
-    """Основной обработчик текстовых запросов"""
-    if str(message.from_user.id) != ALLOWED_USER_ID:
-        return
+    if str(message.from_user.id) != ALLOWED_USER_ID: return
     
-    # Запускаем фоновую задачу, которая будет слать "typing" каждые 4 сек
     typing_task = asyncio.create_task(_keep_typing(message.chat.id))
-    
     try:
+        # Небольшой хак: если пользователь пишет "Доброе утро" первым, можно ответить краткой сводкой
+        # Но пока оставим стандартный run
         response = await agent.run(message.text)
         await message.answer(response)
     except Exception as e:
-        logger.error(f"Text handler error: {e}")
+        logger.error(f"Text error: {e}")
         await message.answer(f"⚠️ <b>Ошибка:</b> {e}")
     finally:
-        # Гарантированно убиваем задачу тайпинга, даже если была ошибка
         typing_task.cancel()
 
 # --- ЗАПУСК СИСТЕМЫ ---
 
 async def main():
     # Настройка расписания
-    # 1. Проверка здоровья (08:00)
-    scheduler.add_job(daily_health_check, CronTrigger(hour=8, minute=0))
-    # 2. Утренний брифинг (09:00)
-    scheduler.add_job(morning_briefing, CronTrigger(hour=9, minute=0))
-    # 3. Еженедельный отчет (Вс, 21:00)
-    scheduler.add_job(weekly_review_job, CronTrigger(day_of_week='sun', hour=21, minute=0))
+    
+    # 1. Единый вечерний брифинг (22:30)
+    # Это лучшее время: ужин прошел, до сна еще есть время спланировать завтра
+    scheduler.add_job(evening_daily_review, CronTrigger(hour=22, minute=30))
+    
+    # 2. Еженедельный отчет (Воскресенье, 22:00)
+    scheduler.add_job(weekly_review_job, CronTrigger(day_of_week='sun', hour=22, minute=0))
     
     scheduler.start()
     
-    # Запуск бота
     logger.info("LifeOS Bot запущен...")
     await bot.delete_webhook(drop_pending_updates=True)
     await dp.start_polling(bot)

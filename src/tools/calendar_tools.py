@@ -4,6 +4,7 @@ import pendulum
 from typing import Optional, List, Dict
 from pydantic import BaseModel, Field
 from googleapiclient.discovery import build
+from googleapiclient.http import BatchHttpRequest
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -29,23 +30,15 @@ CATEGORIES = [
     "chores"     # Фламинго (ID 4)
 ]
 
+# --- SCHEMAS ---
+
 class CalendarEventSchema(BaseModel):
     summary: str = Field(..., description="Название задачи")
     start_time: str = Field(..., description="ISO: YYYY-MM-DDTHH:MM:SS")
     duration_minutes: int = Field(..., description="Длительность (мин)")
     color_category: str = Field(
         ..., 
-        description=(
-            "СТРОГО ВЫБЕРИ ОДНУ КАТЕГОРИЮ (влияет на цвет):\n"
-            "- 'work': Работа, IT, программирование, изучение технологий для работы. (Черника)\n"
-            "- 'english': Уроки английского языка. (Виноград)\n"
-            "- 'college': ВУЗ, колледж, школа, пары, экзамены. (Стандартный/Павлин)\n"
-            "- 'rest': Отдых, кино, друзья, дни рождения, развлечения. (Шалфей)\n"
-            "- 'chores': Домашние дела, быт, врачи, магазины, поздравления, звонки родным. (Фламинго)\n"
-            "- 'banana': Проснуться, утренняя рутина, еда. (Банан)\n"
-            "- 'sleep': Сон. (Лаванда)\n"
-            "- 'transport': Дорога, такси, метро. (Графит)\n"
-        )
+        description="Категория: work, english, college, rest, chores, banana, sleep, transport"
     )
 
 class FindSlotsSchema(BaseModel):
@@ -54,14 +47,23 @@ class FindSlotsSchema(BaseModel):
     part_of_day: str = Field("any", description="morning (6-12), afternoon (12-18), evening (18-23), any")
 
 class DeleteEventSchema(BaseModel):
-    event_id: str = Field(..., description="ID события (из list_calendar_events)")
+    event_id: str = Field(..., description="ID события")
 
 class UpdateEventSchema(BaseModel):
     event_id: str = Field(..., description="ID события")
     summary: Optional[str] = Field(None, description="Новое название")
     start_time: Optional[str] = Field(None, description="Новое время (ISO)")
     duration_minutes: Optional[int] = Field(None, description="Новая длительность")
-    color_category: Optional[str] = Field(None, description="Новая категория (work, rest, chores...)")
+    color_category: Optional[str] = Field(None, description="Новая категория")
+
+class BatchScheduleSchema(BaseModel):
+    moves: List[Dict[str, str]] = Field(..., description="Список изменений: [{'event_id': '...', 'new_start_time': 'ISO...', 'new_end_time': 'ISO...'}]")
+
+class ShiftDaySchema(BaseModel):
+    source_date: str = Field(..., description="YYYY-MM-DD, какой день переносим")
+    target_date: str = Field(..., description="YYYY-MM-DD, куда переносим")
+
+# --- MANAGER ---
 
 class GoogleCalendarManager:
     def __init__(self):
@@ -69,16 +71,10 @@ class GoogleCalendarManager:
         self.service = build('calendar', 'v3', credentials=self.creds)
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
         
-        # КАРТА ЦВЕТОВ (Google Calendar IDs)
         self.COLOR_MAP = {
-            "sleep": "1",      # 1 = Lavender (Лаванда) -> Сон
-            "rest": "2",       # 2 = Sage (Шалфей) -> Отдых/Развлечения
-            "english": "3",    # 3 = Grape (Виноград) -> Английский
-            "chores": "4",     # 4 = Flamingo (Фламинго) -> Быт/Дом/Врачи
-            "banana": "5",     # 5 = Banana (Банан) -> Проснуться/Утро
-            "college": "7",    # 7 = Peacock (Павлин) -> Учёба (Default)
-            "transport": "8",  # 8 = Graphite (Графит) -> Дорога
-            "work": "9",       # 9 = Blueberry (Черника) -> Работа/IT
+            "sleep": "1", "rest": "2", "english": "3",
+            "chores": "4", "banana": "5", "college": "7",
+            "transport": "8", "work": "9",
         }
 
     def _authenticate(self):
@@ -150,10 +146,8 @@ class GoogleCalendarManager:
             
             return (
                 f"✅ НАЙДЕНЫ СЛОТЫ ({data.date}):\n" + 
-                "\n".join([f"• {s}" for s in available_slots[:5]]) + 
-                "\nВАЖНО: Теперь вызови create_calendar_event для одного из этих слотов."
+                "\n".join([f"• {s}" for s in available_slots[:5]])
             )
-
         except Exception as e:
             return f"Error finding slots: {e}"
 
@@ -166,7 +160,7 @@ class GoogleCalendarManager:
             
             if not events: return f"🗓 Календарь пуст с {date_str}."
 
-            report = f"📅 СПИСОК (ID нужен для удаления):\n"
+            report = f"📅 СПИСОК (ID нужен для удаления/изменения):\n"
             current_day = ""
             for event in events:
                 start = event['start'].get('dateTime', event['start'].get('date'))
@@ -184,7 +178,6 @@ class GoogleCalendarManager:
                 else:
                     end = event['end'].get('dateTime')
                     end_dt = pendulum.parse(end).in_timezone(self.user_tz)
-                    duration = end_dt.diff(dt).in_minutes()
                     report += f"[ID: {event_id}] {dt.format('HH:mm')}-{end_dt.format('HH:mm')} | {summary}\n"
             return report
         except Exception as e:
@@ -243,7 +236,7 @@ class GoogleCalendarManager:
                 'colorId': color_id
             }
             self.service.events().insert(calendarId='primary', body=event_body).execute()
-            return f"✅ Создано: {data.summary} в {start_dt.format('HH:mm')} [Category: {data.color_category}]"
+            return f"✅ Создано: {data.summary} в {start_dt.format('HH:mm')}"
         except Exception as e:
             return f"Error create: {e}"
 
@@ -275,6 +268,83 @@ class GoogleCalendarManager:
         except Exception as e:
             return f"Error delete: {e}"
 
+    # --- 5. BATCH OPERATIONS (OPTIMIZATION) ---
+
+    def batch_update_events(self, args: dict) -> str:
+        """Применяет список изменений за ОДИН запрос."""
+        try:
+            data = BatchScheduleSchema(**args)
+            if not data.moves: return "⚠️ Список изменений пуст."
+
+            results = []
+            def callback(request_id, response, exception):
+                if exception: results.append(f"Error {request_id}: {exception}")
+                else: results.append(f"Updated {request_id}")
+
+            batch = self.service.new_batch_http_request(callback=callback)
+            
+            for move in data.moves:
+                event_id = move['event_id']
+                new_start = move.get('new_start_time')
+                
+                patch_body = {
+                    'start': {'dateTime': new_start, 'timeZone': self.user_tz}
+                }
+                if 'new_end_time' in move:
+                    patch_body['end'] = {'dateTime': move['new_end_time'], 'timeZone': self.user_tz}
+                
+                batch.add(self.service.events().patch(calendarId='primary', eventId=event_id, body=patch_body))
+
+            batch.execute()
+            return f"✅ Успешно обновлено {len(results)} событий одной командой."
+        except Exception as e:
+            return f"Batch Error: {e}"
+
+    def shift_day_tool(self, args: dict) -> str:
+        """Переносит ВСЕ события с одной даты на другую."""
+        try:
+            data = ShiftDaySchema(**args)
+            source_dt = pendulum.parse(data.source_date, tz=self.user_tz)
+            target_dt = pendulum.parse(data.target_date, tz=self.user_tz)
+            
+            diff_days = target_dt.diff(source_dt).in_days()
+            if target_dt < source_dt: diff_days = -diff_days
+            
+            start_range = source_dt.start_of('day')
+            end_range = source_dt.end_of('day')
+            events = self._get_raw_events(start_range, end_range)
+            
+            if not events: return "🤷‍♂️ Нет событий для переноса."
+
+            def callback(request_id, response, exception): pass
+
+            batch = self.service.new_batch_http_request(callback=callback)
+            count = 0
+            
+            for event in events:
+                if 'dateTime' not in event['start']: continue
+                
+                old_start = pendulum.parse(event['start']['dateTime'])
+                old_end = pendulum.parse(event['end']['dateTime'])
+                
+                new_start = old_start.add(days=diff_days)
+                new_end = old_end.add(days=diff_days)
+                
+                body = {
+                    'start': {'dateTime': new_start.isoformat(), 'timeZone': self.user_tz},
+                    'end': {'dateTime': new_end.isoformat(), 'timeZone': self.user_tz}
+                }
+                batch.add(self.service.events().patch(calendarId='primary', eventId=event['id'], body=body))
+                count += 1
+            
+            if count > 0:
+                batch.execute()
+                return f"✅ Перенесено {count} событий с {data.source_date} на {data.target_date}."
+            return "Не найдено событий для переноса."
+
+        except Exception as e:
+            return f"Shift Error: {e}"
+
 # Wrappers
 def list_calendar_events_tool(args): return GoogleCalendarManager().list_events(args.get('date'), args.get('days', 7))
 def create_calendar_event_tool(args): return GoogleCalendarManager().create_event(args)
@@ -282,3 +352,5 @@ def find_calendar_slots_tool(args): return GoogleCalendarManager().find_slots(ar
 def get_calendar_density_tool(args): return GoogleCalendarManager().get_week_density(args.get('date'))
 def update_calendar_event_tool(args): return GoogleCalendarManager().update_event(args)
 def delete_calendar_event_tool(args): return GoogleCalendarManager().delete_event(args)
+def batch_update_schedule_tool(args): return GoogleCalendarManager().batch_update_events(args)
+def shift_day_schedule_tool(args): return GoogleCalendarManager().shift_day_tool(args)
