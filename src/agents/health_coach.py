@@ -1,5 +1,6 @@
 import os
 import json
+import pendulum
 from openai import AsyncOpenAI
 from src.database.memory import AgentMemory
 from src.tools.health_tools import GoogleFitManager, log_nutrition_tool, get_health_data_tool
@@ -13,8 +14,6 @@ class HealthCoachAgent:
         )
         self.model = "google/gemini-3-flash-preview"
         self.memory = AgentMemory()
-        
-        # --- Инициализация менеджера для доступа к реальным данным ---
         self.fit_manager = GoogleFitManager()
         
         self.tools_schema = [
@@ -22,7 +21,7 @@ class HealthCoachAgent:
                 "type": "function",
                 "function": {
                     "name": "log_nutrition",
-                    "description": "Записать еду (КБЖУ).",
+                    "description": "Записать еду (КБЖУ) в Google Fit.",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -41,12 +40,12 @@ class HealthCoachAgent:
                 "type": "function",
                 "function": {
                     "name": "get_health_data",
-                    "description": "Получить шаги или данные о сне.",
+                    "description": "Получить данные: steps, sleep, recovery (пульс), weight, calories.",
                     "parameters": {
                         "type": "object", 
                         "properties": {
-                            "metric_type": {"type": "string", "enum": ["steps", "sleep"]}, 
-                            "date": {"type": "string", "description": "YYYY-MM-DD"}
+                            "metric_type": {"type": "string", "enum": ["steps", "sleep", "recovery", "weight", "calories"]}, 
+                            "date": {"type": "string", "description": "YYYY-MM-DD or 'today'"}
                         }, 
                         "required": ["metric_type", "date"]
                     }
@@ -54,26 +53,87 @@ class HealthCoachAgent:
             }
         ]
 
+    def _get_daily_calorie_budget(self) -> str:
+        """
+        Считает динамический бюджет калорий.
+        Ищет цель (Набор vs Похудение) не только в Стратегии, но и в Фактах.
+        """
+        try:
+            # 1. Сбор контекста цели
+            # Берем глобальную цель
+            active_goal_text = self.memory.get_active_goals_context() or ""
+            
+            # ВАЖНО: Ищем уточнения в фактах (это решает проблему, если стратегия старая)
+            # Ищем факты по словам: "цель", "вес", "масса", "диета"
+            relevant_facts = self.memory.search_relevant_facts("цель вес масса похудение набор")
+            
+            # Объединяем контекст для анализа
+            combined_context = (active_goal_text + " " + relevant_facts).lower()
+            
+            # 2. Определение режима
+            bulk_keywords = ["набор", "масс", "мышц", "gain", "bulk", "рост", "гипертроф"]
+            cut_keywords = ["похуде", "сушк", "сброс", "жиросжиг", "cut", "lose weight"]
+            
+            # Логика приоритетов: Если есть слова про набор -> Набор.
+            is_bulking = any(word in combined_context for word in bulk_keywords)
+            
+            # 3. Получаем данные активности
+            now = pendulum.now()
+            start_day = int(now.start_of('day').timestamp() * 1000)
+            end_day = int(now.timestamp() * 1000)
+            
+            try:
+                active_cals_str = self.fit_manager.get_calories_expended(start_day, end_day)
+                active_cals = int(active_cals_str)
+            except:
+                active_cals = 500 # Fallback если Fit недоступен
+            
+            # 4. Расчет (BMR + Activity)
+            # В будущем: брать weight из Fit. Пока константа (мужчина, 75кг).
+            bmr = 1800 
+            total_expenditure = bmr + active_cals
+            
+            if is_bulking:
+                # Режим НАБОР: Профицит +15%
+                target = int(total_expenditure * 1.15)
+                mode_name = "📈 НАБОР МАССЫ (Bulking)"
+                advice = "Нужен профицит! Не пропускай приемы пищи, налегай на сложные углеводы."
+            else:
+                # Режим ПОХУДЕНИЕ: Дефицит -15%
+                target = int(total_expenditure * 0.85)
+                mode_name = "📉 ПОХУДЕНИЕ (Cutting)"
+                advice = "Держи дефицит, увеличивай активность."
+            
+            return (
+                f"РЕЖИМ: {mode_name}\n"
+                f"🔥 Расход сегодня: ~{total_expenditure} ккал (BMR {bmr} + Активность {active_cals}).\n"
+                f"🎯 ЦЕЛЬ: {target} ккал.\n"
+                f"💡 Совет: {advice}"
+            )
+        except Exception as e:
+            return f"Ошибка расчета бюджета: {e}"
+
     def _get_system_message(self, user_profile: str):
-        # ВАЖНО: Читаем активную цель
         active_goal = self.memory.get_active_goals_context()
+        calorie_context = self._get_daily_calorie_budget()
         
         return {
             "role": "system",
             "content": f"""
-            Ты — LifeOS Health Coach, профессиональный спортивный врач.
+            Ты — LifeOS Health Coach, спортивный врач и нутрициолог.
             
-            🎯 **ГЛАВНАЯ ЦЕЛЬ ПОЛЬЗОВАТЕЛЯ**:
-            {active_goal}
-            (Все твои советы должны помогать достичь этой цели. Если цель 'Марафон' — одобряй углеводы. Если 'Похудение' — ограничивай.)
+            📊 **ТЕКУЩИЙ РЕЖИМ И БЮДЖЕТ**:
+            {calorie_context}
+            
+            🎯 **ГЛОБАЛЬНАЯ ЦЕЛЬ**: {active_goal}
             
             👤 **ПРОФИЛЬ**:
             {user_profile}
             
-            🧠 **ПРИНЦИПЫ**:
-            1. Научный подход (Evidence-based).
-            2. Персонализация (учитывай рост/вес).
-            3. Если пользователь мало спал — советуй отдых, а не тренировку.
+            ПРИНЦИПЫ:
+            1. **Приоритет режима:** Если в блоке "ТЕКУЩИЙ РЕЖИМ" написано "НАБОР МАССЫ" — ЗАПРЕЩЕНО советовать дефицит калорий или "жиросжигающие" тренировки. Советуй силовые и профицит.
+            2. **Evidence-based:** Только доказательная медицина.
+            3. **Galaxy Watch:** Доверяй данным (пульс, активность) из инструментов.
             """
         }
 
@@ -81,7 +141,7 @@ class HealthCoachAgent:
         profile = self.memory.get_profile_str()
         messages = [
             self._get_system_message(profile),
-            {"role": "user", "content": f"Данные: {context_data}\nВопрос: {query}"}
+            {"role": "user", "content": f"Данные контекста: {context_data}\nВопрос пользователя: {query}"}
         ]
 
         try:
@@ -97,10 +157,13 @@ class HealthCoachAgent:
                     args = json.loads(tool_call.function.arguments)
                     
                     result_str = ""
-                    if fn_name == "log_nutrition":
-                        result_str = log_nutrition_tool(args)
-                    elif fn_name == "get_health_data":
-                        result_str = str(get_health_data_tool(args))
+                    try:
+                        if fn_name == "log_nutrition":
+                            result_str = log_nutrition_tool(args)
+                        elif fn_name == "get_health_data":
+                            result_str = str(get_health_data_tool(args))
+                    except Exception as tool_err:
+                        result_str = f"Error in tool {fn_name}: {tool_err}"
                     
                     messages.append({
                         "role": "tool", "tool_call_id": tool_call.id, 
@@ -116,44 +179,47 @@ class HealthCoachAgent:
         except Exception as e:
             return f"Ошибка Health Coach: {e}"
 
-    # --- НОВАЯ ФУНКЦИЯ: CRITIC ---
+    # --- CRITIC (RED TEAMING) ---
     async def audit_plan(self, plan_text: str) -> str:
         """
-        Анализирует план Стратега на предмет рисков для здоровья,
-        используя РЕАЛЬНЫЕ исторические данные.
+        Анализирует план Стратега на риски.
+        Учитывает РЕАЛЬНУЮ цель (Набор vs Похудение).
         """
         profile = self.memory.get_profile_str()
+        budget_info = self._get_daily_calorie_budget() # Получаем контекст (Набор или Сушка)
         
-        # 1. Получаем реальную статистику
+        # Получаем реальную статистику
         try:
-            avg_steps = self.fit_manager.get_avg_steps(7)
-            avg_sleep = self.fit_manager.get_avg_sleep(7)
-        except Exception as e:
-            avg_steps = "Ошибка данных"
-            avg_sleep = "Ошибка данных"
+            recovery = self.fit_manager.get_recovery_status()
+            weight_trend = self.fit_manager.get_weight_trend()
+        except:
+            recovery = "Нет данных"
+            weight_trend = "Нет данных"
         
         bio_context = (
-            f"📊 **БИОМЕТРИЯ ПОЛЬЗОВАТЕЛЯ (среднее за 7 дней)**:\n"
-            f"- Активность: {avg_steps}\n"
-            f"- Сон: {avg_sleep}\n"
+            f"📊 **БИОМЕТРИЯ**:\n"
+            f"- {budget_info}\n"
+            f"- Статус восстановления: {recovery}\n"
+            f"- Вес: {weight_trend}\n"
         )
         
         prompt = f"""
-        Ты — Критик Здоровья (Critic Agent).
-        Твоя задача: Проверить план тренировок/диеты на безопасность.
+        Ты — Критик Здоровья (Red Team).
+        Твоя задача: Найти опасные места или противоречия в плане.
         
-        ПРОФИЛЬ: {profile}
         {bio_context}
+        ПРОФИЛЬ: {profile}
         
-        ПЛАН НА ПРОВЕРКУ:
+        ПЛАН СТРАТЕГА:
         {plan_text}
         
         ИНСТРУКЦИЯ:
-        1. Сравни нагрузку в плане с реальной биометрией. 
-           - Если он ходит 3000 шагов, а в плане "бег 10 км" — ЭТО ОПАСНО.
-           - Если он спит 5 часов, а в плане "интенсивная тренировка" — ЭТО РИСК.
-        2. Если план выглядит опасным (слишком резкий старт, нет дней отдыха, голод) — НАПИШИ КРИТИКУ.
-        3. Если план адекватный — напиши ТОЛЬКО слово 'APPROVED'.
+        1. **Проверь соответствие цели:**
+           - Если режим "НАБОР МАССЫ", а в плане много кардио и нет силовых/еды -> КРИТИКУЙ (нужен стимул для гипертрофии).
+           - Если режим "ПОХУДЕНИЕ", а активности мало -> КРИТИКУЙ.
+        2. **Проверь здоровье:**
+           - Если статус 'LOW_ENERGY' (высокий пульс), а план жесткий -> ЗАПРЕТИ (риск перетрена).
+        3. Если все ок, верни 'APPROVED'. Иначе — список рисков.
         """
         
         try:
@@ -163,4 +229,4 @@ class HealthCoachAgent:
             )
             return resp.choices[0].message.content
         except:
-            return "APPROVED" # Fallback
+            return "APPROVED"

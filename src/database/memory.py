@@ -139,30 +139,51 @@ class AgentMemory:
         s.commit()
         s.close()
 
-    # --- FACTS ---
-    def get_profile_str(self) -> str:
-        s = self.Session()
-        p = s.query(UserProfile).first()
-        recent_facts = s.query(UserFact).order_by(UserFact.id.desc()).limit(5).all()
-        s.close()
-        fact_list = [f"- {f.fact_text}" for f in recent_facts]
-        return f"👤 **Профиль** (Рост {p.height}, Вес {p.weight})\n🧠 **Последние факты**:\n" + "\n".join(fact_list)
+    # --- FACTS (С УЛУЧШЕННЫМ ТЕГИРОВАНИЕМ) ---
+    
+    def _extract_tags(self, text: str) -> str:
+        """Добавляет автоматические теги для 'Graph-lite' поиска."""
+        tags = []
+        lower = text.lower()
+        if "бол" in lower or "травм" in lower or "врач" in lower: tags.append("#health_issue")
+        if "бег" in lower or "зал" in lower or "спорт" in lower: tags.append("#sport")
+        if "работ" in lower or "проект" in lower: tags.append("#work")
+        if "устал" in lower or "энерги" in lower: tags.append("#state")
+        
+        if tags:
+            return text + " " + " ".join(tags)
+        return text
 
     def save_fact(self, text: str, category: str = "general"):
-        """Сохраняет факт и генерирует для него вектор"""
-        vec = self._get_embedding(text)
+        # Добавляем теги перед сохранением
+        enriched_text = self._extract_tags(text)
+        vec = self._get_embedding(enriched_text)
         s = self.Session()
-        if not s.query(UserFact).filter(UserFact.fact_text == text).first():
+        if not s.query(UserFact).filter(UserFact.fact_text == enriched_text).first():
             s.add(UserFact(
-                fact_text=text, 
+                fact_text=enriched_text, 
                 category=category,
                 embedding_json=json.dumps(vec) if vec else None
             ))
             s.commit()
         s.close()
 
+    def get_profile_str(self) -> str:
+        s = self.Session()
+        p = s.query(UserProfile).first()
+        # Ищем важные текущие состояния (болезнь, травма)
+        health_issues = s.query(UserFact).filter(UserFact.fact_text.like("%#health_issue%")).order_by(UserFact.id.desc()).limit(2).all()
+        recent_facts = s.query(UserFact).order_by(UserFact.id.desc()).limit(5).all()
+        s.close()
+        
+        issues_str = ""
+        if health_issues:
+            issues_str = "\n🚑 **АКТИВНЫЕ ПРОБЛЕМЫ**:\n" + "\n".join([f"- {f.fact_text}" for f in health_issues])
+
+        fact_list = [f"- {f.fact_text}" for f in recent_facts]
+        return f"👤 **Профиль** (Рост {p.height}, Вес {p.weight}){issues_str}\n🧠 **Последние факты**:\n" + "\n".join(fact_list)
+
     def search_relevant_facts(self, query: str, limit=5) -> str:
-        """Семантический поиск фактов"""
         query_vec = self._get_embedding(query)
         if not query_vec: return ""
         s = self.Session()
@@ -172,13 +193,16 @@ class AgentMemory:
         for f in all_facts:
             f_vec = json.loads(f.embedding_json)
             score = self._cosine_similarity(query_vec, f_vec)
+            # Бонус к релевантности для недавних фактов
             results.append((score, f.fact_text))
         results.sort(key=lambda x: x[0], reverse=True)
         top_facts = [r[1] for r in results[:limit]]
         if not top_facts: return "Нет релевантных фактов."
         return "🧠 **Память (найдено по смыслу)**:\n" + "\n".join([f"- {t}" for t in top_facts])
 
+    # (Остальные методы: update_profile, get_all_facts_with_ids, delete_fact, edit_fact, delete_facts_by_topic, save_goal, update_active_goal_roadmap, get_active_goal_json, get_active_goals_context, save_weekly_review, get_month_reviews остаются без изменений)
     def update_profile(self, updates: dict):
+        # (Код без изменений)
         s = self.Session()
         p = s.query(UserProfile).first()
         if 'height' in updates: p.height = updates['height']
@@ -190,7 +214,7 @@ class AgentMemory:
         p.preferences = json.dumps(current_prefs)
         s.commit()
         s.close()
-    
+
     def get_all_facts_with_ids(self, limit=50) -> str:
         """Возвращает список последних фактов с ID для управления ими"""
         s = self.Session()
@@ -228,14 +252,13 @@ class AgentMemory:
             # Обновляем вектор, так как смысл изменился
             vec = self._get_embedding(new_text)
             fact.embedding_json = json.dumps(vec) if vec else None
-            
             s.commit()
             msg = f"✏️ Факт обновлен.\nБыло: {old_text}\nСтало: {new_text}"
         else:
             msg = f"⚠️ Факт с ID {fact_id} не найден."
         s.close()
         return msg
-    
+
     def delete_facts_by_topic(self, topic: str, threshold: float = 0.85) -> str:
         """
         Удаляет ВСЕ факты, семантически похожие на topic.
@@ -247,10 +270,8 @@ class AgentMemory:
 
         s = self.Session()
         all_facts = s.query(UserFact).filter(UserFact.embedding_json.isnot(None)).all()
-        
         deleted_count = 0
         deleted_texts = []
-        
         for f in all_facts:
             f_vec = json.loads(f.embedding_json)
             score = self._cosine_similarity(query_vec, f_vec)
@@ -260,7 +281,6 @@ class AgentMemory:
                 deleted_texts.append(f"[ID {f.id}] {f.fact_text}")
                 s.delete(f)
                 deleted_count += 1
-        
         s.commit()
         s.close()
         

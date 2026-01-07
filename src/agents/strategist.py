@@ -17,21 +17,21 @@ from src.tools.calendar_tools import get_calendar_density_tool
 
 class PhaseSubGoal(BaseModel):
     title: str = Field(..., description="Название задачи")
-    description: str = Field(..., description="Критерий успеха / Зачем это нужно")
+    description: str = Field(..., description="Критерий успеха")
     estimated_hours: int = Field(..., description="Оценка времени (часы)")
 
 class GoalNodeL2(BaseModel):
-    category_name: str = Field(..., description="Название направления (Столп/Pillar)")
-    objectives: List[PhaseSubGoal] = Field(..., description="Список конкретных задач")
+    category_name: str = Field(..., description="Название направления")
+    objectives: List[PhaseSubGoal] = Field(..., description="Список задач")
 
 class GoalHierarchy(BaseModel):
     main_goal: str
     pillars: List[GoalNodeL2]
 
 class RoadmapPhase(BaseModel):
-    phase_name: str = Field(..., description="Название фазы (строго формат 'Месяц Год: Название')")
+    phase_name: str = Field(..., description="Название фазы (Месяц Год: Название)")
     description: str = Field(..., description="Главная цель этапа")
-    key_topics: List[str] = Field(..., description="Список ключевых задач на этот этап")
+    key_topics: List[str] = Field(..., description="Список ключевых задач")
     duration_weeks: int = Field(default=4)
 
 class StrategicRoadmap(BaseModel):
@@ -50,18 +50,14 @@ class TacticalMonth(BaseModel):
 
 class ReviewResult(BaseModel):
     completion_percentage: int
-    summary: str = Field(..., description="Текстовое описание итогов (строка)")
+    summary: str = Field(..., description="Текстовое описание")
     key_wins: str
     blockers: str
     suggested_changes_for_next_week: str
 
 class UserIntent(BaseModel):
     action: Literal["APPROVE", "REVISE", "QUESTION", "INFO", "WAIT"] = Field(..., description="Тип действия")
-    feedback_summary: str = Field(..., description="Суть требования пользователя из контекста")
-
-# ==========================================
-# STRATEGIST AGENT
-# ==========================================
+    feedback_summary: str = Field(..., description="Суть требования")
 
 class StrategistAgent:
     def __init__(self):
@@ -74,8 +70,6 @@ class StrategistAgent:
         self.model = "google/gemini-3-flash-preview"
         self.memory = AgentMemory()
         self.health_critic = HealthCoachAgent()
-
-    # --- Вспомогательные методы ---
 
     def _get_current_date(self) -> str:
         return pendulum.now(tz=self.user_tz).format("D MMMM YYYY", locale="ru")
@@ -139,10 +133,8 @@ class StrategistAgent:
         msgs = [{"role": "system", "content": full_system}]
         msgs += self.memory.get_recent_history(15) 
         msgs.append({"role": "user", "content": user_text})
-        
         kwargs = {"model": self.model, "messages": msgs}
         if json_mode: kwargs["response_format"] = {"type": "json_object"}
-        
         try:
             resp = await self._safe_api_call(**kwargs)
             return resp.choices[0].message.content
@@ -151,52 +143,54 @@ class StrategistAgent:
             return "{}" if json_mode else "⚠️ Ошибка API. Попробуй позже."
 
     async def _analyze_intent(self, phase: str, user_text: str) -> UserIntent:
-        system = f"""
-        Ты — классификатор намерений. Твоя задача — понять, что хочет пользователь в фазе {phase}.
-        
-        1. APPROVE: Согласие ("Ок", "Да", "Утверждаю").
-        2. REVISE: Критика/Правки ("Измени", "Добавь X", "Слишком долго").
-        3. QUESTION: Вопрос ("Зачем?", "Как это работает?").
-        4. INFO: Нейтральная информация.
-        
-        Поле 'feedback_summary' должно содержать СУТЬ правки, извлеченную из всей истории беседы.
-        JSON: {{ "action": "...", "feedback_summary": "..." }}
-        """
+        system = f"Ты — классификатор намерений в фазе {phase}. JSON: {{ 'action': 'APPROVE'|'REVISE'|'QUESTION'|'INFO', 'feedback_summary': '...' }}"
         resp = await self._ask_llm(system, user_text, json_mode=True)
         return self._parse(resp, UserIntent)
-
-    # --- ГЕНЕРАТОРЫ ПЛАНОВ ---
 
     async def _gen_hierarchy(self, goal: str, feedback: str = "") -> GoalHierarchy:
         context = self._get_full_context(goal)
         feedback_instr = f"⚠️ ОБРАТНАЯ СВЯЗЬ: '{feedback}'." if feedback else ""
         
+        # УСИЛЕННЫЙ ПРОМПТ
         prompt = f"""
-        Ты — Архитектор Целей. Контекст: {context}. ЦЕЛЬ: "{goal}". {feedback_instr}
-        Создай MECE иерархию (3-5 столпов).
-        JSON: {{"main_goal": "...", "pillars": [{{"category_name": "...", "objectives": [{{"title": "...", "description": "...", "estimated_hours": 4}}]}}]}}
+        Контекст: {context}. ЦЕЛЬ: "{goal}". {feedback_instr}
+        
+        Твоя задача — ТОЛЬКО создать структуру стратегии.
+        ЗАПРЕЩЕНО возвращать статусы ('status': 'active') или просто обновленные данные профиля.
+        Ты должен вернуть СТРОГО иерархию целей.
+        
+        JSON SCHEMA:
+        {{
+            "main_goal": "Название главной цели",
+            "pillars": [
+                {{
+                    "category_name": "Направление (Спорт/Питание/Сон)",
+                    "objectives": [
+                        {{"title": "Задача", "description": "Критерий", "estimated_hours": 4}}
+                    ]
+                }}
+            ]
+        }}
         """
         resp = await self._ask_llm("Архитектор.", prompt, json_mode=True)
         return self._parse(resp, GoalHierarchy)
 
     async def _gen_roadmap(self, hierarchy_json: str, feedback: str = "") -> StrategicRoadmap:
         context = self._get_full_context("таймлайн")
-        feedback_instr = f"⚠️ КРИТИЧЕСКАЯ ПРАВКА: '{feedback}'." if feedback else ""
-        
+        feedback_instr = f"⚠️ ПРАВКА: '{feedback}'." if feedback else ""
         prompt = f"""
         Контекст: {context}. Иерархия: {hierarchy_json}. {feedback_instr}
-        Разложи задачи по месяцам. Используй формат "Месяц Год: Название".
-        JSON: {{"goal_name": "...", "total_duration_months": int, "phases": [{{"phase_name": "...", "description": "...", "key_topics": ["..."]}}]}}
+        Разложи по месяцам. JSON: {{"goal_name": "...", "total_duration_months": int, "phases": [{{"phase_name": "...", "description": "...", "key_topics": ["..."]}}]}}
         """
         resp = await self._ask_llm("Визионер.", prompt, json_mode=True)
         return self._parse(resp, StrategicRoadmap)
 
     async def _gen_tactics(self, phase_obj: dict, feedback: str = "") -> TacticalMonth:
-        """Генерация тактики с учетом реальной загрузки календаря."""
+        """
+        Генерация тактики с 'Red Teaming' проверкой.
+        """
         context = self._get_full_context("план недели")
         current_date = pendulum.now(tz=self.user_tz).to_date_string()
-        
-        # Получаем данные о плотности расписания
         calendar_density = get_calendar_density_tool({"date": current_date})
         
         feedback_instr = f"⚠️ ПРАВКА: '{feedback}'." if feedback else ""
@@ -204,43 +198,41 @@ class StrategistAgent:
         
         prompt = f"""
         Контекст: {context}.
-        📅 РЕАЛЬНАЯ ЗАГРУЗКА КАЛЕНДАРЯ: {calendar_density}
-        {phase_info}
-        {feedback_instr}
-        
-        Распредели задачи по 4 неделям. Если день 'Busy', ставь меньше задач.
+        📅 ЗАГРУЗКА: {calendar_density}
+        {phase_info} {feedback_instr}
+        Распредели по 4 неделям.
         JSON: {{"month_name": "...", "weeks": [{{"week_dates": "...", "week_goal": "...", "key_tasks": ["..."]}}]}}
         """
         draft_resp = await self._ask_llm("Тактик.", prompt, json_mode=True)
         
-        # Аудит безопасности плана
+        # --- RED TEAMING (Скептик) ---
+        # Вызываем HealthCoachAgent для проверки на реалистичность
         audit_result = await self.health_critic.audit_plan(draft_resp)
+        
         if "APPROVED" in audit_result:
             return self._parse(draft_resp, TacticalMonth)
         
+        # Если есть критика, перегенерируем
+        logger.info(f"Plan Rejected by Critic: {audit_result}")
         remedy_prompt = f"""
-        КРИТИКА ВРАЧА: "{audit_result}". Перепиши план, снизив нагрузку.
-        Верни ПОЛНЫЙ исправленный JSON.
+        Твой план был отвергнут Медицинским Критиком (Red Team).
+        КРИТИКА: "{audit_result}"
+        
+        Перепиши план (JSON), устранив риски (уменьши нагрузку, добавь отдых).
         """
-        final_resp = await self._ask_llm("Тактик.", remedy_prompt, json_mode=True)
+        final_resp = await self._ask_llm("Тактик (Исправление).", remedy_prompt, json_mode=True)
         return self._parse(final_resp, TacticalMonth)
-
-    # --- ОСНОВНОЙ ЦИКЛ ДИАЛОГА ---
 
     async def run_conversation(self, user_text: str) -> str:
         phase = self.memory.get_planning_phase()
         
         if phase == "PHASE_0_INTERVIEW":
-            sys = "Ты — Аналитик LifeOS. Оцени, достаточно ли данных для планирования цели. Если да, напиши 'READY'."
+            sys = "Ты — Аналитик LifeOS. Если данных достаточно -> 'READY'."
             resp = await self._ask_llm(sys, user_text)
-            
             if "READY" in resp:
                 self.memory.save_fact(f"Context: {user_text}", "planning_context")
                 self.memory.set_planning_phase("PHASE_1_HIERARCHY")
-                
-                # ИСПРАВЛЕНИЕ: Передаем реальный ввод пользователя вместо заглушки "Цель из контекста"
                 h = await self._gen_hierarchy(user_text)
-                
                 if h:
                     self.memory.save_fact(f"TEMP_HIERARCHY: {h.model_dump_json()}", "temp")
                     return f"🌳 <b>СТРАТЕГИЯ: {h.main_goal}</b>\n\nВот структура. Что скажешь?"
@@ -259,13 +251,11 @@ class StrategistAgent:
                     self.memory.save_fact(f"TEMP_ROADMAP: {rmap.model_dump_json()}", "temp")
                     return f"🗓 <b>ROADMAP ({rmap.total_duration_months} мес)</b>\n\nТаймлайн устраивает?"
             elif intent.action in ["REVISE", "INFO"]:
-                # При ревизии используем обратную связь
-                # Можно улучшить, пытаясь извлечь текущую цель из памяти, но пока используем контекстный промпт
                 h = await self._gen_hierarchy(f"Уточни цель на основе: {user_text}", feedback=intent.feedback_summary)
                 if h:
                     self.memory.save_fact(f"TEMP_HIERARCHY: {h.model_dump_json()}", "temp")
                     return f"🌳 <b>СТРАТЕГИЯ (v2)</b>\n\nВнес правки. Утверждаем?"
-            return await self._ask_llm("Ответь на вопрос по структуре.", user_text)
+            return await self._ask_llm("Ответь на вопрос.", user_text)
 
         elif phase == "PHASE_2_ROADMAP":
             intent = await self._analyze_intent(phase, user_text)
@@ -281,18 +271,18 @@ class StrategistAgent:
                         return f"⚡️ <b>ТАКТИКА: {tactics.month_name}</b>\n\nЕсли ок — я зафиксирую."
                 s.close()
             elif intent.action in ["REVISE", "INFO"]:
-                pass
+                 pass # Реализовать регенерацию Roadmap по аналогии с выше
 
         elif phase == "PHASE_3_TACTICS":
             intent = await self._analyze_intent(phase, user_text)
             if intent.action == "APPROVE":
                 self.memory.set_planning_phase("IDLE")
-                return "🚀 План зафиксирован. Удачи!"
+                return "🚀 План зафиксирован."
 
         return "Не понял статус. Напиши /reset."
 
-    async def perform_weekly_review(self, plan: str, calendar_facts: str, health_facts: str) -> ReviewResult:
-        prompt = f"Ревью недели. ПЛАН: {plan}. ФАКТ: {calendar_facts}. ЗДОРОВЬЕ: {health_facts}."
+    async def perform_weekly_review(self, plan: str, calendar_facts: str) -> ReviewResult:
+        prompt = f"Ревью недели. ПЛАН: {plan}. ФАКТ: {calendar_facts}."
         resp = await self._ask_llm("Аналитик.", prompt, json_mode=True)
         return self._parse(resp, ReviewResult)
 
