@@ -14,6 +14,7 @@ jobs:
           host: ${{ secrets.FIN_VPS_HOST }}
           username: root
           key: ${{ secrets.FIN_VPS_SSH_KEY }}
+          port: 45678
           script: |
             cd /opt/lifeos
             git pull origin main
