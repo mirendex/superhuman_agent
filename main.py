@@ -131,7 +131,6 @@ async def cmd_start(message: types.Message):
     if str(message.from_user.id) != ALLOWED_USER_ID: return
     await message.answer(
         "🚀 <b>LifeOS v3.2 (Strategy Update)</b>\n\n"
-        "• <b>Мульти-стратегии:</b> Поддерживаю несколько активных целей.\n"
         "• <b>Auto-Health:</b> Сам считаю BMI и выбираю режим (Набор/Сушка/Норма).\n"
         "• <b>Интерактив:</b> Кнопки подтверждения при планировании."
     )
