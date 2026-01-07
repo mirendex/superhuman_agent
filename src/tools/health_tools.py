@@ -9,6 +9,7 @@ from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from google_auth_oauthlib.flow import InstalledAppFlow
 from loguru import logger
+from unittest.mock import MagicMock
 
 # ==========================================
 # SCOPES (ПРАВА ДОСТУПА)
@@ -48,9 +49,19 @@ class GoogleFitManager:
         # Таймзона важна для корректного отображения времени
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
         self.creds = self._authenticate()
-        self.service = build('fitness', 'v1', credentials=self.creds)
+        
+        # Если авторизация удалась — строим сервис, если нет — создаем "пустышку" (Mock)
+        if self.creds:
+            self.service = build('fitness', 'v1', credentials=self.creds)
+        else:
+            self.service = MagicMock()  # CI/CD режим
 
     def _authenticate(self):
+        # 1. Сначала проверяем, существуют ли файлы вообще
+        if not os.path.exists('credentials.json') and not os.path.exists('token.json'):
+            logger.warning("⚠️ Credentials not found. Using MOCK service (CI/Test Mode).")
+            return None
+        
         creds = None
         if os.path.exists('token.json'):
             creds = Credentials.from_authorized_user_file('token.json', SCOPES)
