@@ -29,9 +29,9 @@ jobs:
     - name: Run Static Analysis (Linting)
       run: |
         pip install flake8
-        # Проверяем синтаксис, но не блокируем (пока)
         flake8 src --count --select=E9,F63,F7,F82 --show-source --statistics
         
     - name: Run Agent Evaluation (LLM-as-a-Judge)
-      # Это и есть Quality Gate [cite: 988]
+      env:
+        PYTHONPATH: .  # <--- ВАЖНО: Это делает папку src видимой для тестов
       run: python tests/evaluation/run_evals.py
