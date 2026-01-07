@@ -16,6 +16,7 @@ from src.tools.calendar_tools import (
     delete_calendar_event_tool,
     batch_update_schedule_tool,
     shift_day_schedule_tool,
+    resolve_overlaps_tool, 
     GoogleCalendarManager
 )
 from src.tools.planning_tools import (
@@ -31,7 +32,6 @@ from src.tools.profile_tools import (
 from src.tools.health_tools import get_health_data_tool
 from src.database.memory import AgentMemory
 
-# ... (IDLE_TOOLS остаются без изменений) ...
 IDLE_TOOLS = [
     {
         "type": "function", 
@@ -147,6 +147,21 @@ IDLE_TOOLS = [
                     }
                 },
                 "required": ["moves"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "resolve_overlaps",
+            "description": "ПОЧИНИТЬ РАСПИСАНИЕ. Используй, если пользователь жалуется на 'кашу', накладки или если ты видишь пересекающиеся события. Этот инструмент автоматически сдвинет задачи, устранив конфликты.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "buffer_minutes": {"type": "integer", "description": "Желаемый отступ между задачами (по умолчанию 10)"}
+                },
+                "required": ["date"]
             }
         }
     },
@@ -374,13 +389,10 @@ class LifeOSAgent:
         intent = await self._classify_intent(user_text)
         current_phase = self.memory.get_planning_phase()
 
-        # --- ЛОГИКА МАРШРУТИЗАЦИИ (ИСПРАВЛЕНО) ---
+        # --- ЛОГИКА МАРШРУТИЗАЦИИ ---
         
         # Если мы в процессе планирования, ЛЮБОЕ сообщение (кроме явной отмены) отправляем Стратегу.
-        # Это предотвращает "перехват" системных команд типа APPROVE_CURRENT_STAGE обычным агентом.
         if current_phase != "IDLE":
-             # Исключение: если пользователь явно хочет прервать процесс (но это обычно /reset_planning)
-             # Если вдруг классификатор решил что это NEW_GOAL, мы игнорируем это внутри фазы
              return self._sanitize_html(await self.strategist.run_conversation(user_text))
 
         # Запуск новой цели -> переход к Стратегу
@@ -409,13 +421,27 @@ class LifeOSAgent:
         {context_str}
         
         ПРИНЦИПЫ:
-        1. **Оптимизация:** Если нужно изменить много задач, используй `batch_update_schedule` или `shift_day_schedule`. Не меняй задачи по одной.
-        2. **Календарь:** Сначала читай (`list_calendar_events`), потом действуй. Не ставь встречи внахлест.
-        3. **Здоровье и Энергия:** - Если в профиле есть активные теги (#health_issue, #injury) или контекст говорит о низкой энергии -> СНИЖАЙ нагрузку.
+        1. **Zero Overlap Policy:** Ты КАТЕГОРИЧЕСКИ не должен создавать события, которые накладываются друг на друга.
+           - ПЕРЕД созданием события (`Calendar`) ты ОБЯЗАН вызвать `find_calendar_slots` или `list_calendar_events`.
+           - Если слотов нет — предложи перенести или сократить, но не лепи внахлест.
+           
+        2. **Лечение Хаоса:** Если ты видишь в календаре пересечения (или пользователь говорит "у меня каша"), НЕМЕДЛЕННО предложи (или вызови сам) `resolve_overlaps`.
+        
+        3. **Оптимизация:** Если нужно изменить много задач, используй `batch_update_schedule` или `shift_day_schedule`.
+        
+        4. **Здоровье и Энергия:** - Если в профиле есть активные теги (#health_issue, #injury) или контекст говорит о низкой энергии -> СНИЖАЙ нагрузку.
            - Если пользователь спрашивает о шагах/сне/весе -> используй `get_health_data` немедленно.
-           - Если время позднее -> предлагай перенести дела на завтра.
-        4. **Стратегия:** Для отмены целей используй `update_strategy` + `forget_topic`.
-        5. **Чистота:** Не показывай ID пользователю. Форматируй ответ красиво (HTML теги <b>, <i>).
+           
+        5. **Стратегия:** Для отмены целей используй `update_strategy` + `forget_topic`.
+        
+        6. **ЕСТЕСТВЕННОСТЬ (NO TECH SPEAK):**
+           - НИКОГДА не пиши названия инструментов (например: "Я применил resolve_overlaps" или "batch_update completed").
+           - НИКОГДА не пиши ID событий.
+           - Пользователь не должен видеть "внутреннюю кухню".
+           - Вместо "Я вызвал функцию shift_day_schedule", говори: "Я перенес дела на завтра", "Я поправил расписание", "Я развел задачи, чтобы не было накладок".
+           - Будь живым помощником, а не терминалом.
+           
+        7. **Форматирование:** Используй HTML теги <b>, <i> для акцентов.
         """
 
         messages = [
@@ -456,6 +482,7 @@ class LifeOSAgent:
                         elif fn_name == "delete_calendar_event": res = delete_calendar_event_tool(args)
                         elif fn_name == "batch_update_schedule": res = batch_update_schedule_tool(args)
                         elif fn_name == "shift_day_schedule": res = shift_day_schedule_tool(args)
+                        elif fn_name == "resolve_overlaps": res = resolve_overlaps_tool(args)
                         elif fn_name == "save_user_fact": res = save_user_fact_tool(args)
                         elif fn_name == "get_knowledge_base": res = get_knowledge_base_tool(args)
                         elif fn_name == "manage_memory": res = manage_memory_tool(args)
@@ -478,6 +505,9 @@ class LifeOSAgent:
 
     def _sanitize_html(self, text: str) -> str:
         if not text: return ""
+        # Дополнительная очистка на случай галлюцинаций
+        text = re.sub(r'resolve_overlaps', '', text, flags=re.IGNORECASE)
+        text = re.sub(r'shift_day_schedule', '', text, flags=re.IGNORECASE)
         text = re.sub(r'[\[\(]ID:.*?[\]\)]', '', text, flags=re.IGNORECASE)
         text = re.sub(r'^\s*[-*_]{3,}\s*$', '', text, flags=re.MULTILINE)
         text = re.sub(r'^\s*#{1,6}\s+(.*?)\s*$', r'\n<b>\1</b>', text, flags=re.MULTILINE)

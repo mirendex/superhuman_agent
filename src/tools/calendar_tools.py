@@ -4,7 +4,6 @@ import pendulum
 from typing import Optional, List, Dict
 from pydantic import BaseModel, Field
 from googleapiclient.discovery import build
-from googleapiclient.http import BatchHttpRequest
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -63,6 +62,10 @@ class ShiftDaySchema(BaseModel):
     source_date: str = Field(..., description="YYYY-MM-DD, какой день переносим")
     target_date: str = Field(..., description="YYYY-MM-DD, куда переносим")
 
+class OptimizeScheduleSchema(BaseModel):
+    date: str = Field(..., description="YYYY-MM-DD")
+    buffer_minutes: int = Field(10, description="Минимальный перерыв между задачами")
+
 # --- MANAGER ---
 
 class GoogleCalendarManager:
@@ -105,17 +108,22 @@ class GoogleCalendarManager:
         ).execute()
         return events_result.get('items', [])
 
-    # --- 1. FIND SLOTS ---
+    # --- 1. FIND SLOTS (UPDATED WITH BUFFERS) ---
     def find_slots(self, args: dict) -> str:
         try:
             data = FindSlotsSchema(**args)
-            day_start = pendulum.parse(data.date, tz=self.user_tz).start_of('day').add(hours=7)
+            day_start = pendulum.parse(data.date, tz=self.user_tz).start_of('day').add(hours=7) # Старт дня в 7 утра
             day_end = pendulum.parse(data.date, tz=self.user_tz).end_of('day').subtract(hours=1)
+            
+            # ЖЕСТКИЙ БУФЕР 15 минут, чтобы агент не лепил задачи впритык
+            MANDATORY_BUFFER = 15 
             
             events = self._get_raw_events(day_start, day_end)
             available_slots = []
-            current_pointer = day_start
             
+            # Начинаем поиск
+            current_pointer = day_start
+
             def is_in_part(dt):
                 h = dt.hour
                 if data.part_of_day == "morning": return 6 <= h < 12
@@ -130,23 +138,35 @@ class GoogleCalendarManager:
                 ev_start = pendulum.parse(event['start']['dateTime']).in_timezone(self.user_tz)
                 ev_end = pendulum.parse(event['end']['dateTime']).in_timezone(self.user_tz)
                 
+                # Проверяем промежуток между pointer и началом следующего события
+                # Вычитаем буфер из доступного времени
                 gap_minutes = ev_start.diff(current_pointer).in_minutes()
-                if gap_minutes >= data.duration_minutes and is_in_part(current_pointer):
-                    available_slots.append(f"{current_pointer.format('HH:mm')} - {ev_start.format('HH:mm')}")
+                
+                # Эффективный гэп должен вмещать задачу + буфер
+                if gap_minutes >= (data.duration_minutes + MANDATORY_BUFFER) and is_in_part(current_pointer):
+                    # Предлагаем слот с учетом буфера в начале
+                    start_suggestion = current_pointer.add(minutes=5) # Маленький отступ от предыдущей
+                    end_suggestion = start_suggestion.add(minutes=data.duration_minutes)
+                    
+                    slot_str = f"{start_suggestion.format('HH:mm')} - {end_suggestion.format('HH:mm')}"
+                    available_slots.append(slot_str)
                 
                 if ev_end > current_pointer:
                     current_pointer = ev_end
 
+            # Проверка хвоста дня
             final_gap = day_end.diff(current_pointer).in_minutes()
-            if final_gap >= data.duration_minutes and is_in_part(current_pointer):
-                available_slots.append(f"{current_pointer.format('HH:mm')} - {day_end.format('HH:mm')}")
+            if final_gap >= (data.duration_minutes + MANDATORY_BUFFER) and is_in_part(current_pointer):
+                start_suggestion = current_pointer.add(minutes=5)
+                available_slots.append(f"{start_suggestion.format('HH:mm')} - ...")
 
             if not available_slots:
-                return f"❌ Нет свободных окон."
+                return f"❌ Нет места на {data.date} (с учетом буферов {MANDATORY_BUFFER} мин)."
             
             return (
-                f"✅ НАЙДЕНЫ СЛОТЫ ({data.date}):\n" + 
-                "\n".join([f"• {s}" for s in available_slots[:5]])
+                f"✅ ЛУЧШИЕ СЛОТЫ ({data.date}):\n" + 
+                "\n".join([f"• {s}" for s in available_slots[:4]]) + 
+                "\n(Учтены буферы на отдых/дорогу)"
             )
         except Exception as e:
             return f"Error finding slots: {e}"
@@ -268,7 +288,7 @@ class GoogleCalendarManager:
         except Exception as e:
             return f"Error delete: {e}"
 
-    # --- 5. BATCH OPERATIONS (OPTIMIZATION) ---
+    # --- 5. BATCH OPERATIONS & OPTIMIZATION ---
 
     def batch_update_events(self, args: dict) -> str:
         """Применяет список изменений за ОДИН запрос."""
@@ -345,6 +365,68 @@ class GoogleCalendarManager:
         except Exception as e:
             return f"Shift Error: {e}"
 
+    def resolve_overlaps(self, args: dict) -> str:
+        """
+        Автоматически 'чинит' расписание: убирает накладки и добавляет буферы.
+        Работает как 'Тетрис' - сдвигает конфликтующие задачи вниз.
+        """
+        try:
+            data = OptimizeScheduleSchema(**args)
+            target_date = pendulum.parse(data.date, tz=self.user_tz)
+            start_range = target_date.start_of('day')
+            end_range = target_date.end_of('day')
+            
+            # Получаем события
+            events = self._get_raw_events(start_range, end_range)
+            # Фильтруем только события с конкретным временем (не all-day)
+            timed_events = [e for e in events if 'dateTime' in e['start']]
+            
+            if not timed_events:
+                return "Нет событий для оптимизации."
+
+            moves = []
+            # Сортируем строго по времени начала
+            sorted_events = sorted(timed_events, key=lambda x: x['start']['dateTime'])
+            
+            # Курсор, указывающий, когда заканчивается предыдущая задача
+            # Начинаем с окончания первой задачи
+            first_end = pendulum.parse(sorted_events[0]['end']['dateTime'])
+            current_pointer = first_end.add(minutes=data.buffer_minutes)
+
+            for i in range(1, len(sorted_events)):
+                event = sorted_events[i]
+                ev_start = pendulum.parse(event['start']['dateTime'])
+                ev_end = pendulum.parse(event['end']['dateTime'])
+                duration = ev_end.diff(ev_start).in_minutes()
+                
+                # Если текущая задача начинается РАНЬШЕ, чем указатель (накладка)
+                # ИЛИ если разрыв меньше буфера
+                if ev_start < current_pointer:
+                    # Рассчитываем новое время
+                    new_start = current_pointer
+                    new_end = new_start.add(minutes=duration)
+                    
+                    moves.append({
+                        "event_id": event['id'],
+                        "new_start_time": new_start.isoformat(),
+                        "new_end_time": new_end.isoformat()
+                    })
+                    
+                    # Сдвигаем указатель
+                    current_pointer = new_end.add(minutes=data.buffer_minutes)
+                else:
+                    # Если накладки нет, просто обновляем указатель на конец текущей задачи + буфер
+                    current_pointer = ev_end.add(minutes=data.buffer_minutes)
+
+            if not moves:
+                return "✅ Расписание уже идеальное! Накладок нет."
+
+            # Вызываем существующий batch_update
+            return self.batch_update_events({"moves": moves})
+
+        except Exception as e:
+            return f"Error optimizing: {e}"
+
 # Wrappers
 def list_calendar_events_tool(args): return GoogleCalendarManager().list_events(args.get('date'), args.get('days', 7))
 def create_calendar_event_tool(args): return GoogleCalendarManager().create_event(args)
@@ -354,3 +436,4 @@ def update_calendar_event_tool(args): return GoogleCalendarManager().update_even
 def delete_calendar_event_tool(args): return GoogleCalendarManager().delete_event(args)
 def batch_update_schedule_tool(args): return GoogleCalendarManager().batch_update_events(args)
 def shift_day_schedule_tool(args): return GoogleCalendarManager().shift_day_tool(args)
+def resolve_overlaps_tool(args): return GoogleCalendarManager().resolve_overlaps(args)
