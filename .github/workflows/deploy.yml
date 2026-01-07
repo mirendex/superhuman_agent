@@ -1,0 +1,22 @@
+name: Deploy to VPS
+
+on:
+  push:
+    branches: [ "main" ]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1.0.0
+        with:
+          host: ${{ secrets.FIN_VPS_HOST }}
+          username: root
+          key: ${{ secrets.FIN_VPS_SSH_KEY }}
+          script: |
+            cd /opt/lifeos
+            git pull origin main
+            source venv/bin/activate
+            pip install -r requirements.txt
+            systemctl restart lifeos
