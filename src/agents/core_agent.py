@@ -28,25 +28,21 @@ from src.tools.profile_tools import (
     manage_memory_tool,
     forget_topic_tool
 )
-# Добавляем прямой импорт инструмента здоровья для Core агента
 from src.tools.health_tools import get_health_data_tool
-
 from src.database.memory import AgentMemory
 
-# ==========================================
-# ИНСТРУМЕНТЫ (TOOLS SCHEMA)
-# ==========================================
+# ... (IDLE_TOOLS остаются без изменений) ...
 IDLE_TOOLS = [
     {
         "type": "function", 
         "function": {
             "name": "list_calendar_events", 
-            "description": "Посмотреть список событий. Используй, чтобы найти СВОБОДНОЕ ОКНО перед созданием задачи или прочитать ID.", 
+            "description": "Посмотреть список событий.", 
             "parameters": {
                 "type": "object", 
                 "properties": {
-                    "date": {"type": "string", "description": "YYYY-MM-DD. Default: today."}, 
-                    "days": {"type": "integer", "default": 3}
+                    "date": {"type": "string"}, 
+                    "days": {"type": "integer"}
                 }, 
                 "required": ["date"]
             }
@@ -56,7 +52,7 @@ IDLE_TOOLS = [
         "type": "function", 
         "function": {
             "name": "create_calendar_event", 
-            "description": "Создать событие в календаре.", 
+            "description": "Создать событие.", 
             "parameters": {
                 "type": "object", 
                 "properties": {
@@ -87,7 +83,7 @@ IDLE_TOOLS = [
         "type": "function",
         "function": {
             "name": "update_calendar_event",
-            "description": "Изменить ОДНО событие (время, название или категорию). Для массовых изменений используй batch_update_schedule.",
+            "description": "Изменить событие.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -271,10 +267,6 @@ IDLE_TOOLS = [
     }
 ]
 
-# ==========================================
-# CORE AGENT CLASS
-# ==========================================
-
 class LifeOSAgent:
     def __init__(self):
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
@@ -297,12 +289,10 @@ class LifeOSAgent:
     )
     @trace_span("llm_call")
     async def _safe_api_call(self, **kwargs):
-        """Безопасный вызов LLM с повторными попытками."""
         return await self.client.chat.completions.create(**kwargs)
 
     @trace_span("classify_intent")
     async def _classify_intent(self, user_text: str) -> str:
-        """Определяет намерение пользователя."""
         try:
             resp = await self._safe_api_call(
                 model=self.model,
@@ -321,7 +311,7 @@ class LifeOSAgent:
                     - НЕ ИСПОЛЬЗУЙ этот интент для настроек веса/диеты/спорта (это COMMAND -> save_user_fact).
                     
                     NEW_GOAL: 
-                    - Создание НОВЫХ глобальных проектов С НУЛЯ.
+                    - Создание НОВЫХ глобальных проектов С НУЛЯ ("Хочу научиться играть на гитаре", "Хочу выучить Python").
                     
                     CHAT: Разговор.
                     """
@@ -333,27 +323,19 @@ class LifeOSAgent:
         except: return "CHAT"
 
     async def _construct_context(self) -> str:
-        """Собирает динамический контекст: время, профиль, календарь."""
         now = pendulum.now(self.user_tz)
         profile = self.memory.get_profile_str()
         goals = self.memory.get_active_goals_context()
         
-        # Эмпатия к циркадным ритмам
-        if 0 <= now.hour < 5: 
-            part_of_day = "ГЛУБОКАЯ НОЧЬ (Пользователь должен спать! Будь краток и отправляй в кровать)"
-        elif 5 <= now.hour < 12: 
-            part_of_day = "УТРО (Время энергии и планов)"
-        elif 12 <= now.hour < 18: 
-            part_of_day = "ДЕНЬ (Время рабочего фокуса)"
-        elif 18 <= now.hour < 23: 
-            part_of_day = "ВЕЧЕР (Подведение итогов, замедление)"
-        else: 
-            part_of_day = "НОЧЬ"
+        if 0 <= now.hour < 5: part_of_day = "ГЛУБОКАЯ НОЧЬ"
+        elif 5 <= now.hour < 12: part_of_day = "УТРО"
+        elif 12 <= now.hour < 18: part_of_day = "ДЕНЬ"
+        elif 18 <= now.hour < 23: part_of_day = "ВЕЧЕР"
+        else: part_of_day = "НОЧЬ"
         
         time_str = f"{now.to_datetime_string()} | {now.format('h:mm A')} | {part_of_day}"
 
         try:
-            # Читаем календарь на 2 дня вперед для контекста
             today_ev = self.calendar_manager.list_events(now.to_date_string(), days=2)
         except: today_ev = "Нет данных."
         
@@ -369,59 +351,59 @@ class LifeOSAgent:
     async def run(self, user_text: str):
         """Основная точка входа для обработки сообщения пользователя."""
         
-        # 1. Проверка безопасности (Prompt Injection)
+        # 1. Проверка безопасности
         if not self.security.check_input_safety(user_text):
             return "⚠️ Blocked by safety filters."
 
-        # 2. Команды управления сессией
+        # 2. ПЕРЕХВАТ СИСТЕМНЫХ КОМАНД СБРОСА
+        if user_text.strip() == "/reset_planning":
+            self.memory.set_planning_phase("IDLE")
+            deleted_count = self.memory._clean_planning_artifacts()
+            return f"❌ Создание стратегии отменено. Все временные данные удалены ({deleted_count}). Календарь не затронут."
+            
         if user_text.strip() == "/reset":
             self.memory.clear_history()
             self.memory.set_planning_phase("IDLE")
-            return "🧹 Память сессии очищена."
-        
-        # 3. Обработка системных событий (например, Вечерний брифинг)
+            return "🧹 Контекст чата очищен. Я готов к новой теме."
+            
+        # 3. Обработка системных событий
         if user_text.startswith("SYSTEM_EVENT:"):
             return await self._handle_chat_mode(user_text)
-
-        # 4. Классификация намерения
+        
+        # 4. Классификация намерения и определение фазы
         intent = await self._classify_intent(user_text)
         current_phase = self.memory.get_planning_phase()
 
-        # Если идет планирование стратегии, но пользователь дает срочную команду -> прерываем
-        if intent == "COMMAND" and current_phase != "IDLE":
-             logger.warning(f"Force exiting planning phase '{current_phase}' due to explicit COMMAND.")
-             self.memory.set_planning_phase("IDLE")
-             current_phase = "IDLE"
+        # --- ЛОГИКА МАРШРУТИЗАЦИИ (ИСПРАВЛЕНО) ---
+        
+        # Если мы в процессе планирования, ЛЮБОЕ сообщение (кроме явной отмены) отправляем Стратегу.
+        # Это предотвращает "перехват" системных команд типа APPROVE_CURRENT_STAGE обычным агентом.
+        if current_phase != "IDLE":
+             # Исключение: если пользователь явно хочет прервать процесс (но это обычно /reset_planning)
+             # Если вдруг классификатор решил что это NEW_GOAL, мы игнорируем это внутри фазы
+             return self._sanitize_html(await self.strategist.run_conversation(user_text))
 
-        # 5. Маршрутизация
+        # Запуск новой цели -> переход к Стратегу
+        if intent == "NEW_GOAL":
+            self.memory.set_planning_phase("PHASE_0_INTERVIEW")
+            self.memory.save_fact(f"TEMP_GOAL_CONTEXT: {user_text}", "planning_temp")
+            return self._sanitize_html(await self.strategist.run_conversation(user_text))
+            
+        # Обычный чат / Команды
         extra_instruction = ""
         if intent == "STRATEGY_UPDATE":
             extra_instruction = "\n\nSYSTEM ENFORCEMENT: Пользователь меняет долгосрочные планы. Вызови update_strategy и почисти память от черновиков."
         
-        if intent in ["COMMAND", "STRATEGY_UPDATE"]:
-            return self.security.sanitize_output(
-                await self._handle_chat_mode(user_text + extra_instruction)
-            )
-
-        # Если мы внутри диалога планирования (StrategistAgent)
-        if current_phase != "IDLE":
-            return self._sanitize_html(await self.strategist.run_conversation(user_text))
-
-        # Запуск создания новой цели (Интервью)
-        if intent == "NEW_GOAL":
-            self.memory.set_planning_phase("PHASE_0_INTERVIEW")
-            return self._sanitize_html(await self.strategist.run_conversation(user_text))
-            
-        # Обычный чат
-        return self.security.sanitize_output(await self._handle_chat_mode(user_text))
+        return self.security.sanitize_output(
+            await self._handle_chat_mode(user_text + extra_instruction)
+        )
 
     async def _handle_chat_mode(self, user_text: str) -> str:
         """Режим 'Умного помощника' с доступом к инструментам."""
         context_str = await self._construct_context()
         
         system_prompt = f"""
-        Ты — LifeOS Partner, умный и проактивный ассистент.
-        Твоя задача — не просто выполнять команды, а ОПТИМИЗИРОВАТЬ жизнь пользователя.
+        Ты — LifeOS Partner.
         
         КОНТЕКСТ:
         {context_str}
@@ -452,20 +434,15 @@ class LifeOSAgent:
 
             ai_msg = response.choices[0].message
             
-            # Если нет вызова инструмента - отдаем ответ пользователю
             if not ai_msg.tool_calls:
                 content = ai_msg.content or "Готово."
                 self.memory.add_message({"role": "assistant", "content": content})
                 return self._sanitize_html(content)
 
-            # Добавляем ответ модели в историю
             messages.append(ai_msg)
             
-            # Выполняем инструменты
             for tool in ai_msg.tool_calls:
                 fn_name = tool.function.name
-                
-                # Circuit Breaker Check
                 if not self.security.validate_tool_usage(fn_name):
                     res = "Circuit Breaker Blocked: Too many requests."
                 else:
@@ -473,34 +450,22 @@ class LifeOSAgent:
                     logger.info(f"Tool Call: {fn_name}", extra={"props": args})
                     
                     try:
-                        # --- Calendar Tools ---
                         if fn_name == "list_calendar_events": res = list_calendar_events_tool(args)
                         elif fn_name == "create_calendar_event": res = str(create_calendar_event_tool(args))
                         elif fn_name == "update_calendar_event": res = update_calendar_event_tool(args)
                         elif fn_name == "delete_calendar_event": res = delete_calendar_event_tool(args)
                         elif fn_name == "batch_update_schedule": res = batch_update_schedule_tool(args)
                         elif fn_name == "shift_day_schedule": res = shift_day_schedule_tool(args)
-                        
-                        # --- Memory Tools ---
                         elif fn_name == "save_user_fact": res = save_user_fact_tool(args)
                         elif fn_name == "get_knowledge_base": res = get_knowledge_base_tool(args)
                         elif fn_name == "manage_memory": res = manage_memory_tool(args)
                         elif fn_name == "forget_topic": res = forget_topic_tool(args)
-                        
-                        # --- Health & Strategy ---
-                        elif fn_name == "get_health_data": 
-                            # Прямой вызов инструмента без HealthCoach
-                            res = str(get_health_data_tool(args))
-                        
+                        elif fn_name == "get_health_data": res = str(get_health_data_tool(args))
                         elif fn_name == "consult_health_specialist": 
-                            # Передаем контекст здоровья, если он был в сообщении
                             res = await self.health_coach.run_consultation(args.get("query"), "")
-                            
                         elif fn_name == "get_current_strategy_json": res = get_current_strategy_json_tool(args)
                         elif fn_name == "update_strategy": res = update_strategy_tool(args)
-                        
                         else: res = f"Unknown Tool: {fn_name}"
-                        
                     except Exception as e: 
                         logger.error(f"Tool Execution Error ({fn_name}): {e}")
                         res = f"Error executing {fn_name}: {e}"
@@ -509,23 +474,15 @@ class LifeOSAgent:
             
             turn_count += 1
             
-        return "⚠️ Слишком много шагов, я остановился, чтобы не зациклиться. Попробуй уточнить задачу."
+        return "⚠️ Слишком много шагов."
 
     def _sanitize_html(self, text: str) -> str:
-        """Очистка и форматирование ответа для Telegram."""
         if not text: return ""
-        # Удаляем технические ID из текста
         text = re.sub(r'[\[\(]ID:.*?[\]\)]', '', text, flags=re.IGNORECASE)
-        # Убираем лишние разделители
         text = re.sub(r'^\s*[-*_]{3,}\s*$', '', text, flags=re.MULTILINE)
-        # Превращаем Markdown заголовки в жирный текст
         text = re.sub(r'^\s*#{1,6}\s+(.*?)\s*$', r'\n<b>\1</b>', text, flags=re.MULTILINE)
-        # Markdown списки в буллеты
         text = re.sub(r'^\s*[\-\*]\s+', '• ', text, flags=re.MULTILINE)
-        # Жирный текст
         text = re.sub(r'\*\*(.*?)\*\*', r'<b>\1</b>', text)
-        # Курсив (если не внутри жирного)
         text = re.sub(r'(?<!\*)\*(.*?)\*(?!\*)', r'<i>\1</i>', text)
-        # Убираем множественные переносы строк
         text = re.sub(r'\n{3,}', '\n\n', text)
         return text.strip()

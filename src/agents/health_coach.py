@@ -53,29 +53,50 @@ class HealthCoachAgent:
             }
         ]
 
+    def _calculate_bmi_strategy(self, height_cm: int, weight_kg: float) -> dict:
+        """
+        Рассчитывает стратегию на основе медицинской нормы (BMI).
+        """
+        if not height_cm or not weight_kg:
+            return {"mode": "MAINTENANCE", "reason": "Нет данных роста/веса", "target_modifier": 1.0, "advice": "Обнови профиль."}
+            
+        height_m = height_cm / 100
+        bmi = weight_kg / (height_m ** 2)
+        
+        if bmi < 18.5:
+            return {
+                "mode": "📈 НАБОР (Bulking)", 
+                "reason": f"BMI {bmi:.1f} (Дефицит массы). Нужно набрать до нормы.",
+                "target_modifier": 1.15, # +15% профицит
+                "advice": "Упор на сложные углеводы и силовые тренировки."
+            }
+        elif bmi > 25.0:
+            return {
+                "mode": "📉 СНИЖЕНИЕ ВЕСА (Cutting)", 
+                "reason": f"BMI {bmi:.1f} (Избыточный вес). Нужно прийти к норме.",
+                "target_modifier": 0.85, # -15% дефицит
+                "advice": "Дефицит калорий, больше кардио и активности."
+            }
+        else:
+            return {
+                "mode": "⚖️ ПОДДЕРЖАНИЕ / РЕКОМПОЗИЦИЯ", 
+                "reason": f"BMI {bmi:.1f} (Норма). Работаем над качеством тела.",
+                "target_modifier": 1.0,
+                "advice": "Баланс калорий, упор на белок и силовые для рельефа."
+            }
+
     def _get_daily_calorie_budget(self) -> str:
         """
-        Считает динамический бюджет калорий.
-        Ищет цель (Набор vs Похудение) не только в Стратегии, но и в Фактах.
+        Считает динамический бюджет калорий на основе BMI.
         """
         try:
-            # 1. Сбор контекста цели
-            # Берем глобальную цель
-            active_goal_text = self.memory.get_active_goals_context() or ""
+            # 1. Получаем данные из профиля напрямую
+            user_data = self.memory.get_profile_data()
+            height = user_data.get('height', 0)
+            weight = user_data.get('weight', 0.0)
             
-            # ВАЖНО: Ищем уточнения в фактах (это решает проблему, если стратегия старая)
-            # Ищем факты по словам: "цель", "вес", "масса", "диета"
-            relevant_facts = self.memory.search_relevant_facts("цель вес масса похудение набор")
-            
-            # Объединяем контекст для анализа
-            combined_context = (active_goal_text + " " + relevant_facts).lower()
-            
-            # 2. Определение режима
-            bulk_keywords = ["набор", "масс", "мышц", "gain", "bulk", "рост", "гипертроф"]
-            cut_keywords = ["похуде", "сушк", "сброс", "жиросжиг", "cut", "lose weight"]
-            
-            # Логика приоритетов: Если есть слова про набор -> Набор.
-            is_bulking = any(word in combined_context for word in bulk_keywords)
+            # 2. Определяем автоматическую стратегию
+            strategy = self._calculate_bmi_strategy(height, weight)
             
             # 3. Получаем данные активности
             now = pendulum.now()
@@ -86,29 +107,25 @@ class HealthCoachAgent:
                 active_cals_str = self.fit_manager.get_calories_expended(start_day, end_day)
                 active_cals = int(active_cals_str)
             except:
-                active_cals = 500 # Fallback если Fit недоступен
+                active_cals = 500
             
-            # 4. Расчет (BMR + Activity)
-            # В будущем: брать weight из Fit. Пока константа (мужчина, 75кг).
-            bmr = 1800 
-            total_expenditure = bmr + active_cals
-            
-            if is_bulking:
-                # Режим НАБОР: Профицит +15%
-                target = int(total_expenditure * 1.15)
-                mode_name = "📈 НАБОР МАССЫ (Bulking)"
-                advice = "Нужен профицит! Не пропускай приемы пищи, налегай на сложные углеводы."
+            # 4. Расчет BMR (Mifflin-St Jeor) - для мужчин
+            # BMR = 10*weight + 6.25*height - 5*age + 5
+            # Предполагаем возраст 30, если нет данных
+            if weight and height:
+                bmr = int(10 * weight + 6.25 * height - 5 * 30 + 5)
             else:
-                # Режим ПОХУДЕНИЕ: Дефицит -15%
-                target = int(total_expenditure * 0.85)
-                mode_name = "📉 ПОХУДЕНИЕ (Cutting)"
-                advice = "Держи дефицит, увеличивай активность."
+                bmr = 1800 
+            
+            total_expenditure = bmr + active_cals
+            target = int(total_expenditure * strategy['target_modifier'])
             
             return (
-                f"РЕЖИМ: {mode_name}\n"
+                f"РЕЖИМ (AUTO-BMI): {strategy['mode']}\n"
+                f"📊 Основание: {strategy['reason']}\n"
                 f"🔥 Расход сегодня: ~{total_expenditure} ккал (BMR {bmr} + Активность {active_cals}).\n"
                 f"🎯 ЦЕЛЬ: {target} ккал.\n"
-                f"💡 Совет: {advice}"
+                f"💡 Совет: {strategy['advice']}"
             )
         except Exception as e:
             return f"Ошибка расчета бюджета: {e}"
@@ -122,16 +139,16 @@ class HealthCoachAgent:
             "content": f"""
             Ты — LifeOS Health Coach, спортивный врач и нутрициолог.
             
-            📊 **ТЕКУЩИЙ РЕЖИМ И БЮДЖЕТ**:
+            📊 **ТЕКУЩИЙ РЕЖИМ (РАССЧИТАН АВТОМАТИЧЕСКИ)**:
             {calorie_context}
             
-            🎯 **ГЛОБАЛЬНАЯ ЦЕЛЬ**: {active_goal}
+            🎯 **ГЛОБАЛЬНЫЕ ЦЕЛИ**: {active_goal}
             
             👤 **ПРОФИЛЬ**:
             {user_profile}
             
             ПРИНЦИПЫ:
-            1. **Приоритет режима:** Если в блоке "ТЕКУЩИЙ РЕЖИМ" написано "НАБОР МАССЫ" — ЗАПРЕЩЕНО советовать дефицит калорий или "жиросжигающие" тренировки. Советуй силовые и профицит.
+            1. **Приоритет BMI:** Если режим "СНИЖЕНИЕ ВЕСА" или "НАБОР" — следуй ему строго, даже если пользователь хочет обратное (объясни вред).
             2. **Evidence-based:** Только доказательная медицина.
             3. **Galaxy Watch:** Доверяй данным (пульс, активность) из инструментов.
             """
@@ -182,13 +199,11 @@ class HealthCoachAgent:
     # --- CRITIC (RED TEAMING) ---
     async def audit_plan(self, plan_text: str) -> str:
         """
-        Анализирует план Стратега на риски.
-        Учитывает РЕАЛЬНУЮ цель (Набор vs Похудение).
+        Анализирует план Стратега на риски, учитывая BMI.
         """
         profile = self.memory.get_profile_str()
-        budget_info = self._get_daily_calorie_budget() # Получаем контекст (Набор или Сушка)
+        budget_info = self._get_daily_calorie_budget()
         
-        # Получаем реальную статистику
         try:
             recovery = self.fit_manager.get_recovery_status()
             weight_trend = self.fit_manager.get_weight_trend()
@@ -214,9 +229,9 @@ class HealthCoachAgent:
         {plan_text}
         
         ИНСТРУКЦИЯ:
-        1. **Проверь соответствие цели:**
-           - Если режим "НАБОР МАССЫ", а в плане много кардио и нет силовых/еды -> КРИТИКУЙ (нужен стимул для гипертрофии).
-           - Если режим "ПОХУДЕНИЕ", а активности мало -> КРИТИКУЙ.
+        1. **Проверь соответствие BMI:**
+           - Если "НАБОР МАССЫ" (BMI < 18.5) -> Требуй меньше кардио, больше еды и сна.
+           - Если "СНИЖЕНИЕ ВЕСА" (BMI > 25) -> Требуй активность, но без фанатизма.
         2. **Проверь здоровье:**
            - Если статус 'LOW_ENERGY' (высокий пульс), а план жесткий -> ЗАПРЕТИ (риск перетрена).
         3. Если все ок, верни 'APPROVED'. Иначе — список рисков.

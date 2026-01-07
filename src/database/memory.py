@@ -71,6 +71,7 @@ class AgentMemory:
         Base.metadata.create_all(self.engine)
         self.Session = sessionmaker(bind=self.engine)
         self._init_defaults()
+        self.UserProfile_cls = UserProfile 
         
         self.embedding_client = OpenAI(
             api_key=os.getenv("OPENROUTER_API_KEY"),
@@ -88,12 +89,9 @@ class AgentMemory:
 
     # --- VECTOR UTILS ---
     def _get_embedding(self, text: str) -> List[float]:
-        """Получает вектор текста через API (используем text-embedding-3-small или аналог)"""
+        if not text: return []
         try:
-            resp = self.embedding_client.embeddings.create(
-                input=text,
-                model="text-embedding-3-small" 
-            )
+            resp = self.embedding_client.embeddings.create(input=text, model="text-embedding-3-small")
             return resp.data[0].embedding
         except Exception as e:
             print(f"⚠️ Embedding Error: {e}")
@@ -139,39 +137,46 @@ class AgentMemory:
         s.commit()
         s.close()
 
-    # --- FACTS (С УЛУЧШЕННЫМ ТЕГИРОВАНИЕМ) ---
-    
+    # --- FACTS ---
     def _extract_tags(self, text: str) -> str:
-        """Добавляет автоматические теги для 'Graph-lite' поиска."""
+        if not text: return ""
         tags = []
         lower = text.lower()
         if "бол" in lower or "травм" in lower or "врач" in lower: tags.append("#health_issue")
         if "бег" in lower or "зал" in lower or "спорт" in lower: tags.append("#sport")
         if "работ" in lower or "проект" in lower: tags.append("#work")
         if "устал" in lower or "энерги" in lower: tags.append("#state")
-        
-        if tags:
-            return text + " " + " ".join(tags)
-        return text
+        return text + " " + " ".join(tags) if tags else text
 
     def save_fact(self, text: str, category: str = "general"):
-        # Добавляем теги перед сохранением
-        enriched_text = self._extract_tags(text)
+        if not text: return
+        
+        # 🔥 ИСПРАВЛЕНИЕ: Не добавляем теги к техническим данным планирования,
+        # чтобы не ломать JSON структуру (избегаем ошибки "Extra data").
+        if category == "planning_temp":
+            enriched_text = text
+        else:
+            enriched_text = self._extract_tags(text)
+            
         vec = self._get_embedding(enriched_text)
         s = self.Session()
+        # Простая проверка на дубликаты
         if not s.query(UserFact).filter(UserFact.fact_text == enriched_text).first():
-            s.add(UserFact(
-                fact_text=enriched_text, 
-                category=category,
-                embedding_json=json.dumps(vec) if vec else None
-            ))
+            s.add(UserFact(fact_text=enriched_text, category=category, embedding_json=json.dumps(vec) if vec else None))
             s.commit()
         s.close()
+
+    # --- ПРОФИЛЬ ---
+    def get_profile_data(self) -> dict:
+        s = self.Session()
+        p = s.query(UserProfile).first()
+        data = {"height": p.height, "weight": p.weight}
+        s.close()
+        return data
 
     def get_profile_str(self) -> str:
         s = self.Session()
         p = s.query(UserProfile).first()
-        # Ищем важные текущие состояния (болезнь, травма)
         health_issues = s.query(UserFact).filter(UserFact.fact_text.like("%#health_issue%")).order_by(UserFact.id.desc()).limit(2).all()
         recent_facts = s.query(UserFact).order_by(UserFact.id.desc()).limit(5).all()
         s.close()
@@ -181,7 +186,7 @@ class AgentMemory:
             issues_str = "\n🚑 **АКТИВНЫЕ ПРОБЛЕМЫ**:\n" + "\n".join([f"- {f.fact_text}" for f in health_issues])
 
         fact_list = [f"- {f.fact_text}" for f in recent_facts]
-        return f"👤 **Профиль** (Рост {p.height}, Вес {p.weight}){issues_str}\n🧠 **Последние факты**:\n" + "\n".join(fact_list)
+        return f"👤 **Профиль** (Рост {p.height} см, Вес {p.weight} кг){issues_str}\n🧠 **Последние факты**:\n" + "\n".join(fact_list)
 
     def search_relevant_facts(self, query: str, limit=5) -> str:
         query_vec = self._get_embedding(query)
@@ -193,16 +198,13 @@ class AgentMemory:
         for f in all_facts:
             f_vec = json.loads(f.embedding_json)
             score = self._cosine_similarity(query_vec, f_vec)
-            # Бонус к релевантности для недавних фактов
             results.append((score, f.fact_text))
         results.sort(key=lambda x: x[0], reverse=True)
         top_facts = [r[1] for r in results[:limit]]
         if not top_facts: return "Нет релевантных фактов."
         return "🧠 **Память (найдено по смыслу)**:\n" + "\n".join([f"- {t}" for t in top_facts])
 
-    # (Остальные методы: update_profile, get_all_facts_with_ids, delete_fact, edit_fact, delete_facts_by_topic, save_goal, update_active_goal_roadmap, get_active_goal_json, get_active_goals_context, save_weekly_review, get_month_reviews остаются без изменений)
     def update_profile(self, updates: dict):
-        # (Код без изменений)
         s = self.Session()
         p = s.query(UserProfile).first()
         if 'height' in updates: p.height = updates['height']
@@ -216,20 +218,15 @@ class AgentMemory:
         s.close()
 
     def get_all_facts_with_ids(self, limit=50) -> str:
-        """Возвращает список последних фактов с ID для управления ими"""
         s = self.Session()
         facts = s.query(UserFact).order_by(UserFact.id.desc()).limit(limit).all()
         s.close()
-        if not facts:
-            return "📭 База фактов пуста."
-        
+        if not facts: return "📭 База фактов пуста."
         report = "🧠 **Сохраненные факты**:\n"
-        for f in facts:
-            report += f"[ID: {f.id}] ({f.category}) {f.fact_text}\n"
+        for f in facts: report += f"[ID: {f.id}] ({f.category}) {f.fact_text}\n"
         return report
 
     def delete_fact(self, fact_id: int) -> str:
-        """Удаляет факт по ID"""
         s = self.Session()
         fact = s.query(UserFact).filter_by(id=fact_id).first()
         if fact:
@@ -243,13 +240,11 @@ class AgentMemory:
         return msg
 
     def edit_fact(self, fact_id: int, new_text: str) -> str:
-        """Изменяет текст факта и обновляет эмбеддинг"""
         s = self.Session()
         fact = s.query(UserFact).filter_by(id=fact_id).first()
         if fact:
             old_text = fact.fact_text
             fact.fact_text = new_text
-            # Обновляем вектор, так как смысл изменился
             vec = self._get_embedding(new_text)
             fact.embedding_json = json.dumps(vec) if vec else None
             s.commit()
@@ -260,14 +255,8 @@ class AgentMemory:
         return msg
 
     def delete_facts_by_topic(self, topic: str, threshold: float = 0.85) -> str:
-        """
-        Удаляет ВСЕ факты, семантически похожие на topic.
-        Решает проблему 'зомби-фактов', когда старые записи противоречат новым решениям.
-        """
         query_vec = self._get_embedding(topic)
-        if not query_vec:
-            return "⚠️ Ошибка генерации вектора для поиска."
-
+        if not query_vec: return "⚠️ Ошибка генерации вектора."
         s = self.Session()
         all_facts = s.query(UserFact).filter(UserFact.embedding_json.isnot(None)).all()
         deleted_count = 0
@@ -275,32 +264,47 @@ class AgentMemory:
         for f in all_facts:
             f_vec = json.loads(f.embedding_json)
             score = self._cosine_similarity(query_vec, f_vec)
-            
-            # Если факт сильно похож на тему (например, "учиться гитаре" vs "игра на гитаре")
             if score > threshold:
                 deleted_texts.append(f"[ID {f.id}] {f.fact_text}")
                 s.delete(f)
                 deleted_count += 1
         s.commit()
         s.close()
-        
-        if deleted_count == 0:
-            return f"🤷‍♂️ Фактов по теме '{topic}' не найдено (порог {threshold})."
-            
-        return f"🗑 Удалено {deleted_count} фактов по теме '{topic}':\n" + "\n".join(deleted_texts)
+        if deleted_count == 0: return f"🤷‍♂️ Фактов по теме '{topic}' не найдено."
+        return f"🗑 Удалено {deleted_count} фактов по теме '{topic}'."
+
+    def _clean_planning_artifacts(self) -> int:
+        s = self.Session()
+        artifacts = s.query(UserFact).filter(
+            (UserFact.category == 'planning_temp') | 
+            (UserFact.fact_text.like("TEMP_HIERARCHY%")) | 
+            (UserFact.fact_text.like("TEMP_ROADMAP%"))
+        ).all()
+        count = len(artifacts)
+        for art in artifacts: s.delete(art)
+        s.commit()
+        s.close()
+        return count
 
     # --- GOALS ---
     def save_goal(self, name: str, roadmap: dict):
         s = self.Session()
-        s.query(StrategicGoal).delete()
-        s.add(StrategicGoal(goal_name=name, status="active", roadmap_json=json.dumps(roadmap, ensure_ascii=False)))
+        existing = s.query(StrategicGoal).filter_by(goal_name=name, status="active").first()
+        if existing:
+            existing.roadmap_json = json.dumps(roadmap, ensure_ascii=False)
+        else:
+            s.add(StrategicGoal(goal_name=name, status="active", roadmap_json=json.dumps(roadmap, ensure_ascii=False)))
         s.commit()
         s.close()
 
     def update_active_goal_roadmap(self, new_roadmap: dict) -> bool:
-        """Обновляет JSON существующей активной цели"""
         s = self.Session()
-        goal = s.query(StrategicGoal).filter_by(status="active").first()
+        name = new_roadmap.get('goal_name')
+        if name:
+            goal = s.query(StrategicGoal).filter_by(goal_name=name, status="active").first()
+        else:
+            goal = s.query(StrategicGoal).filter_by(status="active").first()
+            
         success = False
         if goal:
             goal.roadmap_json = json.dumps(new_roadmap, ensure_ascii=False)
@@ -312,25 +316,31 @@ class AgentMemory:
         return success
 
     def get_active_goal_json(self) -> Optional[dict]:
-        """Возвращает полный JSON стратегии для редактирования"""
         s = self.Session()
         goal = s.query(StrategicGoal).filter_by(status="active").first()
         s.close()
         if not goal: return None
-        try:
-            return json.loads(goal.roadmap_json)
+        try: return json.loads(goal.roadmap_json)
         except: return None
 
     def get_active_goals_context(self) -> str:
         s = self.Session()
-        goal = s.query(StrategicGoal).filter_by(status="active").first()
+        goals = s.query(StrategicGoal).filter_by(status="active").all()
         s.close()
-        if not goal: return "Нет активной стратегии."
-        try:
-            rmap = json.loads(goal.roadmap_json)
-            phases = rmap.get('phases', [])
-            return f"🎯 ЦЕЛЬ: {goal.goal_name}\n⏳ ЭТАП: {phases[0]['phase_name'] if phases else 'Start'}"
-        except: return f"🎯 ЦЕЛЬ: {goal.goal_name}"
+        
+        if not goals: return "Нет активных стратегических целей."
+        
+        report = "🎯 **АКТИВНЫЕ СТРАТЕГИИ**:\n"
+        for g in goals:
+            try:
+                rmap = json.loads(g.roadmap_json)
+                phases = rmap.get('phases', [])
+                current_phase = phases[0]['phase_name'] if phases else 'Start'
+                report += f"🔹 **{g.goal_name}** (Этап: {current_phase})\n"
+            except:
+                report += f"🔹 **{g.goal_name}**\n"
+        
+        return report
 
     # --- REVIEWS ---
     def save_weekly_review(self, start, end, focus, percent, summary, wins, blockers):

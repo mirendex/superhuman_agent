@@ -10,6 +10,7 @@ load_dotenv()
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command, CommandStart
 from aiogram.client.default import DefaultBotProperties 
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
@@ -52,12 +53,8 @@ async def _keep_typing(chat_id: int):
     except Exception as e:
         logger.error(f"Error in keep_typing: {e}")
 
-# --- УМНЫЙ ВЕЧЕРНИЙ ЦИКЛ (С БИОМЕТРИЕЙ) ---
+# --- УМНЫЙ ВЕЧЕРНИЙ ЦИКЛ ---
 async def evening_daily_review():
-    """
-    Автоматическое вечернее ревью (22:30).
-    Учитывает: Пульс, Активность, Цель (Набор/Похудение), Календарь.
-    """
     try:
         logger.info("Запуск evening_daily_review...")
         
@@ -65,51 +62,39 @@ async def evening_daily_review():
         today_str = now.to_date_string()
         tomorrow_str = now.add(days=1).to_date_string()
         
-        # 1. Сбор АВТОМАТИЧЕСКИХ данных
         fit_manager = GoogleFitManager()
-        
-        # Шаги/Активность за сегодня
         steps_data = get_health_data_tool({"metric_type": "steps", "date": "today"})
         
-        # Активные калории (важно для набора массы)
         now_ts = int(now.timestamp() * 1000)
         start_day_ts = int(now.start_of('day').timestamp() * 1000)
         active_cals = fit_manager.get_calories_expended(start_day_ts, now_ts)
         
-        # 🔥 БИОМЕТРИЯ (Recovery) - Пульс и Стресс
         recovery_raw = fit_manager.get_recovery_status()
         if "|" in recovery_raw:
             recovery_text, energy_tag, advice = recovery_raw.split("|")
         else:
             recovery_text, energy_tag, advice = recovery_raw, "UNKNOWN", ""
 
-        # Календарь и Цель
         today_calendar = calendar.list_events(today_str, days=1) 
         tomorrow_calendar = calendar.list_events(tomorrow_str, days=1)
         active_goal = memory.get_active_goals_context()
         
-        # 2. Умный Промпт (Адаптация под Набор/Сушку)
         prompt = (
             f"SYSTEM_EVENT: Evening Bio-Review.\n\n"
             f"🏥 **БИОМЕТРИЯ (Galaxy Watch)**:\n"
             f"- {recovery_text}\n"
             f"- {advice}\n"
             f"- Активность: {steps_data} ({active_cals} активных ккал)\n\n"
-            f"🎯 ЦЕЛЬ ПОЛЬЗОВАТЕЛЯ: {active_goal}\n"
-            f"(Внимательно: это Набор массы или Похудение? От этого зависят советы!)\n\n"
+            f"🎯 ЦЕЛИ ПОЛЬЗОВАТЕЛЯ: {active_goal}\n"
             f"📅 РАСПИСАНИЕ:\n"
             f"- Было сегодня: {today_calendar}\n"
             f"- План на завтра: {tomorrow_calendar}\n\n"
             f"ТВОЯ ЗАДАЧА (АВТО-КОРРЕКЦИЯ):\n"
-            f"1. **Анализ Энергии и Цели:**\n"
-            f"   - Если цель НАБОР МАССЫ: Проверь, достаточно ли было активности и еды? Если High Energy — завтра нужен спорт.\n"
-            f"   - Если цель ПОХУДЕНИЕ: Хвали за активность, ругай за пропуски.\n"
-            f"   - Если Low Energy (высокий пульс) -> СНИЖАЙ нагрузку на завтра, независимо от цели.\n"
+            f"1. **Анализ Энергии:** Если Low Energy -> СНИЖАЙ нагрузку на завтра.\n"
             f"2. **Долги:** Если в расписании остались невыполненные задачи, предложи перенести.\n"
-            f"3. **Итог:** Подведи итог дня. Не спрашивай 'как ты', ты видишь это по пульсу.\n"
+            f"3. **Итог:** Подведи итог дня.\n"
         )
         
-        # Отправляем в чат (Core Agent сам классифицирует это как системное событие)
         response = await agent.run(prompt)
         await bot.send_message(ALLOWED_USER_ID, f"🌙 <b>Вечерний Био-Брифинг</b>\n\n{response}")
         
@@ -117,7 +102,6 @@ async def evening_daily_review():
         logger.error(f"Ошибка в evening_daily_review: {e}")
 
 async def weekly_review_job():
-    """Еженедельное подведение итогов (Воскресенье)."""
     try:
         logger.info("Запуск weekly_review_job...")
         prompt = "SYSTEM_EVENT: Weekly Review. Вызови perform_weekly_review_tool и подведи итоги."
@@ -126,16 +110,30 @@ async def weekly_review_job():
     except Exception as e:
         logger.error(f"Ошибка в weekly_review_job: {e}")
 
+# --- КЛАВИАТУРЫ (ИСПРАВЛЕНО) ---
+def get_planning_keyboard(show_approve=True):
+    """
+    Клавиатура для этапов планирования.
+    :param show_approve: Если False, показывает только кнопку Отмены (для фазы интервью).
+    """
+    kb = []
+    if show_approve:
+        kb.append([InlineKeyboardButton(text="✅ Утвердить", callback_data="plan_approve")])
+    
+    # Кнопка отмены должна быть доступна всегда, если идет планирование
+    kb.append([InlineKeyboardButton(text="❌ Отменить создание", callback_data="plan_cancel")])
+    return InlineKeyboardMarkup(inline_keyboard=kb)
+
 # --- HANDLERS ---
 
 @dp.message(CommandStart())
 async def cmd_start(message: types.Message):
     if str(message.from_user.id) != ALLOWED_USER_ID: return
     await message.answer(
-        "🚀 <b>LifeOS v3.1 (Bio-Integrated)</b>\n\n"
-        "• <b>Galaxy Watch:</b> Пульс, Стресс, Вес подключены.\n"
-        "• <b>Режимы:</b> Понимаю разницу между набором массы и сушкой.\n"
-        "• <b>Вечерний брифинг:</b> Теперь автоматический в 22:30."
+        "🚀 <b>LifeOS v3.2 (Strategy Update)</b>\n\n"
+        "• <b>Мульти-стратегии:</b> Поддерживаю несколько активных целей.\n"
+        "• <b>Auto-Health:</b> Сам считаю BMI и выбираю режим (Набор/Сушка/Норма).\n"
+        "• <b>Интерактив:</b> Кнопки подтверждения при планировании."
     )
 
 @dp.message(Command("reset"))
@@ -143,6 +141,41 @@ async def cmd_reset(message: types.Message):
     if str(message.from_user.id) != ALLOWED_USER_ID: return
     response = await agent.run("/reset")
     await message.answer(response)
+
+@dp.callback_query(F.data.startswith("plan_"))
+async def handle_planning_callbacks(callback: CallbackQuery):
+    if str(callback.from_user.id) != ALLOWED_USER_ID: return
+    
+    action = callback.data.split("_")[1] # approve / cancel
+    await callback.answer()
+    
+    if action == "cancel":
+        # Сброс сессии планирования
+        # Это вернет сообщение "Создание отменено" и сбросит фазу в IDLE
+        response = await agent.run("/reset_planning") 
+        await callback.message.edit_text(f"🚫 {response}", reply_markup=None)
+    
+    elif action == "approve":
+        await callback.message.edit_reply_markup(reply_markup=None)
+        msg = await callback.message.answer("⏳ Фиксирую...")
+        
+        # Сигнал агенту
+        response = await agent.run("APPROVE_CURRENT_STAGE")
+        
+        # Проверяем, нужно ли снова показать кнопки
+        # Логика теперь в handle_text, но здесь тоже можно продублировать или упростить
+        # (Так как approve вызывает генерацию следующего шага, там тоже нужны кнопки)
+        
+        # Проверяем, не закончилось ли планирование (IDLE)
+        current_phase = memory.get_planning_phase()
+        keyboard = None
+        
+        if current_phase != "IDLE":
+             triggers = ["Утверждаем", "утверждаем", "Таймлайн устраивает?", "скажешь?", "сохраняй"]
+             is_ready_for_approval = any(t in response for t in triggers)
+             keyboard = get_planning_keyboard(show_approve=is_ready_for_approval)
+        
+        await msg.edit_text(response, reply_markup=keyboard)
 
 @dp.message(F.photo)
 async def handle_photo(message: types.Message):
@@ -152,16 +185,13 @@ async def handle_photo(message: types.Message):
     typing_task = asyncio.create_task(_keep_typing(message.chat.id))
     
     try:
-        # Скачиваем фото
         photo = message.photo[-1]
         file = await bot.get_file(photo.file_id)
         file_content = await bot.download_file(file.file_path)
         
-        # Vision Model анализирует состав
         analysis_json = await nutritionist.analyze_food(file_content.read())
         
-        # Agent решает, что делать (HealthCoach проверит бюджет)
-        prompt = f"SYSTEM_EVENT: Фото еды. Анализ: {analysis_json}. Запиши это (log_nutrition) и дай совет с учетом моей цели (Набор/Похудение)."
+        prompt = f"SYSTEM_EVENT: Фото еды. Анализ: {analysis_json}. Запиши это (log_nutrition) и дай совет с учетом моего BMI и режима."
         response = await agent.run(prompt)
         
         await msg.edit_text(response)
@@ -178,7 +208,24 @@ async def handle_text(message: types.Message):
     typing_task = asyncio.create_task(_keep_typing(message.chat.id))
     try:
         response = await agent.run(message.text)
-        await message.answer(response)
+        
+        # ЛОГИКА ОТОБРАЖЕНИЯ КНОПОК
+        # 1. Проверяем, находится ли система в режиме планирования
+        current_phase = memory.get_planning_phase()
+        keyboard = None
+        
+        if current_phase != "IDLE":
+            # 2. Если мы в планировании, кнопка "Отмена" должна быть ВСЕГДА.
+            # 3. Кнопка "Утвердить" нужна только если агент сгенерировал артефакт (структуру/план)
+            
+            # Фразы-триггеры, означающие готовность к переходу на след. этап
+            approval_triggers = ["Утверждаем", "утверждаем", "Таймлайн устраивает?", "скажешь?", "сохраняй"]
+            is_ready_for_approval = any(t in response for t in approval_triggers)
+            
+            # Если это фаза интервью (PHASE_0) или просто обсуждение правок -> show_approve=False
+            keyboard = get_planning_keyboard(show_approve=is_ready_for_approval)
+            
+        await message.answer(response, reply_markup=keyboard)
     except Exception as e:
         logger.error(f"Text error: {e}")
         await message.answer(f"⚠️ <b>Ошибка:</b> {e}")
@@ -186,19 +233,15 @@ async def handle_text(message: types.Message):
         typing_task.cancel()
 
 async def main():
-    # Настройка расписания
     scheduler.add_job(evening_daily_review, CronTrigger(hour=22, minute=30))
     scheduler.add_job(weekly_review_job, CronTrigger(day_of_week='sun', hour=22, minute=0))
     scheduler.start()
     
     logger.info("LifeOS Bio-Bot запущен...")
-    
-    # Удаляем вебхук и запускаем поллинг
     await bot.delete_webhook(drop_pending_updates=True)
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
-    # Фикс для Windows (если запускаете на локальной машине)
     if sys.platform == 'win32':
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     try:
