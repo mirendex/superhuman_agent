@@ -148,32 +148,37 @@ class StrategistAgent:
 
     # --- ФОРМАТИРОВАНИЕ ВЫВОДА (HTML) ---
     def _format_hierarchy(self, h: GoalHierarchy) -> str:
-        report = f"🌳 <b>СТРАТЕГИЯ: {h.main_goal}</b>\n\n"
+        """Форматирование иерархии с визуальными маркерами"""
+        report = f"🏰 <b>СТРАТЕГИЧЕСКАЯ АРХИТЕКТУРА: {h.main_goal}</b>\n\n"
         for pillar in h.pillars:
-            report += f"🔹 <b>{pillar.category_name}</b>\n"
+            report += f"🏛 <b>{pillar.category_name}</b>\n"
             for obj in pillar.objectives:
-                report += f"   • {obj.title} ({obj.estimated_hours}ч)\n"
+                report += f"   🔸 {obj.title} (⏱ <i>{obj.estimated_hours}ч</i>)\n"
             report += "\n"
         return report
 
     def _format_roadmap(self, r: StrategicRoadmap) -> str:
-        report = f"🗓 <b>ROADMAP ({r.total_duration_months} мес)</b>\n"
-        report += f"Цель: {r.goal_name}\n\n"
-        for phase in r.phases:
-            report += f"📍 <b>{phase.phase_name}</b>\n"
-            report += f"   <i>{phase.description}</i>\n"
+        """Форматирование дорожной карты с фазами"""
+        report = f"🗺 <b>ДОРОЖНАЯ КАРТА ({r.total_duration_months} мес)</b>\n"
+        report += f"🏔 Цель: {r.goal_name}\n\n"
+        for i, phase in enumerate(r.phases, 1):
+            icon = "🚀" if i == 1 else "⚓️" if i == len(r.phases) else "📍"
+            
+            report += f"{icon} <b>{phase.phase_name}</b>\n"
+            report += f"   🎯 <i>Фокус: {phase.description}</i>\n"
             for topic in phase.key_topics[:3]: 
-                report += f"   ▫️ {topic}\n"
+                report += f"      ▫️ {topic}\n"
             report += "\n"
         return report
 
     def _format_tactics(self, t: TacticalMonth) -> str:
-        report = f"⚡️ <b>ТАКТИКА: {t.month_name}</b>\n\n"
+        """Форматирование тактического плана"""
+        report = f"⚔️ <b>ТАКТИЧЕСКИЙ ПЛАН: {t.month_name}</b>\n\n"
         for week in t.weeks:
             report += f"📆 <b>{week.week_dates}</b>\n"
-            report += f"   🚩 <i>{week.week_goal}</i>\n"
+            report += f"   🔥 <i>Главная цель: {week.week_goal}</i>\n"
             for task in week.key_tasks:
-                report += f"   ▫️ {task}\n"
+                report += f"      ✅ {task}\n"
             report += "\n"
         return report
 

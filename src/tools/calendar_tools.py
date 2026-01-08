@@ -34,6 +34,19 @@ COLOR_MAP = {
     "work": "9",       # Черника
 }
 
+# Дизайн-система категорий
+CATEGORY_EMOJI = {
+    "work": "👔",      
+    "english": "🇬🇧",    
+    "college": "🎓",    
+    "rest": "🍿",       
+    "chores": "🏠",     
+    "banana": "🍌",     
+    "sleep": "💤",     
+    "transport": "🚗",
+    "unknown": "📌"
+}
+
 # ==========================================
 # SCHEMAS (PYDANTIC)
 # ==========================================
@@ -134,7 +147,7 @@ class GoogleCalendarManager:
             return []
 
     # --- 1. СПИСОК СОБЫТИЙ (С УМНЫМ ФОРМАТИРОВАНИЕМ) ---
-    def list_events(self, date_str: str, days: int = 7) -> str:
+    def list_events(self, date_str: str, days: int = 1) -> str:
         try:
             target_start = pendulum.parse(date_str, tz=self.user_tz).start_of('day')
             # Загружаем события немного шире, чтобы поймать те, что начались раньше
@@ -171,7 +184,7 @@ class GoogleCalendarManager:
 
             for event in visible_events:
                 summary = event.get('summary', 'Без названия')
-                event_id = event['id']
+                event_id = event.get('id', 'no-id')
                 
                 if 'date' in event['start']:
                     # All-day event
@@ -194,12 +207,31 @@ class GoogleCalendarManager:
                     
                     duration_hours = end_dt.diff(start_dt).in_hours()
                     
-                    # 🔥 FIX: Явное предупреждение для длительных событий
+                    # Умное определение иконки
+                    icon = "📌"  # Дефолт
+                    lower_sum = summary.lower()
+                    if "сон" in lower_sum or "sleep" in lower_sum:
+                        icon = "💤"
+                    elif "работ" in lower_sum or "work" in lower_sum or "код" in lower_sum:
+                        icon = "👔"
+                    elif "зал" in lower_sum or "спорт" in lower_sum or "тренир" in lower_sum:
+                        icon = "🏋️‍♂️"
+                    elif "универ" in lower_sum or "колледж" in lower_sum or "пар" in lower_sum:
+                        icon = "🎓"
+                    elif "магазин" in lower_sum or "дом" in lower_sum or "убор" in lower_sum:
+                        icon = "🏠"
+                    elif "еда" in lower_sum or "завтрак" in lower_sum or "обед" in lower_sum:
+                        icon = "🍌"
+                    elif "дорог" in lower_sum or "транспорт" in lower_sum:
+                        icon = "🚗"
+                    elif "english" in lower_sum or "англ" in lower_sum:
+                        icon = "🇬🇧"
+                    
                     if duration_hours >= 24 or start_dt.day != end_dt.day:
-                        report += f"[ID: {event_id}] 🛑 ДЛИТЕЛЬНОЕ (До {end_dt.format('DD.MM HH:mm')}) | {summary}\n"
+                        report += f"[ID: {event_id}] 🛑 {icon} ДЛИТЕЛЬНОЕ (До {end_dt.format('DD.MM HH:mm')}) | <b>{summary}</b>\n"
                     else:
-                        report += f"[ID: {event_id}] {start_dt.format('HH:mm')}-{end_dt.format('HH:mm')} | {summary}\n"
-                        
+                        report += f"[ID: {event_id}] 🕒 {start_dt.format('HH:mm')}-{end_dt.format('HH:mm')} | {icon} <b>{summary}</b>\n"
+        
             return report
         except Exception as e:
             return f"Error listing events: {e}"
