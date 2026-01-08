@@ -149,6 +149,9 @@ class GoogleCalendarManager:
     # --- 1. СПИСОК СОБЫТИЙ (С УМНЫМ ФОРМАТИРОВАНИЕМ) ---
     def list_events(self, date_str: str, days: int = 1) -> str:
         try:
+            # 1. Получаем текущее время для сравнения
+            now = pendulum.now(tz=self.user_tz)
+            
             target_start = pendulum.parse(date_str, tz=self.user_tz).start_of('day')
             # Загружаем события немного шире, чтобы поймать те, что начались раньше
             fetch_start = target_start.subtract(hours=24)
@@ -158,7 +161,7 @@ class GoogleCalendarManager:
             
             if not events: return f"🗓 Календарь пуст с {date_str}."
 
-            report = f"📅 СПИСОК (Внимание на значки 🛑):\n"
+            report = f"📅 СПИСОК СОБЫТИЙ (⏰ Сейчас: {now.format('HH:mm')}):\n"
             current_day = ""
             
             # Фильтруем события, которые реально пересекаются с запрошенным диапазоном
@@ -207,7 +210,7 @@ class GoogleCalendarManager:
                     
                     duration_hours = end_dt.diff(start_dt).in_hours()
                     
-                    # Умное определение иконки
+                    # Умное определение иконки категории
                     icon = "📌"  # Дефолт
                     lower_sum = summary.lower()
                     if "сон" in lower_sum or "sleep" in lower_sum:
@@ -227,10 +230,27 @@ class GoogleCalendarManager:
                     elif "english" in lower_sum or "англ" in lower_sum:
                         icon = "🇬🇧"
                     
-                    if duration_hours >= 24 or start_dt.day != end_dt.day:
-                        report += f"[ID: {event_id}] 🛑 {icon} ДЛИТЕЛЬНОЕ (До {end_dt.format('DD.MM HH:mm')}) | <b>{summary}</b>\n"
+                    # 🔥 ОПРЕДЕЛЕНИЕ ВРЕМЕННОГО СТАТУСА
+                    if end_dt < now:
+                        # Прошлое
+                        status_icon = "✅"
+                        state_mark = "[ЗАВЕРШЕНО]"
+                        time_str = f"~{start_dt.format('HH:mm')}-{end_dt.format('HH:mm')}~"
+                    elif start_dt <= now <= end_dt:
+                        # Текущее
+                        status_icon = "🔥"
+                        state_mark = "◀️ [ИДЕТ СЕЙЧАС]"
+                        time_str = f"{start_dt.format('HH:mm')}-{end_dt.format('HH:mm')}"
                     else:
-                        report += f"[ID: {event_id}] 🕒 {start_dt.format('HH:mm')}-{end_dt.format('HH:mm')} | {icon} <b>{summary}</b>\n"
+                        # Будущее
+                        status_icon = "🕒"
+                        state_mark = ""
+                        time_str = f"{start_dt.format('HH:mm')}-{end_dt.format('HH:mm')}"
+                    
+                    if duration_hours >= 24 or start_dt.day != end_dt.day:
+                        report += f"[ID: {event_id}] 🛑 {icon} ДЛИТЕЛЬНОЕ (До {end_dt.format('DD.MM HH:mm')}) | <b>{summary}</b> {state_mark}\n"
+                    else:
+                        report += f"[ID: {event_id}] {status_icon} {time_str} | {icon} <b>{summary}</b> {state_mark}\n"
         
             return report
         except Exception as e:
