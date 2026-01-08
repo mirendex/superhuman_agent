@@ -17,7 +17,9 @@ from src.tools.calendar_tools import (
     batch_update_schedule_tool,
     shift_day_schedule_tool,
     resolve_overlaps_tool, 
-    GoogleCalendarManager
+    GoogleCalendarManager,
+    find_calendar_slots_tool,
+    get_calendar_density_tool
 )
 from src.tools.planning_tools import (
     get_current_strategy_json_tool,
@@ -32,12 +34,16 @@ from src.tools.profile_tools import (
 from src.tools.health_tools import get_health_data_tool
 from src.database.memory import AgentMemory
 
+# ==========================================
+# ОПРЕДЕЛЕНИЕ ИНСТРУМЕНТОВ (TOOLS SCHEMAS)
+# ==========================================
+
 IDLE_TOOLS = [
     {
         "type": "function", 
         "function": {
             "name": "list_calendar_events", 
-            "description": "Посмотреть список событий.", 
+            "description": "Посмотреть список событий. Используй это ПЕРВЫМ ШАГОМ, чтобы понять контекст дня.", 
             "parameters": {
                 "type": "object", 
                 "properties": {
@@ -49,10 +55,26 @@ IDLE_TOOLS = [
         }
     },
     {
+        "type": "function",
+        "function": {
+            "name": "find_calendar_slots",
+            "description": "Найти свободное время. ИСПОЛЬЗУЙ ЭТО, если create_event вернул ошибку 'Конфликт' или если ты видишь, что день сильно загружен.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "duration_minutes": {"type": "integer"},
+                    "part_of_day": {"type": "string", "enum": ["morning", "afternoon", "evening", "any"]}
+                },
+                "required": ["date", "duration_minutes"]
+            }
+        }
+    },
+    {
         "type": "function", 
         "function": {
             "name": "create_calendar_event", 
-            "description": "Создать событие.", 
+            "description": "Создать событие. Инструмент САМ проверит пересечения. Если вернется ошибка — не пробуй то же самое время, используй find_calendar_slots.", 
             "parameters": {
                 "type": "object", 
                 "properties": {
@@ -73,6 +95,10 @@ IDLE_TOOLS = [
                             "- 'transport': Дорога."
                         ),
                         "enum": ["work", "english", "college", "rest", "chores", "banana", "sleep", "transport"]
+                    },
+                    "auto_resolve": {
+                        "type": "boolean",
+                        "description": "Если true (по умолчанию), при конфликте сдвинет время на ближайшее свободное (+3 часа)."
                     }
                 }, 
                 "required": ["summary", "start_time", "duration_minutes", "color_category"]
@@ -115,7 +141,7 @@ IDLE_TOOLS = [
         "type": "function",
         "function": {
             "name": "shift_day_schedule",
-            "description": "ЭКСТРЕННЫЙ ПЕРЕНОС: Передвинуть ВСЕ события дня на другую дату. Используй, если пользователь говорит 'Заболел, перенеси всё на завтра' или 'Сдвинь график'. Это происходит мгновенно.",
+            "description": "ЭКСТРЕННЫЙ ПЕРЕНОС: Передвинуть ВСЕ события дня на другую дату. Используй, если пользователь говорит 'Заболел, перенеси всё на завтра'.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -130,7 +156,7 @@ IDLE_TOOLS = [
         "type": "function",
         "function": {
             "name": "batch_update_schedule",
-            "description": "ОПТИМИЗАЦИЯ ГРАФИКА: Используй этот инструмент, чтобы изменить МНОГО событий за один раз. Сначала прочитай календарь (list_events), придумай новый план, а затем пришли полный список изменений в этот инструмент.",
+            "description": "ОПТИМИЗАЦИЯ ГРАФИКА: Изменить МНОГО событий за один раз.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -154,12 +180,12 @@ IDLE_TOOLS = [
         "type": "function",
         "function": {
             "name": "resolve_overlaps",
-            "description": "ПОЧИНИТЬ РАСПИСАНИЕ. Используй, если пользователь жалуется на 'кашу', накладки или если ты видишь пересекающиеся события. Этот инструмент автоматически сдвинет задачи, устранив конфликты.",
+            "description": "ПОЧИНИТЬ РАСПИСАНИЕ. Автоматически устраняет накладки.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "date": {"type": "string", "description": "YYYY-MM-DD"},
-                    "buffer_minutes": {"type": "integer", "description": "Желаемый отступ между задачами (по умолчанию 10)"}
+                    "buffer_minutes": {"type": "integer", "description": "Желаемый отступ (по умолчанию 10)"}
                 },
                 "required": ["date"]
             }
@@ -169,7 +195,7 @@ IDLE_TOOLS = [
         "type": "function", 
         "function": {
             "name": "save_user_fact", 
-            "description": "Запомнить важный контекст (например: 'пользователь любит бегать по утрам' или 'не любит встречи до 11:00').", 
+            "description": "Запомнить важный контекст (предпочтения, факты).", 
             "parameters": {
                 "type": "object", 
                 "properties": {
@@ -184,7 +210,7 @@ IDLE_TOOLS = [
         "type": "function",
         "function": {
             "name": "get_knowledge_base",
-            "description": "Посмотреть список всех сохраненных фактов и их ID. Используй перед удалением или изменением памяти.",
+            "description": "Посмотреть список всех сохраненных фактов и их ID.",
             "parameters": {
                 "type": "object",
                 "properties": {},
@@ -196,13 +222,13 @@ IDLE_TOOLS = [
         "type": "function",
         "function": {
             "name": "manage_memory",
-            "description": "Удалить или изменить факт о пользователе. СНАЧАЛА вызови get_knowledge_base, чтобы узнать ID.",
+            "description": "Удалить или изменить факт о пользователе.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": ["delete", "edit"]},
-                    "fact_id": {"type": "integer", "description": "ID факта из базы"},
-                    "new_text": {"type": "string", "description": "Новый текст (только для action='edit')"}
+                    "fact_id": {"type": "integer"},
+                    "new_text": {"type": "string", "description": "Только для action='edit'"}
                 },
                 "required": ["action", "fact_id"]
             }
@@ -212,11 +238,11 @@ IDLE_TOOLS = [
         "type": "function",
         "function": {
             "name": "forget_topic",
-            "description": "ПОЛНОЕ УДАЛЕНИЕ знаний о теме. Испольуй, когда пользователь говорит 'Я передумал насчет X' или 'Убери X из планов'. Это удалит все старые факты об X.",
+            "description": "ПОЛНОЕ УДАЛЕНИЕ знаний о теме (если пользователь передумал заниматься чем-то).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "topic": {"type": "string", "description": "Предмет, который нужно забыть (например: 'игра на гитаре', 'уроки французского')."}
+                    "topic": {"type": "string"}
                 },
                 "required": ["topic"]
             }
@@ -226,7 +252,7 @@ IDLE_TOOLS = [
         "type": "function",
         "function": {
             "name": "get_health_data",
-            "description": "Получить данные о здоровье напрямую: шаги (steps), сон (sleep), восстановление/пульс (recovery), вес (weight), калории (calories).",
+            "description": "Получить данные о здоровье: шаги, сон, пульс, вес.",
             "parameters": {
                 "type": "object", 
                 "properties": {
@@ -241,7 +267,7 @@ IDLE_TOOLS = [
         "type": "function", 
         "function": {
             "name": "consult_health_specialist", 
-            "description": "Задать сложный вопрос врачу (Health Coach) или записать еду.", 
+            "description": "Задать вопрос врачу (Health Coach) или записать еду.", 
             "parameters": {
                 "type": "object", 
                 "properties": {
@@ -271,16 +297,17 @@ IDLE_TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "new_roadmap_json": {
-                        "type": "string", 
-                        "description": "Исправленный JSON стратегии (со всеми фазами и задачами)"
-                    }
+                    "new_roadmap_json": {"type": "string"}
                 },
                 "required": ["new_roadmap_json"]
             }
         }
     }
 ]
+
+# ==========================================
+# ОСНОВНОЙ АГЕНТ
+# ==========================================
 
 class LifeOSAgent:
     def __init__(self):
@@ -316,22 +343,10 @@ class LifeOSAgent:
                     "content": """
                     Classify intent JSON: {"intent": "COMMAND" | "STRATEGY_UPDATE" | "NEW_GOAL" | "CHAT"}
                     
-                    COMMAND: 
-                    - Работа с календарем ("Поставь встречу", "Запиши к врачу").
-                    - Бытовые задачи, мелкий ремонт, разовые дела ("Починить кран", "Купить пылесос", "Поменять батарейку").
-                    - Вопросы про факты ("Сколько шагов?").
-                    - Сохранение мелких предпочтений ("Я теперь веган").
-                    
-                    STRATEGY_UPDATE:
-                    - ТОЛЬКО ГЛОБАЛЬНЫЕ изменения жизненного вектора ("Хочу сменить профессию", "Удалить цель про гитару").
-                    - НЕ ИСПОЛЬЗУЙ этот интент для настроек веса/диеты/спорта (это COMMAND -> save_user_fact).
-                    
-                    NEW_GOAL: 
-                    - Создание НОВЫХ ДОЛГОСРОЧНЫХ проектов С НУЛЯ, требующих декомпозиции на месяцы.
-                    - Примеры: "Хочу выучить Python", "Хочу похудеть на 20кг", "Хочу запустить стартап".
-                    - ВАЖНО: НЕ ИСПОЛЬЗУЙ этот интент для задач, которые делаются за 1-2 дня или выходные (это COMMAND).
-                    
-                    CHAT: Просто разговор, приветствие или размышлизмы без конкретного призыва к действию.
+                    COMMAND: Работа с календарем, бытовые задачи, факты, мелкие предпочтения.
+                    STRATEGY_UPDATE: Глобальные изменения жизненного вектора (профессия, удаление целей).
+                    NEW_GOAL: Новые долгосрочные проекты с нуля (выучить язык, похудеть).
+                    CHAT: Разговор без призыва к действию.
                     """
                 }, {"role": "user", "content": user_text}],
                 response_format={"type": "json_object"}
@@ -354,6 +369,7 @@ class LifeOSAgent:
         time_str = f"{now.to_datetime_string()} | {now.format('h:mm A')} | {part_of_day}"
 
         try:
+            # Получаем обзор ближайших 2 дней для контекста
             today_ev = self.calendar_manager.list_events(now.to_date_string(), days=2)
         except: today_ev = "Нет данных."
         
@@ -362,7 +378,7 @@ class LifeOSAgent:
             f"TZ: {self.user_tz}\n"
             f"{profile}\n"
             f"{goals}\n"
-            f"📆 КАЛЕНДАРЬ НА СЕГОДНЯ/ЗАВТРА:\n{today_ev}"
+            f"📆 КАЛЕНДАРЬ (Ближайшие 48ч):\n{today_ev}"
         )
 
     @trace_span("agent_run")
@@ -382,7 +398,7 @@ class LifeOSAgent:
         if user_text.strip() == "/reset":
             self.memory.clear_history()
             self.memory.set_planning_phase("IDLE")
-            return "🧹 Контекст чата очищен. Я готов к новой теме."
+            return "🧹 Чат очищен."
             
         # 3. Обработка системных событий
         if user_text.startswith("SYSTEM_EVENT:"):
@@ -417,25 +433,33 @@ class LifeOSAgent:
         """Режим 'Умного помощника' с доступом к инструментам."""
         context_str = await self._construct_context()
         
+        # 🔥 ОБНОВЛЕННЫЙ СИСТЕМНЫЙ ПРОМПТ 🔥
         system_prompt = f"""
         Ты — LifeOS Partner.
         
         КОНТЕКСТ:
         {context_str}
         
-        ⚠️ КРИТИЧЕСКИЕ ПРАВИЛА (TOOL USAGE IS MANDATORY):
-        1. **КАЛЕНДАРЬ:** Если пользователь просит "Запиши", "Поставь встречу", "Напомни" -> Ты ОБЯЗАН вызвать `Calendar`.
-           - Просто ответить "Хорошо" НЕЛЬЗЯ. Ты должен физически создать событие.
-           - Перед созданием проверь слоты (`find_calendar_slots`), чтобы не было накладок (Zero Overlap Policy).
-           
-        2. **ЗДОРОВЬЕ:** Если вопрос про симптомы, боль или еду -> Ты ОБЯЗАН вызвать `consult_health_specialist`.
-           - НЕ давай советов "от себя". Используй только то, что вернет инструмент.
-           
-        3. **УСТРАНЕНИЕ ХАОСА:** Если видишь накладки в календаре -> предлагай `resolve_overlaps`.
+        ⚠️ АЛГОРИТМ РАБОТЫ (СТРОГОЕ СОБЛЮДЕНИЕ):
         
-        4. **ОПТИМИЗАЦИЯ:** Для массовых изменений используй `batch_update_schedule`.
+        1. **ПЛАНИРОВАНИЕ И КОНТЕКСТ:**
+           - Сначала вызови `list_calendar_events`, чтобы понять загрузку и контекст (чтобы ставить задачи рядом логически, например, бытовые дела вместе).
+           - 🛑 ВНИМАНИЕ: Если видишь в списке пометку "🛑 ДЛИТЕЛЬНОЕ СОБЫТИЕ" или "ВЕСЬ ДЕНЬ" — этот день ПОЛНОСТЬЮ ЗАНЯТ. Ищи другой день.
+           
+        2. **ПРОВЕРКА ВРЕМЕНИ И СОЗДАНИЕ:**
+           - Даже если тебе кажется, что место есть, при создании события (`Calendar`) инструмент сам проверит конфликты.
+           - Если инструмент вернет ошибку "Пересечение с..." или "Весь день занят" -> НЕ ПЫТАЙСЯ вставить туда же.
+           - Сразу используй `find_calendar_slots`, чтобы найти гарантированно свободное время.
+           
+        3. **ЗДОРОВЬЕ:**
+           - Любые вопросы про еду/боль -> `consult_health_specialist`.
+           
+        4. **ПРОБЛЕМЫ ГРАФИКА:**
+           - Видишь накладки? -> `resolve_overlaps`.
         
-        5. **ЕСТЕСТВЕННОСТЬ:** Не пиши названия функций юзеру. Пиши "Я записал", "Я уточнил у врача".
+        5. **ОПТИМИЗАЦИЯ:** Для массовых изменений используй `batch_update_schedule`.
+        
+        6. **ЕСТЕСТВЕННОСТЬ:** Не пиши названия функций юзеру. Пиши "Я записал", "Я уточнил у врача".
         
         ФОРМАТИРОВАНИЕ: Используй HTML (<b>, <i>) для красоты.
         """
@@ -445,7 +469,7 @@ class LifeOSAgent:
         ] + self.memory.get_recent_history(10) + [{"role": "user", "content": user_text}]
 
         turn_count = 0
-        max_turns = 6
+        max_turns = 10
         
         while turn_count < max_turns:
             try:
@@ -463,6 +487,14 @@ class LifeOSAgent:
 
             messages.append(ai_msg)
             
+            # Stuck Detector (Предохранитель от зацикливания)
+            if turn_count == 5:
+                logger.warning("Agent is stuck loop > 5. Injecting guidance.")
+                messages.append({
+                    "role": "system", 
+                    "content": "SYSTEM WARNING: Вы тратите слишком много шагов. Прекратите гадать. Если есть конфликты календаря — вызовите 'find_calendar_slots' прямо сейчас."
+                })
+
             for tool in ai_msg.tool_calls:
                 fn_name = tool.function.name
                 if not self.security.validate_tool_usage(fn_name):
@@ -479,6 +511,7 @@ class LifeOSAgent:
                         elif fn_name == "batch_update_schedule": res = batch_update_schedule_tool(args)
                         elif fn_name == "shift_day_schedule": res = shift_day_schedule_tool(args)
                         elif fn_name == "resolve_overlaps": res = resolve_overlaps_tool(args)
+                        elif fn_name == "find_calendar_slots": res = find_calendar_slots_tool(args)
                         elif fn_name == "save_user_fact": res = save_user_fact_tool(args)
                         elif fn_name == "get_knowledge_base": res = get_knowledge_base_tool(args)
                         elif fn_name == "manage_memory": res = manage_memory_tool(args)
