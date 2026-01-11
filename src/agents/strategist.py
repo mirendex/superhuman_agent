@@ -1,16 +1,16 @@
 import os
 import json
-import re
 import pendulum
-from typing import List, Any, Literal, Optional
+from typing import List, Literal, Optional
 from pydantic import BaseModel, Field
-from openai import AsyncOpenAI, APIConnectionError, RateLimitError
 from loguru import logger
-from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+from tenacity import retry, stop_after_attempt, retry_if_exception_type
+from openai import APIConnectionError, RateLimitError
 
 from src.database.memory import AgentMemory, UserFact
 from src.agents.health_coach import HealthCoachAgent
 from src.tools.calendar_tools import get_calendar_density_tool
+from src.utils.structured_llm import StructuredLLMClient
 
 # ==========================================
 # МОДЕЛИ ДАННЫХ (PYDANTIC)
@@ -67,9 +67,8 @@ class UserIntent(BaseModel):
 class StrategistAgent:
     def __init__(self):
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
-        self.client = AsyncOpenAI(
-            api_key=os.getenv("OPENROUTER_API_KEY"),
-            base_url="https://openrouter.ai/api/v1",
+        self.llm = StructuredLLMClient(
+            model="google/gemini-3-flash-preview",
             default_headers={"HTTP-Referer": "https://github.com/LifeOS", "X-Title": "LifeOS Strategist"}
         )
         self.model = "google/gemini-3-flash-preview"
@@ -95,56 +94,14 @@ class StrategistAgent:
         s.close()
         return fact.fact_text.replace("TEMP_GOAL_CONTEXT: ", "") if fact else "Новая цель"
 
-    def _clean_json(self, text: str) -> str:
-        """Очищает JSON от markdown и возможного мусора в конце."""
-        text = text.strip()
-        # Удаляем markdown
-        if "```" in text:
-            match = re.search(r'```(?:json)?(.*?)```', text, re.DOTALL)
-            if match: text = match.group(1)
-        
-        text = text.strip()
-        
-        # 🔥 FIX: Если в конце прилипли теги типа #work, отрезаем их.
-        # Ищем последнюю закрывающую скобку } или ]
-        last_brace = text.rfind('}')
-        last_bracket = text.rfind(']')
-        cut_point = max(last_brace, last_bracket)
-        
-        if cut_point != -1 and cut_point < len(text) - 1:
-            text = text[:cut_point+1]
-            
-        return text
-
-    def _fix_keys(self, data: Any) -> Any:
-        if isinstance(data, list): return [self._fix_keys(i) for i in data]
-        if isinstance(data, dict):
-            new_data = {}
-            for k, v in data.items():
-                k_lower = k.lower()
-                key_map = {
-                    'name': 'category_name', 'goalname': 'goal_name',
-                    'phasename': 'phase_name', 'weekdates': 'week_dates',
-                    'weekgoal': 'week_goal', 'keytasks': 'key_tasks',
-                    'maingoal': 'main_goal', 'subgoals': 'objectives'
-                }
-                final_key = key_map.get(k_lower, k_lower)
-                new_data[final_key] = self._fix_keys(v)
-            return new_data
-        return data
-
-    def _parse(self, text: str, model):
-        try:
-            cleaned = self._clean_json(text)
-            data = json.loads(cleaned)
-            if isinstance(data, list):
-                if len(data) > 0: data = data[0]
-                else: return None
-            data = self._fix_keys(data)
-            return model.model_validate(data)
-        except Exception as e:
-            logger.error(f"Strategist Parse Error: {e} | Text: {text[:100]}")
-            return None
+    def _build_messages(self, system_prompt: str, user_text: str) -> List[dict]:
+        """Формирует список сообщений для LLM с контекстом и историей."""
+        date_str = self._get_current_date()
+        full_system = f"СЕГОДНЯ: {date_str}. TZ: {self.user_tz}.\n{system_prompt}"
+        msgs = [{"role": "system", "content": full_system}]
+        msgs += self.memory.get_recent_history(10)
+        msgs.append({"role": "user", "content": user_text})
+        return msgs
 
     # --- ФОРМАТИРОВАНИЕ ВЫВОДА (HTML) ---
     def _format_hierarchy(self, h: GoalHierarchy) -> str:
@@ -182,37 +139,27 @@ class StrategistAgent:
             report += "\n"
         return report
 
-    # --- LLM GENERATORS ---
+    # --- LLM GENERATORS (Structured Outputs via instructor) ---
 
     @retry(retry=retry_if_exception_type((APIConnectionError, RateLimitError)), stop=stop_after_attempt(3))
-    async def _ask_llm(self, system_prompt: str, user_text: str, json_mode=False) -> str:
-        date_str = self._get_current_date()
-        full_system = f"СЕГОДНЯ: {date_str}. TZ: {self.user_tz}.\n{system_prompt}"
-        msgs = [{"role": "system", "content": full_system}]
-        msgs += self.memory.get_recent_history(10)
-        msgs.append({"role": "user", "content": user_text})
-        
-        kwargs = {"model": self.model, "messages": msgs}
-        if json_mode: kwargs["response_format"] = {"type": "json_object"}
-        
-        try:
-            resp = await self.client.chat.completions.create(**kwargs)
-            return resp.choices[0].message.content
-        except Exception as e:
-            logger.error(f"LLM Error: {e}")
-            return "{}" if json_mode else "⚠️ Ошибка API."
+    async def _ask_llm_text(self, system_prompt: str, user_text: str) -> str:
+        """Получает текстовый ответ от LLM (без структурирования)."""
+        msgs = self._build_messages(system_prompt, user_text)
+        return await self.llm.create_text(msgs)
 
     async def _analyze_intent(self, phase: str, user_text: str) -> UserIntent:
+        """Классифицирует намерение пользователя с гарантированной схемой."""
         system = f"""
         Ты — классификатор намерений на этапе {phase}.
         Если пользователь пишет 'Да', 'Ок', 'Утверждаю' или жмет кнопку -> APPROVE.
         Если пользователь просит изменить, добавить, убрать -> REVISE.
-        ВЕРНИ JSON: {{ 'action': 'APPROVE'|'REVISE'|'QUESTION', 'feedback_summary': 'суть слов пользователя' }}
+        Определи action и feedback_summary.
         """
-        resp = await self._ask_llm(system, user_text, json_mode=True)
-        return self._parse(resp, UserIntent)
+        msgs = self._build_messages(system, user_text)
+        return await self.llm.create(UserIntent, msgs)
 
     async def _gen_hierarchy(self, goal: str, feedback: str = "") -> GoalHierarchy:
+        """Генерирует иерархию целей с гарантированной Pydantic схемой."""
         context = self._get_full_context(goal)
         feedback_instr = f"⚠️ УЧТИ ПРАВКИ ПОЛЬЗОВАТЕЛЯ: '{feedback}'." if feedback else ""
         
@@ -223,22 +170,12 @@ class StrategistAgent:
         
         Твоя задача: Декомпозировать эту цель на логические направления (Pillars) и задачи (Objectives).
         Сделай это РЕАЛИСТИЧНО. Не нужно "учить теорию" 100 часов. Практика важнее.
-        
-        JSON SCHEMA:
-        {{
-            "main_goal": "Четкое название",
-            "pillars": [
-                {{
-                    "category_name": "Направление (Техника / Теория / Оборудование / Здоровье / Бизнес-часть)",
-                    "objectives": [{{"title": "Конкретное действие", "description": "Критерий успеха", "estimated_hours": 5}}]
-                }}
-            ]
-        }}
         """
-        resp = await self._ask_llm("Архитектор Систем.", prompt, json_mode=True)
-        return self._parse(resp, GoalHierarchy)
+        msgs = self._build_messages("Архитектор Систем.", prompt)
+        return await self.llm.create(GoalHierarchy, msgs)
 
     async def _gen_roadmap(self, hierarchy_json: str, feedback: str = "") -> StrategicRoadmap:
+        """Генерирует дорожную карту с гарантированной Pydantic схемой."""
         context = self._get_full_context("таймлайн")
         feedback_instr = f"⚠️ ПРАВКА: '{feedback}'." if feedback else ""
         prompt = f"""
@@ -248,24 +185,12 @@ class StrategistAgent:
         
         Задача: Разложить эти задачи во времени (Roadmap).
         Создай последовательные фазы (месяцы или этапы).
-        
-        JSON SCHEMA:
-        {{
-            "goal_name": "...", 
-            "total_duration_months": int, 
-            "phases": [
-                {{
-                    "phase_name": "Месяц 1: ...", 
-                    "description": "Главный фокус", 
-                    "key_topics": ["тема 1", "тема 2"]
-                }}
-            ]
-        }}
         """
-        resp = await self._ask_llm("Визионер.", prompt, json_mode=True)
-        return self._parse(resp, StrategicRoadmap)
+        msgs = self._build_messages("Визионер.", prompt)
+        return await self.llm.create(StrategicRoadmap, msgs)
 
     async def _gen_tactics(self, phase_obj: dict, feedback: str = "") -> TacticalMonth:
+        """Генерирует тактический план с проверкой HealthCoach."""
         context = self._get_full_context("план недели")
         current_date = pendulum.now(tz=self.user_tz).to_date_string()
         calendar_density = get_calendar_density_tool({"date": current_date})
@@ -280,25 +205,16 @@ class StrategistAgent:
         {feedback_instr}
         
         Задача: Разбить задачи этапа на 4 недели.
-        
-        JSON SCHEMA:
-        {{
-            "month_name": "...", 
-            "weeks": [
-                {{
-                    "week_dates": "DD.MM - DD.MM", 
-                    "week_goal": "...", 
-                    "key_tasks": ["Задача 1", "Задача 2"]
-                }}
-            ]
-        }}
         """
-        draft_resp = await self._ask_llm("Тактик.", prompt, json_mode=True)
-        draft_obj = self._parse(draft_resp, TacticalMonth)
+        msgs = self._build_messages("Тактик.", prompt)
+        draft_obj = await self.llm.create(TacticalMonth, msgs)
         
-        if not draft_obj: return None 
+        if not draft_obj: 
+            return None 
 
-        audit_result = await self.health_critic.audit_plan(draft_resp)
+        # Проверка HealthCoach (передаём JSON представление)
+        draft_json = draft_obj.model_dump_json()
+        audit_result = await self.health_critic.audit_plan(draft_json)
         if "APPROVED" in audit_result:
             return draft_obj
         
@@ -306,23 +222,19 @@ class StrategistAgent:
         remedy_prompt = f"""
         Твой план был отвергнут Врачом (Red Team). 
         КРИТИКА: "{audit_result}". 
+        Исходный план: {draft_json}
         
         ЗАДАЧА: Исправь план, устранив риски.
-        
-        ОЧЕНЬ ВАЖНО:
-        1. ВЕРНИ ТОЛЬКО JSON, СТРОГО ПО СХЕМЕ TacticalMonth.
-        2. НЕ ДОБАВЛЯЙ никаких полей типа "status", "analysis" или "verification".
-        3. Структура: {{ "month_name": "...", "weeks": [...] }}
         """
         
-        final_resp = await self._ask_llm("Тактик (Исправление).", remedy_prompt, json_mode=True)
-        final_obj = self._parse(final_resp, TacticalMonth)
+        remedy_msgs = self._build_messages("Тактик (Исправление).", remedy_prompt)
+        final_obj = await self.llm.create(TacticalMonth, remedy_msgs)
         
-        # Fallback: если исправление сломало JSON, возвращаем исходный черновик, чтобы не падать с ошибкой
+        # Fallback: если исправление не удалось, возвращаем исходный черновик
         if final_obj:
             return final_obj
         else:
-            logger.error("Failed to parse remedied tactics. Falling back to draft.")
+            logger.error("Failed to generate remedied tactics. Falling back to draft.")
             return draft_obj
 
     # ==========================================
@@ -365,7 +277,7 @@ class StrategistAgent:
             - ВЕРНИ ТОЛЬКО СЛОВО 'READY'.
             """
             
-            resp = await self._ask_llm(sys_prompt, user_text)
+            resp = await self._ask_llm_text(sys_prompt, user_text)
             
             if "READY" in resp:
                 self.memory.save_fact(f"Planning Context: {user_text} (Goal: {draft_goal})", "planning_context")
@@ -409,7 +321,7 @@ class StrategistAgent:
                     report = self._format_hierarchy(h)
                     return f"🔄 <b>ОБНОВЛЕННАЯ СТРУКТУРА (v2)</b>\n\n{report}Внес правки ({intent.feedback_summary}). Теперь утверждаем?"
 
-            return await self._ask_llm("Ответь на вопрос пользователя по поводу стратегии.", user_text)
+            return await self._ask_llm_text("Ответь на вопрос пользователя по поводу стратегии.", user_text)
 
         # --- PHASE 2: ROADMAP (ТАЙМЛАЙН) ---
         elif phase == "PHASE_2_ROADMAP":
@@ -486,12 +398,34 @@ class StrategistAgent:
 
         return "Не понял статус. Напиши /reset_planning для сброса."
 
-    # --- МЕТОДЫ РЕВЬЮ (Без изменений) ---
+    # --- МЕТОДЫ РЕВЬЮ ---
     async def perform_weekly_review(self, plan: str, calendar_facts: str) -> ReviewResult:
+        """Выполняет недельное ревью с гарантированной схемой."""
         prompt = f"Ревью недели. ПЛАН: {plan}. ФАКТ: {calendar_facts}."
-        resp = await self._ask_llm("Аналитик.", prompt, json_mode=True)
-        return self._parse(resp, ReviewResult)
+        msgs = self._build_messages("Аналитик.", prompt)
+        return await self.llm.create(ReviewResult, msgs)
 
     async def perform_monthly_reflection(self, logs: str, roadmap: str) -> str:
+        """Выполняет месячную рефлексию (текстовый ответ)."""
         prompt = f"Ревью месяца. Логи: {logs}. Roadmap: {roadmap}."
-        return await self._ask_llm("Стратег.", prompt)
+        return await self._ask_llm_text("Стратег.", prompt)
+    
+    # --- LEGACY: Очистка JSON для обратной совместимости с сохранёнными данными ---
+    @staticmethod
+    def _clean_json(text: str) -> str:
+        """
+        Минимальная очистка JSON для обратной совместимости.
+        Новые данные генерируются через instructor и не требуют очистки.
+        """
+        import re
+        text = text.strip()
+        # Удаляем markdown обёртку если есть
+        if "```" in text:
+            match = re.search(r'```(?:json)?(.*?)```', text, re.DOTALL)
+            if match:
+                text = match.group(1).strip()
+        # Отрезаем мусор после последней скобки
+        last_brace = max(text.rfind('}'), text.rfind(']'))
+        if last_brace != -1 and last_brace < len(text) - 1:
+            text = text[:last_brace + 1]
+        return text

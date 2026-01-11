@@ -2,6 +2,7 @@
 openai>=1.10.0
 pydantic>=2.5.0
 numpy
+instructor>=1.0.0    # Structured outputs для LLM
 
 # --- Telegram Bot ---
 aiogram>=3.3.0
