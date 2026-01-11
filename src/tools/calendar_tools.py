@@ -769,9 +769,11 @@ class GoogleTasksManager:
                 task_body['notes'] = data.notes
             
             if data.due_date:
-                # Google Tasks требует RFC3339 формат для due
+                # Google Tasks API требует дату в формате RFC3339 UTC
+                # Важно: используем полдень UTC чтобы избежать сдвига на предыдущий день
                 due_dt = pendulum.parse(data.due_date, tz=self.user_tz).start_of('day')
-                task_body['due'] = due_dt.to_rfc3339_string()
+                # Конвертируем в UTC и ставим полдень, чтобы не было сдвига дня
+                task_body['due'] = f"{due_dt.format('YYYY-MM-DD')}T12:00:00.000Z"
             
             result = self.service.tasks().insert(tasklist=task_list_id, body=task_body).execute()
             
@@ -794,8 +796,9 @@ class GoogleTasksManager:
             if data.notes is not None:
                 task['notes'] = data.notes
             if data.due_date:
+                # Google Tasks API требует дату в формате RFC3339 UTC
                 due_dt = pendulum.parse(data.due_date, tz=self.user_tz).start_of('day')
-                task['due'] = due_dt.to_rfc3339_string()
+                task['due'] = f"{due_dt.format('YYYY-MM-DD')}T12:00:00.000Z"
             if data.completed is not None:
                 task['status'] = 'completed' if data.completed else 'needsAction'
                 if data.completed:
