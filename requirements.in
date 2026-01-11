@@ -22,6 +22,7 @@ pendulum
 tenacity
 apscheduler>=3.10.0
 pyyaml              # Для загрузки промптов из YAML файлов
+beautifulsoup4      # Для надежного парсинга и санитизации HTML
 
 # --- DevOps, Testing & Quality Assurance ---
 flake8              # Для линтинга кода в CI/CD (Static Analysis)

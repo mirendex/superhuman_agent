@@ -3,6 +3,7 @@ import json
 import re
 import html
 import pendulum
+from bs4 import BeautifulSoup, NavigableString
 from openai import AsyncOpenAI, APIConnectionError, RateLimitError
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 
@@ -652,80 +653,68 @@ class LifeOSAgent:
             
         return "⚠️ Слишком много шагов."
 
+    # Разрешенные HTML-теги для Telegram
+    ALLOWED_TAGS = {'b', 'i', 'u', 's', 'code', 'pre', 'a', 'tg-spoiler'}
+
     def _sanitize_html(self, text: str) -> str:
-        """Конвертирует Markdown в HTML и валидирует теги для Telegram."""
-        if not text: return ""
+        """
+        Конвертирует Markdown в HTML и валидирует теги для Telegram.
+        Использует BeautifulSoup для надежного парсинга HTML.
+        """
+        if not text:
+            return ""
         
-        # Дополнительная очистка на случай галлюцинаций
+        # 1. Очистка галлюцинаций (названия инструментов, лишние ID)
         text = re.sub(r'resolve_overlaps', '', text, flags=re.IGNORECASE)
         text = re.sub(r'shift_day_schedule', '', text, flags=re.IGNORECASE)
         text = re.sub(r'[\[\(]ID:.*?[\]\)]', '', text, flags=re.IGNORECASE)
-        text = re.sub(r'^\s*[-*_]{3,}\s*$', '', text, flags=re.MULTILINE)
-        text = re.sub(r'^\s*#{1,6}\s+(.*?)\s*$', r'\n<b>\1</b>', text, flags=re.MULTILINE)
-        text = re.sub(r'^\s*[\-\*]\s+', '• ', text, flags=re.MULTILINE)
-        text = re.sub(r'\*\*(.*?)\*\*', r'<b>\1</b>', text)
-        text = re.sub(r'(?<!\*)\*(.*?)\*(?!\*)', r'<i>\1</i>', text)
-        text = re.sub(r'\n{3,}', '\n\n', text)
         
-        # Валидация и исправление незакрытых HTML-тегов для Telegram
+        # 2. Markdown -> HTML конвертация
+        text = re.sub(r'^\s*[-*_]{3,}\s*$', '', text, flags=re.MULTILINE)  # Убираем hr
+        text = re.sub(r'^\s*#{1,6}\s+(.*?)\s*$', r'\n<b>\1</b>', text, flags=re.MULTILINE)  # Заголовки
+        text = re.sub(r'^\s*[\-\*]\s+', '• ', text, flags=re.MULTILINE)  # Списки
+        text = re.sub(r'\*\*(.*?)\*\*', r'<b>\1</b>', text)  # Bold
+        text = re.sub(r'(?<!\*)\*(.*?)\*(?!\*)', r'<i>\1</i>', text)  # Italic
+        text = re.sub(r'\n{3,}', '\n\n', text)  # Убираем лишние переносы
+        
+        # 3. Валидация HTML через BeautifulSoup
         text = self._fix_html_tags(text)
         
         return text.strip()
     
     def _fix_html_tags(self, text: str) -> str:
-        """Закрывает незакрытые теги и удаляет невалидные для Telegram."""
-        # Telegram поддерживает: b, i, u, s, code, pre, a, tg-spoiler
-        allowed_tags = {'b', 'i', 'u', 's', 'code', 'pre', 'a', 'tg-spoiler'}
-        
-        # Стек открытых тегов
-        tag_stack = []
-        result = []
-        i = 0
-        
-        while i < len(text):
-            if text[i] == '<':
-                # Ищем закрывающую скобку
-                end = text.find('>', i)
-                if end == -1:
-                    # Незакрытый < — экранируем
-                    result.append('&lt;')
-                    i += 1
-                    continue
-                
-                tag_content = text[i+1:end]
-                
-                # Проверяем на закрывающий тег
-                if tag_content.startswith('/'):
-                    tag_name = tag_content[1:].split()[0].lower()
-                    if tag_name in allowed_tags:
-                        # Проверяем, есть ли соответствующий открытый тег
-                        if tag_stack and tag_stack[-1] == tag_name:
-                            tag_stack.pop()
-                            result.append(f'</{tag_name}>')
-                        # Иначе игнорируем лишний закрывающий тег
-                    i = end + 1
-                    continue
-                
-                # Открывающий тег
-                tag_name = tag_content.split()[0].lower()
-                if tag_name in allowed_tags:
-                    tag_stack.append(tag_name)
-                    result.append(text[i:end+1])
+        """
+        Удаляет невалидные теги и исправляет вложенность с помощью BeautifulSoup.
+        Оставляет только разрешенные в Telegram теги.
+        """
+        try:
+            soup = BeautifulSoup(text, 'html.parser')
+            
+            # Рекурсивно обрабатываем все теги
+            for tag in soup.find_all(True):  # True = все теги
+                if tag.name not in self.ALLOWED_TAGS:
+                    # Заменяем неразрешенный тег его содержимым (unwrap)
+                    tag.unwrap()
                 else:
-                    # Неподдерживаемый тег — экранируем
-                    result.append(html.escape(text[i:end+1]))
-                
-                i = end + 1
-            else:
-                result.append(text[i])
-                i += 1
-        
-        # Закрываем все незакрытые теги в обратном порядке
-        while tag_stack:
-            tag = tag_stack.pop()
-            result.append(f'</{tag}>')
-        
-        return ''.join(result)
+                    # Для разрешенных тегов: удаляем все атрибуты кроме href для <a>
+                    if tag.name == 'a':
+                        # Оставляем только href
+                        allowed_attrs = {'href': tag.get('href')} if tag.get('href') else {}
+                        tag.attrs = allowed_attrs
+                    else:
+                        # Удаляем все атрибуты
+                        tag.attrs = {}
+            
+            # Преобразуем обратно в строку
+            # decode_contents() возвращает содержимое без внешнего тега
+            result = soup.decode_contents()
+            
+            return result
+            
+        except Exception as e:
+            # Если парсинг не удался, возвращаем текст без HTML
+            logger.warning(f"HTML parsing failed: {e}")
+            return self.strip_html(text)
     
     @staticmethod
     def strip_html(text: str) -> str:

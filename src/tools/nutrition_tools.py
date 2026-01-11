@@ -4,6 +4,9 @@ import os
 from openai import AsyncOpenAI
 from pydantic import BaseModel
 
+from src.prompts import get_prompt
+
+
 class NutritionData(BaseModel):
     summary: str
     calories: int
@@ -20,18 +23,8 @@ class NutritionExpert:
     async def analyze_food(self, image_bytes: bytes) -> str:
         base64_image = base64.b64encode(image_bytes).decode('utf-8')
         
-        prompt = """
-        Проанализируй фото еды.
-        ВЕРНИ СТРОГИЙ JSON:
-        {
-            "summary": "Краткое описание на русском с советом",
-            "dish_name": "Название блюда (например 'Овсянка с ягодами')",
-            "calories": 350,
-            "protein": 12,
-            "fat": 8,
-            "carbs": 45
-        }
-        """
+        # Загружаем промпт из YAML (поддерживает hot reload)
+        prompt = get_prompt("nutrition.food_analysis_prompt")
 
         try:
             response = await self.client.chat.completions.create(
