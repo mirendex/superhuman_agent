@@ -456,6 +456,10 @@ IDLE_TOOLS = [
 # ==========================================
 
 class LifeOSAgent:
+    # Порог для автоматического сжатия истории (каждые N сообщений)
+    HISTORY_COMPRESSION_THRESHOLD = 20
+    HISTORY_KEEP_RECENT = 6  # Сколько последних сообщений сохранять
+    
     def __init__(self):
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
         self.model = "google/gemini-3-flash-preview"
@@ -508,21 +512,37 @@ class LifeOSAgent:
         time_str = f"{now.to_datetime_string()} | {now.format('h:mm A')} | {part_of_day}"
 
         try:
-            # Получаем обзор ближайших 2 дней для контекста
-            today_ev = self.calendar_manager.list_events(now.to_date_string(), days=2)
-        except: today_ev = "Нет данных."
+            # 💡 Используем компактный формат для экономии токенов
+            today_ev = self.calendar_manager.get_compact_events(
+                now.to_date_string(), 
+                days=2, 
+                max_events=12
+            )
+        except: 
+            today_ev = "Нет данных."
         
         return (
             f"📅 СЕЙЧАС: {time_str} (День недели: {now.day_of_week})\n"
             f"TZ: {self.user_tz}\n"
             f"{profile}\n"
             f"{goals}\n"
-            f"📆 КАЛЕНДАРЬ (Ближайшие 48ч):\n{today_ev}"
+            f"📆 КАЛЕНДАРЬ (Ближайшие 48ч):{today_ev}"
         )
 
     @trace_span("agent_run")
     async def run(self, user_text: str):
         """Основная точка входа для обработки сообщения пользователя."""
+        
+        # 0. Автоматическое сжатие истории (экономия токенов)
+        if self.memory.get_message_count() >= self.HISTORY_COMPRESSION_THRESHOLD:
+            try:
+                await self.memory.compress_history(
+                    llm_client=self.client,
+                    model=self.model,
+                    keep_recent=self.HISTORY_KEEP_RECENT
+                )
+            except Exception as e:
+                logger.warning(f"Сжатие истории не удалось: {e}")
         
         # 1. Проверка безопасности
         if not self.security.check_input_safety(user_text):

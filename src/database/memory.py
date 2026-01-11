@@ -290,6 +290,98 @@ class AgentMemory:
             if state:
                 state.value = "IDLE"
 
+    def get_message_count(self) -> int:
+        """Возвращает количество сообщений в истории."""
+        with self.session_scope() as s:
+            return s.query(ChatMessage).count()
+
+    async def compress_history(self, llm_client, model: str, keep_recent: int = 4) -> bool:
+        """
+        Сжимает историю диалога в краткое резюме.
+        
+        Алгоритм:
+        1. Берет все сообщения кроме последних `keep_recent`
+        2. Генерирует summary через LLM
+        3. Сохраняет summary как факт в категорию 'conversation_summary'
+        4. Удаляет старые сообщения
+        
+        Args:
+            llm_client: AsyncOpenAI клиент для генерации summary
+            model: Название модели
+            keep_recent: Сколько последних сообщений сохранить
+            
+        Returns:
+            True если сжатие выполнено, False если недостаточно сообщений
+        """
+        with self.session_scope() as s:
+            total_msgs = s.query(ChatMessage).count()
+            
+            # Не сжимаем если мало сообщений
+            if total_msgs <= keep_recent + 2:
+                return False
+            
+            # Получаем старые сообщения для сжатия
+            all_msgs = s.query(ChatMessage).order_by(ChatMessage.id.asc()).all()
+            to_compress = all_msgs[:-keep_recent] if keep_recent > 0 else all_msgs
+            
+            if len(to_compress) < 3:
+                return False
+            
+            # Формируем текст для сжатия
+            conversation_text = ""
+            for msg in to_compress:
+                try:
+                    data = json.loads(msg.content_json)
+                    role = data.get('role', 'unknown')
+                    content = data.get('content', '')[:500]  # Обрезаем длинные сообщения
+                    conversation_text += f"{role}: {content}\n"
+                except:
+                    pass
+            
+            # Ограничиваем входной текст
+            if len(conversation_text) > 4000:
+                conversation_text = conversation_text[:4000] + "\n...[обрезано]..."
+        
+        # Генерируем summary через LLM
+        try:
+            resp = await llm_client.chat.completions.create(
+                model=model,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "Ты — ассистент для сжатия диалогов. "
+                            "Создай КРАТКОЕ резюме (2-4 предложения) ключевых тем, решений и фактов из диалога. "
+                            "Фокусируйся на: договоренностях, важных датах, решениях пользователя, выявленных фактах о пользователе. "
+                            "НЕ включай приветствия, вежливость, технические детали. "
+                            "Пиши от третьего лица: 'Пользователь обсуждал...', 'Было решено...'"
+                        )
+                    },
+                    {"role": "user", "content": f"Сожми этот диалог:\n\n{conversation_text}"}
+                ],
+                max_tokens=300
+            )
+            summary = resp.choices[0].message.content.strip()
+        except Exception as e:
+            print(f"⚠️ History compression LLM error: {e}")
+            return False
+        
+        # Сохраняем summary как факт
+        import pendulum
+        timestamp = pendulum.now().to_datetime_string()
+        await self.save_fact(
+            f"[Сводка диалога {timestamp}]: {summary}", 
+            category="conversation_summary"
+        )
+        
+        # Удаляем старые сообщения
+        with self.session_scope() as s:
+            ids_to_delete = [msg.id for msg in to_compress]
+            s.query(ChatMessage).filter(ChatMessage.id.in_(ids_to_delete)).delete(synchronize_session=False)
+        
+        print(f"📦 История сжата: {len(to_compress)} сообщений → 1 факт")
+        return True
+
     # --- FACTS ---
     def _extract_tags(self, text: str) -> str:
         if not text: return ""

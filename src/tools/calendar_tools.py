@@ -239,6 +239,66 @@ class GoogleCalendarManager:
         except Exception as e:
             return f"Error listing events: {e}"
 
+    # --- 1.5. КОМПАКТНЫЙ СПИСОК (для контекста LLM) ---
+    def get_compact_events(self, date: str, days: int = 2, max_events: int = 15) -> str:
+        """
+        Возвращает компактное представление календаря для экономии токенов.
+        Формат: "HH:MM-HH:MM Название" без ID, иконок и статусов.
+        
+        Args:
+            date: Дата начала (YYYY-MM-DD)
+            days: Количество дней
+            max_events: Максимум событий (обрезает остальные)
+        """
+        try:
+            start = pendulum.parse(date, tz=self.user_tz).start_of('day')
+            end = start.add(days=days).end_of('day')
+            events = self._get_raw_events(start, end)
+            
+            if not events:
+                return "Нет событий."
+            
+            now = pendulum.now(self.user_tz)
+            lines = []
+            current_day = None
+            event_count = 0
+            
+            for event in events:
+                if event_count >= max_events:
+                    remaining = len(events) - max_events
+                    lines.append(f"... и ещё {remaining} событий")
+                    break
+                
+                summary = event.get('summary', 'Без названия')[:30]  # Обрезаем длинные названия
+                
+                if 'date' in event['start']:
+                    # All-day event
+                    day_str = pendulum.parse(event['start']['date']).format("DD.MM")
+                    if day_str != current_day:
+                        lines.append(f"\n📅 {day_str}:")
+                        current_day = day_str
+                    lines.append(f"  🔸 Весь день: {summary}")
+                else:
+                    # Timed event
+                    start_dt = pendulum.parse(event['start']['dateTime']).in_timezone(self.user_tz)
+                    end_dt = pendulum.parse(event['end']['dateTime']).in_timezone(self.user_tz)
+                    
+                    day_str = start_dt.format("DD.MM")
+                    if day_str != current_day:
+                        lines.append(f"\n📅 {day_str}:")
+                        current_day = day_str
+                    
+                    # Маркер текущего события
+                    marker = "▶️" if start_dt <= now <= end_dt else "  "
+                    time_range = f"{start_dt.format('HH:mm')}-{end_dt.format('HH:mm')}"
+                    lines.append(f"{marker}{time_range} {summary}")
+                
+                event_count += 1
+            
+            return "\n".join(lines)
+        except Exception as e:
+            return f"Ошибка: {e}"
+
     # --- 2. ПОИСК СЛОТОВ (FIND SLOTS) ---
     def find_slots(self, args: dict) -> str:
         try:
