@@ -19,6 +19,7 @@ from src.tools.nutrition_tools import NutritionExpert
 from src.tools.calendar_tools import GoogleCalendarManager
 from src.database.memory import AgentMemory
 from src.tools.health_tools import get_health_data_tool, GoogleFitManager
+from src.infrastructure.middlewares import AccessControlMiddleware
 
 logging.basicConfig(
     level=logging.INFO,
@@ -33,6 +34,10 @@ USER_TZ = os.getenv("USER_TIMEZONE", "Europe/Berlin")
 # Инициализация бота
 bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode="HTML"))
 dp = Dispatcher()
+
+# Регистрация middleware (защита от неавторизованных пользователей)
+dp.message.middleware(AccessControlMiddleware())
+dp.callback_query.middleware(AccessControlMiddleware())
 
 # Инициализация агентов
 agent = LifeOSAgent()
@@ -128,7 +133,6 @@ def get_planning_keyboard(show_approve=True):
 
 @dp.message(CommandStart())
 async def cmd_start(message: types.Message):
-    if str(message.from_user.id) != ALLOWED_USER_ID: return
     await message.answer(
         "🚀 <b>LifeOS v3.2 (Strategy Update)</b>\n\n"
         "• <b>Auto-Health:</b> Сам считаю BMI и выбираю режим (Набор/Сушка/Норма).\n"
@@ -137,15 +141,12 @@ async def cmd_start(message: types.Message):
 
 @dp.message(Command("reset"))
 async def cmd_reset(message: types.Message):
-    if str(message.from_user.id) != ALLOWED_USER_ID: return
     response = await agent.run("/reset")
     await message.answer(response)
 
 @dp.callback_query(F.data.startswith("plan_"))
 async def handle_planning_callbacks(callback: CallbackQuery):
-    if str(callback.from_user.id) != ALLOWED_USER_ID: return
-    
-    action = callback.data.split("_")[1] # approve / cancel
+    action = callback.data.split("_")[1]  # approve / cancel
     await callback.answer()
     
     if action == "cancel":
@@ -178,8 +179,6 @@ async def handle_planning_callbacks(callback: CallbackQuery):
 
 @dp.message(F.photo)
 async def handle_photo(message: types.Message):
-    if str(message.from_user.id) != ALLOWED_USER_ID: return
-    
     msg = await message.answer("📸 <i>Анализирую блюдо...</i>")
     typing_task = asyncio.create_task(_keep_typing(message.chat.id))
     
@@ -202,8 +201,6 @@ async def handle_photo(message: types.Message):
 
 @dp.message(F.text)
 async def handle_text(message: types.Message):
-    if str(message.from_user.id) != ALLOWED_USER_ID: return
-    
     typing_task = asyncio.create_task(_keep_typing(message.chat.id))
     try:
         response = await agent.run(message.text)
