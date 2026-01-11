@@ -21,7 +21,9 @@ SCOPES = [
     'https://www.googleapis.com/auth/fitness.sleep.read',
     'https://www.googleapis.com/auth/fitness.nutrition.write',
     'https://www.googleapis.com/auth/fitness.heart_rate.read', # Чтение пульса
-    'https://www.googleapis.com/auth/fitness.body.read'        # Чтение веса
+    'https://www.googleapis.com/auth/fitness.body.read',       # Чтение веса
+    'https://www.googleapis.com/auth/tasks',
+    'https://www.googleapis.com/auth/tasks.readonly'
 ]
 
 # ==========================================
@@ -509,6 +511,22 @@ class GoogleFitManager:
         except Exception as e:
             raise e
 
+    def _detect_meal_type(self) -> str:
+        """Автоматически определяет тип приёма пищи по времени суток."""
+        now = pendulum.now(tz=self.user_tz)
+        hour = now.hour
+        
+        if 5 <= hour < 11:
+            return "breakfast"  # Завтрак: 05:00 - 10:59
+        elif 11 <= hour < 15:
+            return "lunch"      # Обед: 11:00 - 14:59
+        elif 15 <= hour < 18:
+            return "snack"      # Дневной перекус: 15:00 - 17:59
+        elif 18 <= hour < 22:
+            return "dinner"     # Ужин: 18:00 - 21:59
+        else:
+            return "snack"      # Ночной/вечерний перекус: 22:00 - 04:59
+
     def log_nutrition(self, args: dict):
         try:
             data = LogNutritionSchema(**args)
@@ -525,9 +543,23 @@ class GoogleFitManager:
                 "carbs.total": float(data.carbs)
             }
             
+            # Автоопределение типа приёма пищи, если не указан или unknown
+            meal_type = data.meal_type
+            if meal_type == "unknown" or not meal_type:
+                meal_type = self._detect_meal_type()
+            
             # 1=unknown, 2=breakfast, 3=lunch, 4=dinner, 5=snack
             meal_map = {"breakfast": 2, "lunch": 3, "dinner": 4, "snack": 5}
-            meal_val = meal_map.get(data.meal_type, 5)
+            meal_val = meal_map.get(meal_type, 5)
+            
+            # Названия на русском для отображения
+            meal_names = {
+                "breakfast": "🌅 Завтрак",
+                "lunch": "☀️ Обед", 
+                "dinner": "🌙 Ужин",
+                "snack": "🍎 Перекус"
+            }
+            meal_display = meal_names.get(meal_type, "🍽 Приём пищи")
             
             point = {
                 "dataTypeName": "com.google.nutrition", 
@@ -551,7 +583,17 @@ class GoogleFitManager:
                 userId="me", dataSourceId=datasource_id, datasetId=dataset_id, body=dataset_payload
             ).execute()
             
-            return f"✅ <b>Записано в Google Fit:</b> {data.food_item_name} ({data.calories} ккал)"
+            # Формируем полный ответ с КБЖУ
+            return (
+                f"✅ <b>Записано в Google Fit</b>\n\n"
+                f"🍽 <b>{data.food_item_name}</b>\n"
+                f"📍 {meal_display}\n\n"
+                f"📊 <b>КБЖУ:</b>\n"
+                f"• 🔥 Калории: <b>{data.calories}</b> ккал\n"
+                f"• 🥩 Белки: <b>{data.protein}</b> г\n"
+                f"• 🧈 Жиры: <b>{data.fat}</b> г\n"
+                f"• 🍞 Углеводы: <b>{data.carbs}</b> г"
+            )
         except Exception as e:
             logger.error(f"Fit Write Error: {e}")
             return f"Ошибка записи еды: {e}"

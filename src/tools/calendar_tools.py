@@ -19,7 +19,9 @@ SCOPES = [
     'https://www.googleapis.com/auth/calendar.events',
     'https://www.googleapis.com/auth/fitness.activity.read',
     'https://www.googleapis.com/auth/fitness.sleep.read',
-    'https://www.googleapis.com/auth/fitness.nutrition.write'
+    'https://www.googleapis.com/auth/fitness.nutrition.write',
+    'https://www.googleapis.com/auth/tasks',
+    'https://www.googleapis.com/auth/tasks.readonly'
 ]
 
 # Карта цветов Google Calendar
@@ -86,6 +88,32 @@ class ShiftDaySchema(BaseModel):
 class OptimizeScheduleSchema(BaseModel):
     date: str = Field(..., description="YYYY-MM-DD")
     buffer_minutes: int = Field(10, description="Минимальный перерыв между задачами")
+
+# ==========================================
+# SCHEMAS ДЛЯ TASKS API
+# ==========================================
+
+class CreateTaskSchema(BaseModel):
+    title: str = Field(..., description="Название задачи")
+    notes: Optional[str] = Field(None, description="Описание/заметки")
+    due_date: Optional[str] = Field(None, description="Дедлайн (YYYY-MM-DD)")
+    task_list_name: Optional[str] = Field(None, description="Имя списка задач (по умолчанию: основной)")
+
+class UpdateTaskSchema(BaseModel):
+    task_id: str = Field(..., description="ID задачи")
+    title: Optional[str] = Field(None, description="Новое название")
+    notes: Optional[str] = Field(None, description="Новое описание")
+    due_date: Optional[str] = Field(None, description="Новый дедлайн (YYYY-MM-DD)")
+    completed: Optional[bool] = Field(None, description="Отметить завершенной")
+    task_list_name: Optional[str] = Field(None, description="Имя списка задач")
+
+class DeleteTaskSchema(BaseModel):
+    task_id: str = Field(..., description="ID задачи")
+    task_list_name: Optional[str] = Field(None, description="Имя списка задач")
+
+class ListTasksSchema(BaseModel):
+    task_list_name: Optional[str] = Field(None, description="Имя списка задач (по умолчанию: основной)")
+    show_completed: bool = Field(False, description="Показывать завершённые")
 
 # ==========================================
 # МЕНЕДЖЕР КАЛЕНДАРЯ
@@ -606,7 +634,201 @@ class GoogleCalendarManager:
         except Exception as e:
             return f"Error optimizing: {e}"
 
-# --- TOOL WRAPPERS ---
+# ==========================================
+# МЕНЕДЖЕР GOOGLE TASKS
+# ==========================================
+
+class GoogleTasksManager:
+    def __init__(self):
+        self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
+        self.creds = self._authenticate()
+        
+        if self.creds:
+            self.service = build('tasks', 'v1', credentials=self.creds)
+        else:
+            self.service = MagicMock()
+
+    def _authenticate(self):
+        """Авторизация через OAuth2."""
+        if not os.path.exists('credentials.json') and not os.path.exists('token.json'):
+            logger.warning("⚠️ Credentials not found. Using MOCK service.")
+            return None
+        
+        creds = None
+        if os.path.exists('token.json'):
+            creds = Credentials.from_authorized_user_file('token.json', SCOPES)
+        
+        if not creds or not creds.valid:
+            if creds and creds.expired and creds.refresh_token:
+                try:
+                    creds.refresh(Request())
+                except:
+                    if os.path.exists('token.json'): os.remove('token.json')
+                    return self._authenticate()
+            else:
+                try:
+                    flow = InstalledAppFlow.from_client_secrets_file('credentials.json', SCOPES)
+                    creds = flow.run_local_server(port=0)
+                except Exception as e:
+                    logger.error(f"Auth Flow Error: {e}")
+                    return None
+            
+            with open('token.json', 'w') as token:
+                token.write(creds.to_json())
+        return creds
+
+    def _get_task_list_id(self, list_name: Optional[str] = None) -> str:
+        """Получает ID списка задач по имени или возвращает основной (@default)."""
+        if not list_name:
+            return "@default"
+        
+        try:
+            result = self.service.tasklists().list().execute()
+            for tl in result.get('items', []):
+                if tl.get('title', '').lower() == list_name.lower():
+                    return tl['id']
+        except Exception as e:
+            logger.error(f"Error getting task lists: {e}")
+        
+        return "@default"
+
+    def list_task_lists(self) -> str:
+        """Возвращает список всех списков задач."""
+        try:
+            result = self.service.tasklists().list().execute()
+            lists = result.get('items', [])
+            
+            if not lists:
+                return "📋 Списков задач не найдено."
+            
+            report = "📋 <b>Списки задач:</b>\n"
+            for tl in lists:
+                report += f"• {tl.get('title', 'Без названия')} [ID: {tl['id'][-8:]}]\n"
+            return report
+        except Exception as e:
+            return f"Ошибка получения списков: {e}"
+
+    def list_tasks(self, args: dict) -> str:
+        """Возвращает список задач."""
+        try:
+            data = ListTasksSchema(**args)
+            task_list_id = self._get_task_list_id(data.task_list_name)
+            
+            result = self.service.tasks().list(
+                tasklist=task_list_id,
+                showCompleted=data.show_completed,
+                showHidden=data.show_completed
+            ).execute()
+            
+            tasks = result.get('items', [])
+            
+            if not tasks:
+                return "📝 Активных задач нет. Все сделано! 🎉"
+            
+            report = "📝 <b>Задачи:</b>\n\n"
+            
+            for task in tasks:
+                status_icon = "✅" if task.get('status') == 'completed' else "⬜"
+                title = task.get('title', 'Без названия')
+                task_id = task.get('id', '')
+                
+                # Дедлайн
+                due = task.get('due')
+                due_str = ""
+                if due:
+                    due_date = pendulum.parse(due)
+                    now = pendulum.now(tz=self.user_tz)
+                    if due_date < now.start_of('day'):
+                        due_str = f" ⚠️ <b>Просрочено:</b> {due_date.format('DD.MM')}"
+                    elif due_date.is_same_day(now):
+                        due_str = " 🔥 <b>Сегодня!</b>"
+                    else:
+                        due_str = f" 📅 До {due_date.format('DD.MM')}"
+                
+                # Заметки
+                notes = task.get('notes', '')
+                notes_str = f"\n   💬 {notes[:50]}..." if notes and len(notes) > 50 else (f"\n   💬 {notes}" if notes else "")
+                
+                report += f"[ID: {task_id[-8:]}] {status_icon} <b>{title}</b>{due_str}{notes_str}\n\n"
+            
+            return report.strip()
+        except Exception as e:
+            return f"Ошибка получения задач: {e}"
+
+    def create_task(self, args: dict) -> str:
+        """Создает новую задачу."""
+        try:
+            data = CreateTaskSchema(**args)
+            task_list_id = self._get_task_list_id(data.task_list_name)
+            
+            task_body = {
+                'title': data.title,
+            }
+            
+            if data.notes:
+                task_body['notes'] = data.notes
+            
+            if data.due_date:
+                # Google Tasks требует RFC3339 формат для due
+                due_dt = pendulum.parse(data.due_date, tz=self.user_tz).start_of('day')
+                task_body['due'] = due_dt.to_rfc3339_string()
+            
+            result = self.service.tasks().insert(tasklist=task_list_id, body=task_body).execute()
+            
+            due_info = f" (До {data.due_date})" if data.due_date else ""
+            return f"✅ <b>Задача создана:</b> {data.title}{due_info}"
+        except Exception as e:
+            return f"Ошибка создания задачи: {e}"
+
+    def update_task(self, args: dict) -> str:
+        """Обновляет существующую задачу."""
+        try:
+            data = UpdateTaskSchema(**args)
+            task_list_id = self._get_task_list_id(data.task_list_name)
+            
+            # Получаем текущую задачу
+            task = self.service.tasks().get(tasklist=task_list_id, task=data.task_id).execute()
+            
+            if data.title:
+                task['title'] = data.title
+            if data.notes is not None:
+                task['notes'] = data.notes
+            if data.due_date:
+                due_dt = pendulum.parse(data.due_date, tz=self.user_tz).start_of('day')
+                task['due'] = due_dt.to_rfc3339_string()
+            if data.completed is not None:
+                task['status'] = 'completed' if data.completed else 'needsAction'
+                if data.completed:
+                    task['completed'] = pendulum.now().to_rfc3339_string()
+                else:
+                    task.pop('completed', None)
+            
+            self.service.tasks().update(tasklist=task_list_id, task=data.task_id, body=task).execute()
+            
+            if data.completed:
+                return f"✅ Задача отмечена выполненной!"
+            return f"✅ Задача обновлена."
+        except Exception as e:
+            return f"Ошибка обновления задачи: {e}"
+
+    def delete_task(self, args: dict) -> str:
+        """Удаляет задачу."""
+        try:
+            data = DeleteTaskSchema(**args)
+            task_list_id = self._get_task_list_id(data.task_list_name)
+            
+            self.service.tasks().delete(tasklist=task_list_id, task=data.task_id).execute()
+            return "✅ Задача удалена."
+        except Exception as e:
+            return f"Ошибка удаления задачи: {e}"
+
+    def complete_task(self, args: dict) -> str:
+        """Отмечает задачу выполненной."""
+        args['completed'] = True
+        return self.update_task(args)
+
+
+# --- TOOL WRAPPERS (CALENDAR) ---
 def list_calendar_events_tool(args): return GoogleCalendarManager().list_events(args.get('date'), args.get('days', 7))
 def create_calendar_event_tool(args): return GoogleCalendarManager().create_event(args)
 def find_calendar_slots_tool(args): return GoogleCalendarManager().find_slots(args)
@@ -616,3 +838,11 @@ def delete_calendar_event_tool(args): return GoogleCalendarManager().delete_even
 def batch_update_schedule_tool(args): return GoogleCalendarManager().batch_update_events(args)
 def shift_day_schedule_tool(args): return GoogleCalendarManager().shift_day_tool(args)
 def resolve_overlaps_tool(args): return GoogleCalendarManager().resolve_overlaps(args)
+
+# --- TOOL WRAPPERS (TASKS) ---
+def list_tasks_tool(args): return GoogleTasksManager().list_tasks(args)
+def create_task_tool(args): return GoogleTasksManager().create_task(args)
+def update_task_tool(args): return GoogleTasksManager().update_task(args)
+def delete_task_tool(args): return GoogleTasksManager().delete_task(args)
+def complete_task_tool(args): return GoogleTasksManager().complete_task(args)
+def list_task_lists_tool(args): return GoogleTasksManager().list_task_lists()

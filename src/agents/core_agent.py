@@ -19,7 +19,14 @@ from src.tools.calendar_tools import (
     resolve_overlaps_tool, 
     GoogleCalendarManager,
     find_calendar_slots_tool,
-    get_calendar_density_tool
+    get_calendar_density_tool,
+    # Tasks API
+    list_tasks_tool,
+    create_task_tool,
+    update_task_tool,
+    delete_task_tool,
+    complete_task_tool,
+    list_task_lists_tool
 )
 from src.tools.planning_tools import (
     get_current_strategy_json_tool,
@@ -302,6 +309,90 @@ IDLE_TOOLS = [
                 "required": ["new_roadmap_json"]
             }
         }
+    },
+    # ==========================================
+    # GOOGLE TASKS (ЗАДАЧИ)
+    # ==========================================
+    {
+        "type": "function",
+        "function": {
+            "name": "list_tasks",
+            "description": "Показать список задач (Google Tasks). Используй для просмотра TODO-листа.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task_list_name": {"type": "string", "description": "Имя списка (опционально, по умолчанию основной)"},
+                    "show_completed": {"type": "boolean", "description": "Показывать выполненные (по умолчанию false)"}
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_task",
+            "description": "Создать новую задачу. Используй для TODO/напоминаний без конкретного времени.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Название задачи"},
+                    "notes": {"type": "string", "description": "Описание/заметки (опционально)"},
+                    "due_date": {"type": "string", "description": "Дедлайн YYYY-MM-DD (опционально)"},
+                    "task_list_name": {"type": "string", "description": "Имя списка (опционально)"}
+                },
+                "required": ["title"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "complete_task",
+            "description": "Отметить задачу выполненной.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string", "description": "ID задачи (получи из list_tasks)"},
+                    "task_list_name": {"type": "string", "description": "Имя списка (опционально)"}
+                },
+                "required": ["task_id"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_task",
+            "description": "Изменить задачу (название, дедлайн, заметки).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string", "description": "ID задачи"},
+                    "title": {"type": "string", "description": "Новое название (опционально)"},
+                    "notes": {"type": "string", "description": "Новое описание (опционально)"},
+                    "due_date": {"type": "string", "description": "Новый дедлайн YYYY-MM-DD (опционально)"},
+                    "completed": {"type": "boolean", "description": "Отметить выполненной (опционально)"},
+                    "task_list_name": {"type": "string", "description": "Имя списка (опционально)"}
+                },
+                "required": ["task_id"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_task",
+            "description": "Удалить задачу.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string", "description": "ID задачи"},
+                    "task_list_name": {"type": "string", "description": "Имя списка (опционально)"}
+                },
+                "required": ["task_id"]
+            }
+        }
     }
 ]
 
@@ -490,12 +581,18 @@ class LifeOSAgent:
         3. **ЗДОРОВЬЕ:**
            - Любые вопросы про еду/боль -> `consult_health_specialist`.
            
-        4. **ПРОБЛЕМЫ ГРАФИКА:**
+        4. **ЗАДАЧИ (TASKS) vs СОБЫТИЯ (EVENTS):**
+           - ЗАДАЧИ (create_task): Для TODO-листа, дел БЕЗ конкретного времени. Пример: "Купить молоко", "Позвонить маме".
+           - СОБЫТИЯ (create_calendar_event): Для дел С КОНКРЕТНЫМ ВРЕМЕНЕМ. Пример: "Встреча в 15:00", "Тренировка в 19:00".
+           - Если пользователь говорит "Напомни...", "Добавь в задачи...", "TODO..." -> используй create_task.
+           - Если говорит "Запланируй...", "Поставь на...время", "Встреча в..." -> используй create_calendar_event.
+           
+        5. **ПРОБЛЕМЫ ГРАФИКА:**
            - Видишь накладки? -> `resolve_overlaps`.
         
-        5. **ОПТИМИЗАЦИЯ:** Для массовых изменений используй `batch_update_schedule`.
+        6. **ОПТИМИЗАЦИЯ:** Для массовых изменений используй `batch_update_schedule`.
         
-        6. **ЕСТЕСТВЕННОСТЬ:** Не пиши названия функций юзеру. Пиши "✅ Я записал", "🧠 Я уточнил у врача".
+        7. **ЕСТЕСТВЕННОСТЬ:** Не пиши названия функций юзеру. Пиши "✅ Я записал", "🧠 Я уточнил у врача", "📝 Добавил в задачи".
         
         ФОРМАТИРОВАНИЕ: Используй HTML (<b>, <i>) для красоты + эмодзи из дизайн-системы.
         """
@@ -557,6 +654,12 @@ class LifeOSAgent:
                             res = await self.health_coach.run_consultation(args.get("query"), "")
                         elif fn_name == "get_current_strategy_json": res = get_current_strategy_json_tool(args)
                         elif fn_name == "update_strategy": res = update_strategy_tool(args)
+                        # Google Tasks
+                        elif fn_name == "list_tasks": res = list_tasks_tool(args)
+                        elif fn_name == "create_task": res = create_task_tool(args)
+                        elif fn_name == "update_task": res = update_task_tool(args)
+                        elif fn_name == "delete_task": res = delete_task_tool(args)
+                        elif fn_name == "complete_task": res = complete_task_tool(args)
                         else: res = f"Unknown Tool: {fn_name}"
                     except Exception as e: 
                         logger.error(f"Tool Execution Error ({fn_name}): {e}")
