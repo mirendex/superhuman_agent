@@ -81,12 +81,12 @@ class StrategistAgent:
     def _get_current_date(self) -> str:
         return pendulum.now(tz=self.user_tz).format("D MMMM YYYY", locale="ru")
 
-    def _get_full_context(self, query_text: str = "") -> str:
+    async def _get_full_context(self, query_text: str = "") -> str:
         base_ctx = self.memory.get_profile_str()
         active_goals = self.memory.get_active_goals_context()
         relevant_facts = ""
         if query_text:
-            relevant_facts = self.memory.search_relevant_facts(query_text)
+            relevant_facts = await self.memory.search_relevant_facts(query_text)
         return f"{base_ctx}\n\n{active_goals}\n\n🧠 Доп. факты:\n{relevant_facts}"
     
     def _get_temp_goal_context(self) -> str:
@@ -156,7 +156,7 @@ class StrategistAgent:
 
     async def _gen_hierarchy(self, goal: str, feedback: str = "") -> GoalHierarchy:
         """Генерирует иерархию целей с гарантированной Pydantic схемой."""
-        context = self._get_full_context(goal)
+        context = await self._get_full_context(goal)
         feedback_instr = get_prompt("strategist.feedback_instruction_template", feedback=feedback) if feedback else ""
         
         prompt = get_prompt("strategist.hierarchy_prompt", 
@@ -168,7 +168,7 @@ class StrategistAgent:
 
     async def _gen_roadmap(self, hierarchy_json: str, feedback: str = "") -> StrategicRoadmap:
         """Генерирует дорожную карту с гарантированной Pydantic схемой."""
-        context = self._get_full_context("таймлайн")
+        context = await self._get_full_context("таймлайн")
         feedback_instr = get_prompt("strategist.feedback_instruction_short", feedback=feedback) if feedback else ""
         
         prompt = get_prompt("strategist.roadmap_prompt",
@@ -180,7 +180,7 @@ class StrategistAgent:
 
     async def _gen_tactics(self, phase_obj: dict, feedback: str = "") -> TacticalMonth:
         """Генерирует тактический план с проверкой HealthCoach."""
-        context = self._get_full_context("план недели")
+        context = await self._get_full_context("план недели")
         current_date = pendulum.now(tz=self.user_tz).to_date_string()
         calendar_density = get_calendar_density_tool({"date": current_date})
         
@@ -246,7 +246,7 @@ class StrategistAgent:
             resp = await self._ask_llm_text(sys_prompt, user_text)
             
             if "READY" in resp:
-                self.memory.save_fact(f"Planning Context: {user_text} (Goal: {draft_goal})", "planning_context")
+                await self.memory.save_fact(f"Planning Context: {user_text} (Goal: {draft_goal})", "planning_context")
                 self.memory.set_planning_phase("PHASE_1_HIERARCHY")
                 return await self.run_conversation("Генерируй структуру")
             
@@ -258,7 +258,7 @@ class StrategistAgent:
                 draft_goal = self._get_temp_goal_context()
                 h = await self._gen_hierarchy(f"Цель: {draft_goal}. Создай структуру.")
                 if h:
-                    self.memory.save_fact(f"TEMP_HIERARCHY: {h.model_dump_json()}", "planning_temp")
+                    await self.memory.save_fact(f"TEMP_HIERARCHY: {h.model_dump_json()}", "planning_temp")
                     report = self._format_hierarchy(h)
                     return f"{report}Вот структура. Утверждаем структуру?"
                 return "⚠️ Ошибка генерации. Попробуй уточнить цель."
@@ -276,14 +276,14 @@ class StrategistAgent:
                 
                 rmap = await self._gen_roadmap(h_json)
                 if rmap:
-                    self.memory.save_fact(f"TEMP_ROADMAP: {rmap.model_dump_json()}", "planning_temp")
+                    await self.memory.save_fact(f"TEMP_ROADMAP: {rmap.model_dump_json()}", "planning_temp")
                     report = self._format_roadmap(rmap)
                     return f"{report}\nТаймлайн устраивает? Утверждаем план?"
             
             elif intent.action in ["REVISE", "INFO", "QUESTION"]:
                 h = await self._gen_hierarchy(f"Уточни цель.", feedback=intent.feedback_summary)
                 if h:
-                    self.memory.save_fact(f"TEMP_HIERARCHY: {h.model_dump_json()}", "planning_temp")
+                    await self.memory.save_fact(f"TEMP_HIERARCHY: {h.model_dump_json()}", "planning_temp")
                     report = self._format_hierarchy(h)
                     return f"🔄 <b>ОБНОВЛЕННАЯ СТРУКТУРА (v2)</b>\n\n{report}Внес правки ({intent.feedback_summary}). Теперь утверждаем?"
 
@@ -306,7 +306,7 @@ class StrategistAgent:
                         first_phase = rmap_data['phases'][0]
                         tactics = await self._gen_tactics(first_phase)
                         if tactics:
-                            self.memory.save_fact(f"TEMP_TACTICS: {tactics.model_dump_json()}", "planning_temp")
+                            await self.memory.save_fact(f"TEMP_TACTICS: {tactics.model_dump_json()}", "planning_temp")
                             report = self._format_tactics(tactics)
                             return f"{report}\nЕсли ок — я зафиксирую эту цель в базе. Утверждаем?"
                     except json.JSONDecodeError:
@@ -324,7 +324,7 @@ class StrategistAgent:
                 
                 rmap = await self._gen_roadmap(h_json, feedback=intent.feedback_summary)
                 if rmap:
-                    self.memory.save_fact(f"TEMP_ROADMAP: {rmap.model_dump_json()}", "planning_temp")
+                    await self.memory.save_fact(f"TEMP_ROADMAP: {rmap.model_dump_json()}", "planning_temp")
                     report = self._format_roadmap(rmap)
                     return f"🔄 <b>ОБНОВЛЕННЫЙ ПЛАН</b>\n\n{report}Внес правки. Утверждаем?"
 

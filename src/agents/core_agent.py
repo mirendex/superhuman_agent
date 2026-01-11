@@ -503,7 +503,7 @@ class LifeOSAgent:
         # Запуск новой цели -> переход к Стратегу
         if intent == "NEW_GOAL":
             self.memory.set_planning_phase("PHASE_0_INTERVIEW")
-            self.memory.save_fact(f"TEMP_GOAL_CONTEXT: {user_text}", "planning_temp")
+            await self.memory.save_fact(f"TEMP_GOAL_CONTEXT: {user_text}", "planning_temp")
             return self._sanitize_html(await self.strategist.run_conversation(user_text))
             
         # Обычный чат / Команды

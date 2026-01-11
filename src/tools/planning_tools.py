@@ -38,7 +38,7 @@ def _clean_planning_artifacts() -> int:
         s.close()
 
 # --- 1. СОЗДАНИЕ ИЕРАРХИИ ---
-def create_goal_hierarchy_tool(args: dict):
+async def create_goal_hierarchy_tool(args: dict):
     """
     Шаг 1: Генерирует дерево целей.
     """
@@ -52,7 +52,7 @@ def create_goal_hierarchy_tool(args: dict):
         return "⚠️ Не удалось создать структуру. Попробуй уточнить цель."
     
     # Сохраняем новый черновик
-    _memory.save_fact(f"TEMP_HIERARCHY_JSON: {hierarchy.model_dump_json()}", category="planning_temp")
+    await _memory.save_fact(f"TEMP_HIERARCHY_JSON: {hierarchy.model_dump_json()}", category="planning_temp")
 
     report = f"🌳 <b>ДЕРЕВО ЦЕЛЕЙ: {hierarchy.main_goal}</b>\n\n"
     for pillar in hierarchy.pillars:
@@ -65,7 +65,7 @@ def create_goal_hierarchy_tool(args: dict):
     return report
 
 # --- 2. СОЗДАНИЕ ROADMAP ---
-def create_strategy_tool(args: dict):
+async def create_strategy_tool(args: dict):
     """
     Шаг 2: Генерирует план по месяцам.
     """
@@ -83,7 +83,7 @@ def create_strategy_tool(args: dict):
         return "⚠️ Ошибка генерации Roadmap."
     
     # Сохраняем черновик roadmap
-    _memory.save_fact(f"TEMP_ROADMAP: {roadmap.model_dump_json()}", category="planning_temp")
+    await _memory.save_fact(f"TEMP_ROADMAP: {roadmap.model_dump_json()}", category="planning_temp")
 
     report = f"🗓 <b>ROADMAP (План по месяцам)</b>\n\n"
     for phase in roadmap.phases:

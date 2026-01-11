@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import List, Optional, Dict, Any
 from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, Float
 from sqlalchemy.orm import declarative_base, sessionmaker
-from openai import OpenAI
+from openai import AsyncOpenAI
 
 Base = declarative_base()
 
@@ -73,7 +73,7 @@ class AgentMemory:
         self._init_defaults()
         self.UserProfile_cls = UserProfile 
         
-        self.embedding_client = OpenAI(
+        self.embedding_client = AsyncOpenAI(
             api_key=os.getenv("OPENROUTER_API_KEY"),
             base_url="https://openrouter.ai/api/v1"
         )
@@ -88,10 +88,10 @@ class AgentMemory:
         s.close()
 
     # --- VECTOR UTILS ---
-    def _get_embedding(self, text: str) -> List[float]:
+    async def _get_embedding(self, text: str) -> List[float]:
         if not text: return []
         try:
-            resp = self.embedding_client.embeddings.create(input=text, model="text-embedding-3-small")
+            resp = await self.embedding_client.embeddings.create(input=text, model="text-embedding-3-small")
             return resp.data[0].embedding
         except Exception as e:
             print(f"⚠️ Embedding Error: {e}")
@@ -148,7 +148,7 @@ class AgentMemory:
         if "устал" in lower or "энерги" in lower: tags.append("#state")
         return text + " " + " ".join(tags) if tags else text
 
-    def save_fact(self, text: str, category: str = "general"):
+    async def save_fact(self, text: str, category: str = "general"):
         if not text: return
         
         # 🔥 ИСПРАВЛЕНИЕ: Не добавляем теги к техническим данным планирования,
@@ -158,7 +158,7 @@ class AgentMemory:
         else:
             enriched_text = self._extract_tags(text)
             
-        vec = self._get_embedding(enriched_text)
+        vec = await self._get_embedding(enriched_text)
         s = self.Session()
         # Простая проверка на дубликаты
         if not s.query(UserFact).filter(UserFact.fact_text == enriched_text).first():
@@ -188,8 +188,8 @@ class AgentMemory:
         fact_list = [f"- {f.fact_text}" for f in recent_facts]
         return f"👤 **Профиль** (Рост {p.height} см, Вес {p.weight} кг){issues_str}\n🧠 **Последние факты**:\n" + "\n".join(fact_list)
 
-    def search_relevant_facts(self, query: str, limit=5) -> str:
-        query_vec = self._get_embedding(query)
+    async def search_relevant_facts(self, query: str, limit=5) -> str:
+        query_vec = await self._get_embedding(query)
         if not query_vec: return ""
         s = self.Session()
         all_facts = s.query(UserFact).filter(UserFact.embedding_json.isnot(None)).all()
@@ -239,13 +239,13 @@ class AgentMemory:
         s.close()
         return msg
 
-    def edit_fact(self, fact_id: int, new_text: str) -> str:
+    async def edit_fact(self, fact_id: int, new_text: str) -> str:
         s = self.Session()
         fact = s.query(UserFact).filter_by(id=fact_id).first()
         if fact:
             old_text = fact.fact_text
             fact.fact_text = new_text
-            vec = self._get_embedding(new_text)
+            vec = await self._get_embedding(new_text)
             fact.embedding_json = json.dumps(vec) if vec else None
             s.commit()
             msg = f"✏️ Факт обновлен.\nБыло: {old_text}\nСтало: {new_text}"
@@ -254,8 +254,8 @@ class AgentMemory:
         s.close()
         return msg
 
-    def delete_facts_by_topic(self, topic: str, threshold: float = 0.85) -> str:
-        query_vec = self._get_embedding(topic)
+    async def delete_facts_by_topic(self, topic: str, threshold: float = 0.85) -> str:
+        query_vec = await self._get_embedding(topic)
         if not query_vec: return "⚠️ Ошибка генерации вектора."
         s = self.Session()
         all_facts = s.query(UserFact).filter(UserFact.embedding_json.isnot(None)).all()
