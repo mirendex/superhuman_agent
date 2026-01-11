@@ -4,25 +4,10 @@ import pendulum
 from typing import Optional, List, Dict
 from pydantic import BaseModel, Field
 from googleapiclient.discovery import build
-from google.oauth2.credentials import Credentials
-from google.auth.transport.requests import Request
-from google_auth_oauthlib.flow import InstalledAppFlow
 from loguru import logger
 from unittest.mock import MagicMock
 
-# ==========================================
-# КОНФИГУРАЦИЯ
-# ==========================================
-
-SCOPES = [
-    'https://www.googleapis.com/auth/calendar',
-    'https://www.googleapis.com/auth/calendar.events',
-    'https://www.googleapis.com/auth/fitness.activity.read',
-    'https://www.googleapis.com/auth/fitness.sleep.read',
-    'https://www.googleapis.com/auth/fitness.nutrition.write',
-    'https://www.googleapis.com/auth/tasks',
-    'https://www.googleapis.com/auth/tasks.readonly'
-]
+from src.infrastructure.google_auth import GoogleAuthService
 
 # Карта цветов Google Calendar
 COLOR_MAP = {
@@ -122,42 +107,12 @@ class ListTasksSchema(BaseModel):
 class GoogleCalendarManager:
     def __init__(self):
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
-        self.creds = self._authenticate()
+        self.creds = GoogleAuthService.get_credentials()
         
         if self.creds:
             self.service = build('calendar', 'v3', credentials=self.creds)
         else:
             self.service = MagicMock()  # Режим для тестов/CI без токенов
-
-    def _authenticate(self):
-        """Авторизация через OAuth2 или использование сохраненного токена."""
-        # Проверка наличия файлов для предотвращения ошибок в CI
-        if not os.path.exists('credentials.json') and not os.path.exists('token.json'):
-            logger.warning("⚠️ Credentials not found. Using MOCK service.")
-            return None
-        
-        creds = None
-        if os.path.exists('token.json'):
-            creds = Credentials.from_authorized_user_file('token.json', SCOPES)
-        
-        if not creds or not creds.valid:
-            if creds and creds.expired and creds.refresh_token:
-                try:
-                    creds.refresh(Request())
-                except:
-                    if os.path.exists('token.json'): os.remove('token.json')
-                    return self._authenticate()
-            else:
-                try:
-                    flow = InstalledAppFlow.from_client_secrets_file('credentials.json', SCOPES)
-                    creds = flow.run_local_server(port=0)
-                except Exception as e:
-                    logger.error(f"Auth Flow Error: {e}")
-                    return None
-            
-            with open('token.json', 'w') as token:
-                token.write(creds.to_json())
-        return creds
 
     def _get_raw_events(self, start_dt: pendulum.DateTime, end_dt: pendulum.DateTime) -> List[Dict]:
         """Получает 'сырой' список событий от Google API."""
@@ -641,41 +596,12 @@ class GoogleCalendarManager:
 class GoogleTasksManager:
     def __init__(self):
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
-        self.creds = self._authenticate()
+        self.creds = GoogleAuthService.get_credentials()
         
         if self.creds:
             self.service = build('tasks', 'v1', credentials=self.creds)
         else:
             self.service = MagicMock()
-
-    def _authenticate(self):
-        """Авторизация через OAuth2."""
-        if not os.path.exists('credentials.json') and not os.path.exists('token.json'):
-            logger.warning("⚠️ Credentials not found. Using MOCK service.")
-            return None
-        
-        creds = None
-        if os.path.exists('token.json'):
-            creds = Credentials.from_authorized_user_file('token.json', SCOPES)
-        
-        if not creds or not creds.valid:
-            if creds and creds.expired and creds.refresh_token:
-                try:
-                    creds.refresh(Request())
-                except:
-                    if os.path.exists('token.json'): os.remove('token.json')
-                    return self._authenticate()
-            else:
-                try:
-                    flow = InstalledAppFlow.from_client_secrets_file('credentials.json', SCOPES)
-                    creds = flow.run_local_server(port=0)
-                except Exception as e:
-                    logger.error(f"Auth Flow Error: {e}")
-                    return None
-            
-            with open('token.json', 'w') as token:
-                token.write(creds.to_json())
-        return creds
 
     def _get_task_list_id(self, list_name: Optional[str] = None) -> str:
         """Получает ID списка задач по имени или возвращает основной (@default)."""

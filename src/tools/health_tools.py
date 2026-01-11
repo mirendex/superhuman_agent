@@ -5,26 +5,10 @@ import pendulum
 from typing import Literal, Optional
 from pydantic import BaseModel, Field
 from googleapiclient.discovery import build
-from google.oauth2.credentials import Credentials
-from google.auth.transport.requests import Request
-from google_auth_oauthlib.flow import InstalledAppFlow
 from loguru import logger
 from unittest.mock import MagicMock
 
-# ==========================================
-# SCOPES (ПРАВА ДОСТУПА)
-# ==========================================
-SCOPES = [
-    'https://www.googleapis.com/auth/calendar',
-    'https://www.googleapis.com/auth/calendar.events',
-    'https://www.googleapis.com/auth/fitness.activity.read',
-    'https://www.googleapis.com/auth/fitness.sleep.read',
-    'https://www.googleapis.com/auth/fitness.nutrition.write',
-    'https://www.googleapis.com/auth/fitness.heart_rate.read', # Чтение пульса
-    'https://www.googleapis.com/auth/fitness.body.read',       # Чтение веса
-    'https://www.googleapis.com/auth/tasks',
-    'https://www.googleapis.com/auth/tasks.readonly'
-]
+from src.infrastructure.google_auth import GoogleAuthService
 
 # ==========================================
 # МОДЕЛИ ДАННЫХ (SCHEMAS)
@@ -50,36 +34,13 @@ class GoogleFitManager:
     def __init__(self):
         # Таймзона важна для корректного отображения времени
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
-        self.creds = self._authenticate()
+        self.creds = GoogleAuthService.get_credentials()
         
         # Если авторизация удалась — строим сервис, если нет — создаем "пустышку" (Mock)
         if self.creds:
             self.service = build('fitness', 'v1', credentials=self.creds)
         else:
             self.service = MagicMock()  # CI/CD режим
-
-    def _authenticate(self):
-        # 1. Сначала проверяем, существуют ли файлы вообще
-        if not os.path.exists('credentials.json') and not os.path.exists('token.json'):
-            logger.warning("⚠️ Credentials not found. Using MOCK service (CI/Test Mode).")
-            return None
-        
-        creds = None
-        if os.path.exists('token.json'):
-            creds = Credentials.from_authorized_user_file('token.json', SCOPES)
-        if not creds or not creds.valid:
-            if creds and creds.expired and creds.refresh_token:
-                try:
-                    creds.refresh(Request())
-                except:
-                    if os.path.exists('token.json'): os.remove('token.json')
-                    return self._authenticate()
-            else:
-                flow = InstalledAppFlow.from_client_secrets_file('credentials.json', SCOPES)
-                creds = flow.run_local_server(port=0)
-            with open('token.json', 'w') as token:
-                token.write(creds.to_json())
-        return creds
 
     # --- УНИВЕРСАЛЬНЫЙ МЕТОД ПОЛУЧЕНИЯ ДАННЫХ ---
 
