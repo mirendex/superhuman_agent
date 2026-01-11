@@ -11,6 +11,7 @@ from src.database.memory import AgentMemory, UserFact
 from src.agents.health_coach import HealthCoachAgent
 from src.tools.calendar_tools import get_calendar_density_tool
 from src.utils.structured_llm import StructuredLLMClient
+from src.prompts import get_prompt
 
 # ==========================================
 # МОДЕЛИ ДАННЫХ (PYDANTIC)
@@ -149,44 +150,32 @@ class StrategistAgent:
 
     async def _analyze_intent(self, phase: str, user_text: str) -> UserIntent:
         """Классифицирует намерение пользователя с гарантированной схемой."""
-        system = f"""
-        Ты — классификатор намерений на этапе {phase}.
-        Если пользователь пишет 'Да', 'Ок', 'Утверждаю' или жмет кнопку -> APPROVE.
-        Если пользователь просит изменить, добавить, убрать -> REVISE.
-        Определи action и feedback_summary.
-        """
+        system = get_prompt("strategist.intent_classifier", phase=phase)
         msgs = self._build_messages(system, user_text)
         return await self.llm.create(UserIntent, msgs)
 
     async def _gen_hierarchy(self, goal: str, feedback: str = "") -> GoalHierarchy:
         """Генерирует иерархию целей с гарантированной Pydantic схемой."""
         context = self._get_full_context(goal)
-        feedback_instr = f"⚠️ УЧТИ ПРАВКИ ПОЛЬЗОВАТЕЛЯ: '{feedback}'." if feedback else ""
+        feedback_instr = get_prompt("strategist.feedback_instruction_template", feedback=feedback) if feedback else ""
         
-        prompt = f"""
-        Контекст пользователя: {context}.
-        ЦЕЛЬ: "{goal}". 
-        {feedback_instr}
-        
-        Твоя задача: Декомпозировать эту цель на логические направления (Pillars) и задачи (Objectives).
-        Сделай это РЕАЛИСТИЧНО. Не нужно "учить теорию" 100 часов. Практика важнее.
-        """
-        msgs = self._build_messages("Архитектор Систем.", prompt)
+        prompt = get_prompt("strategist.hierarchy_prompt", 
+                           context=context, 
+                           goal=goal, 
+                           feedback_instruction=feedback_instr)
+        msgs = self._build_messages(get_prompt("strategist.roles.architect"), prompt)
         return await self.llm.create(GoalHierarchy, msgs)
 
     async def _gen_roadmap(self, hierarchy_json: str, feedback: str = "") -> StrategicRoadmap:
         """Генерирует дорожную карту с гарантированной Pydantic схемой."""
         context = self._get_full_context("таймлайн")
-        feedback_instr = f"⚠️ ПРАВКА: '{feedback}'." if feedback else ""
-        prompt = f"""
-        Контекст: {context}. 
-        Иерархия целей (JSON): {hierarchy_json}. 
-        {feedback_instr}
+        feedback_instr = get_prompt("strategist.feedback_instruction_short", feedback=feedback) if feedback else ""
         
-        Задача: Разложить эти задачи во времени (Roadmap).
-        Создай последовательные фазы (месяцы или этапы).
-        """
-        msgs = self._build_messages("Визионер.", prompt)
+        prompt = get_prompt("strategist.roadmap_prompt",
+                           context=context,
+                           hierarchy_json=hierarchy_json,
+                           feedback_instruction=feedback_instr)
+        msgs = self._build_messages(get_prompt("strategist.roles.visionary"), prompt)
         return await self.llm.create(StrategicRoadmap, msgs)
 
     async def _gen_tactics(self, phase_obj: dict, feedback: str = "") -> TacticalMonth:
@@ -195,18 +184,15 @@ class StrategistAgent:
         current_date = pendulum.now(tz=self.user_tz).to_date_string()
         calendar_density = get_calendar_density_tool({"date": current_date})
         
-        feedback_instr = f"⚠️ ПРАВКА: '{feedback}'." if feedback else ""
+        feedback_instr = get_prompt("strategist.feedback_instruction_short", feedback=feedback) if feedback else ""
         phase_info = f"ЭТАП: {phase_obj.get('phase_name')}. ЗАДАЧИ: {json.dumps(phase_obj.get('key_topics', []), ensure_ascii=False)}"
         
-        prompt = f"""
-        Контекст: {context}.
-        📅 ЗАГРУЗКА КАЛЕНДАРЯ: {calendar_density} (если перегружен, ставь меньше задач).
-        {phase_info} 
-        {feedback_instr}
-        
-        Задача: Разбить задачи этапа на 4 недели.
-        """
-        msgs = self._build_messages("Тактик.", prompt)
+        prompt = get_prompt("strategist.tactics_prompt",
+                           context=context,
+                           calendar_density=calendar_density,
+                           phase_info=phase_info,
+                           feedback_instruction=feedback_instr)
+        msgs = self._build_messages(get_prompt("strategist.roles.tactician"), prompt)
         draft_obj = await self.llm.create(TacticalMonth, msgs)
         
         if not draft_obj: 
@@ -219,15 +205,11 @@ class StrategistAgent:
             return draft_obj
         
         logger.warning(f"Tactics rejected by Health Coach: {audit_result}")
-        remedy_prompt = f"""
-        Твой план был отвергнут Врачом (Red Team). 
-        КРИТИКА: "{audit_result}". 
-        Исходный план: {draft_json}
+        remedy_prompt = get_prompt("strategist.tactics_remedy_prompt",
+                                  audit_result=audit_result,
+                                  draft_json=draft_json)
         
-        ЗАДАЧА: Исправь план, устранив риски.
-        """
-        
-        remedy_msgs = self._build_messages("Тактик (Исправление).", remedy_prompt)
+        remedy_msgs = self._build_messages(get_prompt("strategist.roles.tactician_fix"), remedy_prompt)
         final_obj = await self.llm.create(TacticalMonth, remedy_msgs)
         
         # Fallback: если исправление не удалось, возвращаем исходный черновик
@@ -259,23 +241,7 @@ class StrategistAgent:
         if phase == "PHASE_0_INTERVIEW":
             draft_goal = self._get_temp_goal_context()
             
-            sys_prompt = f"""
-            Ты — Стратегический Интервьюер LifeOS.
-            ВАЖНО: Мы обсуждаем цель: "{draft_goal}".
-            
-            Твоя задача: Проверить ИСТОРИЮ ЧАТА ниже. 
-            Если данные (Текущий уровень, Время, Бюджет/Ресурсы) УЖЕ ЕСТЬ в истории (даже если пользователь ответил "Да" на твое предложение) -> ВЕРНИ 'READY'.
-            
-            НЕ ЗАДАВАЙ ВОПРОСЫ ПОВТОРНО!
-            
-            КРИТЕРИИ ДЛЯ 'READY':
-            1. Понятен уровень.
-            2. Понятно время.
-            3. Понятен бюджет/инструмент.
-            
-            ЕСЛИ ВСЕ ЕСТЬ (или Юзер сказал "Да"):
-            - ВЕРНИ ТОЛЬКО СЛОВО 'READY'.
-            """
+            sys_prompt = get_prompt("strategist.interview_prompt", goal=draft_goal)
             
             resp = await self._ask_llm_text(sys_prompt, user_text)
             
@@ -401,14 +367,14 @@ class StrategistAgent:
     # --- МЕТОДЫ РЕВЬЮ ---
     async def perform_weekly_review(self, plan: str, calendar_facts: str) -> ReviewResult:
         """Выполняет недельное ревью с гарантированной схемой."""
-        prompt = f"Ревью недели. ПЛАН: {plan}. ФАКТ: {calendar_facts}."
-        msgs = self._build_messages("Аналитик.", prompt)
+        prompt = get_prompt("strategist.weekly_review_prompt", plan=plan, calendar_facts=calendar_facts)
+        msgs = self._build_messages(get_prompt("strategist.roles.analyst"), prompt)
         return await self.llm.create(ReviewResult, msgs)
 
     async def perform_monthly_reflection(self, logs: str, roadmap: str) -> str:
-        """Выполняет месячную рефлексию (текстовый ответ)."""
-        prompt = f"Ревью месяца. Логи: {logs}. Roadmap: {roadmap}."
-        return await self._ask_llm_text("Стратег.", prompt)
+        """Выполняет месячную рефлексия (текстовый ответ)."""
+        prompt = get_prompt("strategist.monthly_review_prompt", logs=logs, roadmap=roadmap)
+        return await self._ask_llm_text(get_prompt("strategist.roles.strategist"), prompt)
     
     # --- LEGACY: Очистка JSON для обратной совместимости с сохранёнными данными ---
     @staticmethod

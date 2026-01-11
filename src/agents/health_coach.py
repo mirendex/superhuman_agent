@@ -4,6 +4,7 @@ import pendulum
 from openai import AsyncOpenAI
 from src.database.memory import AgentMemory
 from src.tools.health_tools import GoogleFitManager, log_nutrition_tool, get_health_data_tool
+from src.prompts import get_prompt, get_prompt_manager
 
 class HealthCoachAgent:
     def __init__(self):
@@ -57,32 +58,45 @@ class HealthCoachAgent:
         """
         Рассчитывает стратегию на основе медицинской нормы (BMI).
         """
+        # Получаем стратегии из YAML как словарь
+        health_config = get_prompt_manager().get_raw("health_coach") or {}
+        bmi_strategies = health_config.get("bmi_strategies", {})
+        
         if not height_cm or not weight_kg:
-            return {"mode": "MAINTENANCE", "reason": "Нет данных роста/веса", "target_modifier": 1.0, "advice": "Обнови профиль."}
+            no_data = bmi_strategies.get("no_data", {})
+            return {
+                "mode": no_data.get("mode", "MAINTENANCE"), 
+                "reason": no_data.get("reason", "Нет данных роста/веса"), 
+                "target_modifier": no_data.get("target_modifier", 1.0), 
+                "advice": no_data.get("advice", "Обнови профиль.")
+            }
             
         height_m = height_cm / 100
         bmi = weight_kg / (height_m ** 2)
         
         if bmi < 18.5:
+            strategy = bmi_strategies.get("underweight", {})
             return {
-                "mode": "📈 НАБОР (Bulking)", 
-                "reason": f"BMI {bmi:.1f} (Дефицит массы). Нужно набрать до нормы.",
-                "target_modifier": 1.15, # +15% профицит
-                "advice": "Упор на сложные углеводы и силовые тренировки."
+                "mode": strategy.get("mode", "📈 НАБОР (Bulking)"), 
+                "reason": strategy.get("reason", "BMI {bmi:.1f}").format(bmi=bmi),
+                "target_modifier": strategy.get("target_modifier", 1.15),
+                "advice": strategy.get("advice", "")
             }
         elif bmi > 25.0:
+            strategy = bmi_strategies.get("overweight", {})
             return {
-                "mode": "📉 СНИЖЕНИЕ ВЕСА (Cutting)", 
-                "reason": f"BMI {bmi:.1f} (Избыточный вес). Нужно прийти к норме.",
-                "target_modifier": 0.85, # -15% дефицит
-                "advice": "Дефицит калорий, больше кардио и активности."
+                "mode": strategy.get("mode", "📉 СНИЖЕНИЕ ВЕСА (Cutting)"), 
+                "reason": strategy.get("reason", "BMI {bmi:.1f}").format(bmi=bmi),
+                "target_modifier": strategy.get("target_modifier", 0.85),
+                "advice": strategy.get("advice", "")
             }
         else:
+            strategy = bmi_strategies.get("normal", {})
             return {
-                "mode": "⚖️ ПОДДЕРЖАНИЕ / РЕКОМПОЗИЦИЯ", 
-                "reason": f"BMI {bmi:.1f} (Норма). Работаем над качеством тела.",
-                "target_modifier": 1.0,
-                "advice": "Баланс калорий, упор на белок и силовые для рельефа."
+                "mode": strategy.get("mode", "⚖️ ПОДДЕРЖАНИЕ / РЕКОМПОЗИЦИЯ"), 
+                "reason": strategy.get("reason", "BMI {bmi:.1f}").format(bmi=bmi),
+                "target_modifier": strategy.get("target_modifier", 1.0),
+                "advice": strategy.get("advice", "")
             }
 
     def _get_daily_calorie_budget(self) -> str:
@@ -136,29 +150,10 @@ class HealthCoachAgent:
         
         return {
             "role": "system",
-            "content": f"""
-            Ты — LifeOS Health Coach, спортивный врач и нутрициолог.
-            
-            📊 **ТЕКУЩИЙ РЕЖИМ (РАССЧИТАН АВТОМАТИЧЕСКИ)**:
-            {calorie_context}
-            
-            🎯 **ГЛОБАЛЬНЫЕ ЦЕЛИ**: {active_goal}
-            
-            👤 **ПРОФИЛЬ**:
-            {user_profile}
-            
-            ПРИНЦИПЫ:
-            1. **Приоритет BMI:** Если режим "СНИЖЕНИЕ ВЕСА" или "НАБОР" — следуй ему строго, даже если пользователь хочет обратное (объясни вред).
-            2. **Evidence-based:** Только доказательная медицина.
-            3. **Galaxy Watch:** Доверяй данным (пульс, активность) из инструментов.
-            
-            ⚠️ **ВАЖНО ПРИ ЗАПИСИ ЕДЫ:**
-            Когда вызываешь log_nutrition и получаешь результат — ОБЯЗАТЕЛЬНО ПОКАЖИ ПОЛЬЗОВАТЕЛЮ:
-            - Полное КБЖУ (калории, белки, жиры, углеводы)
-            - Тип приёма пищи (завтрак/обед/ужин/перекус)
-            - Краткий комментарий о еде (вписывается ли в цель)
-            НЕ СКРЫВАЙ эту информацию! Пользователь хочет видеть что записано.
-            """
+            "content": get_prompt("health_coach.system_prompt",
+                                 calorie_context=calorie_context,
+                                 active_goal=active_goal,
+                                 user_profile=user_profile)
         }
 
     async def run_consultation(self, query: str, context_data: str = "") -> str:
@@ -225,24 +220,10 @@ class HealthCoachAgent:
             f"- Вес: {weight_trend}\n"
         )
         
-        prompt = f"""
-        Ты — Критик Здоровья (Red Team).
-        Твоя задача: Найти опасные места или противоречия в плане.
-        
-        {bio_context}
-        ПРОФИЛЬ: {profile}
-        
-        ПЛАН СТРАТЕГА:
-        {plan_text}
-        
-        ИНСТРУКЦИЯ:
-        1. **Проверь соответствие BMI:**
-           - Если "НАБОР МАССЫ" (BMI < 18.5) -> Требуй меньше кардио, больше еды и сна.
-           - Если "СНИЖЕНИЕ ВЕСА" (BMI > 25) -> Требуй активность, но без фанатизма.
-        2. **Проверь здоровье:**
-           - Если статус 'LOW_ENERGY' (высокий пульс), а план жесткий -> ЗАПРЕТИ (риск перетрена).
-        3. Если все ок, верни 'APPROVED'. Иначе — список рисков.
-        """
+        prompt = get_prompt("health_coach.audit_prompt",
+                           bio_context=bio_context,
+                           profile=profile,
+                           plan_text=plan_text)
         
         try:
             resp = await self.client.chat.completions.create(

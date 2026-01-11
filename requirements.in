@@ -21,6 +21,7 @@ loguru
 pendulum
 tenacity
 apscheduler>=3.10.0
+pyyaml              # Для загрузки промптов из YAML файлов
 
 # --- DevOps, Testing & Quality Assurance ---
 flake8              # Для линтинга кода в CI/CD (Static Analysis)
