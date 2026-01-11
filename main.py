@@ -11,6 +11,7 @@ from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command, CommandStart
 from aiogram.client.default import DefaultBotProperties 
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
+from aiogram.exceptions import TelegramBadRequest
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
@@ -221,10 +222,22 @@ async def handle_text(message: types.Message):
             # Если это фаза интервью (PHASE_0) или просто обсуждение правок -> show_approve=False
             keyboard = get_planning_keyboard(show_approve=is_ready_for_approval)
             
-        await message.answer(response, reply_markup=keyboard)
+        try:
+            await message.answer(response, reply_markup=keyboard)
+        except TelegramBadRequest as e:
+            if "can't parse entities" in str(e).lower():
+                # HTML разметка сломана — отправляем как plain text
+                logger.warning(f"HTML parse error, sending plain text: {e}")
+                plain_text = LifeOSAgent.strip_html(response)
+                await message.answer(plain_text, parse_mode=None, reply_markup=keyboard)
+            else:
+                raise
     except Exception as e:
         logger.error(f"Text error: {e}")
-        await message.answer(f"⚠️ <b>Ошибка:</b> {e}")
+        try:
+            await message.answer(f"⚠️ Ошибка: {e}", parse_mode=None)
+        except:
+            pass
     finally:
         typing_task.cancel()
 
