@@ -21,6 +21,7 @@ python-dotenv
 loguru
 pendulum
 tenacity
+tiktoken             # Для точного подсчёта токенов при сжатии истории
 apscheduler>=3.10.0
 pyyaml              # Для загрузки промптов из YAML файлов
 beautifulsoup4      # Для надежного парсинга и санитизации HTML

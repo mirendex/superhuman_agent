@@ -456,9 +456,12 @@ IDLE_TOOLS = [
 # ==========================================
 
 class LifeOSAgent:
-    # Порог для автоматического сжатия истории (каждые N сообщений)
-    HISTORY_COMPRESSION_THRESHOLD = 20
+    # Токен-ориентированное управление историей
+    # Сжатие происходит при достижении 80% от контекстного окна модели
+    CONTEXT_WINDOW_TOKENS = 128_000  # Gemini Flash: 1M токенов, но используем консервативно
+    TOKEN_COMPRESSION_THRESHOLD = 0.80  # Сжимаем при 80% заполнении
     HISTORY_KEEP_RECENT = 6  # Сколько последних сообщений сохранять
+    RESERVED_TOKENS_FOR_RESPONSE = 8_000  # Резерв для ответа модели
     
     def __init__(self):
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
@@ -533,8 +536,17 @@ class LifeOSAgent:
     async def run(self, user_text: str):
         """Основная точка входа для обработки сообщения пользователя."""
         
-        # 0. Автоматическое сжатие истории (экономия токенов)
-        if self.memory.get_message_count() >= self.HISTORY_COMPRESSION_THRESHOLD:
+        # 0. Автоматическое сжатие истории (по токенам, не сообщениям)
+        history_tokens = self.memory.count_history_tokens()
+        max_history_tokens = int(
+            (self.CONTEXT_WINDOW_TOKENS - self.RESERVED_TOKENS_FOR_RESPONSE) 
+            * self.TOKEN_COMPRESSION_THRESHOLD
+        )
+        
+        if history_tokens >= max_history_tokens:
+            logger.info(
+                f"📊 История: {history_tokens:,} токенов (лимит: {max_history_tokens:,}). Сжимаем..."
+            )
             try:
                 await self.memory.compress_history(
                     llm_client=self.client,

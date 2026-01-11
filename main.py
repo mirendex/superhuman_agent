@@ -14,6 +14,7 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQu
 from aiogram.exceptions import TelegramBadRequest
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 
 from src.agents.core_agent import LifeOSAgent
 from src.tools.nutrition_tools import NutritionExpert
@@ -44,7 +45,13 @@ dp.callback_query.middleware(AccessControlMiddleware())
 # Инициализация агентов
 agent = LifeOSAgent()
 nutritionist = NutritionExpert(client=agent.client)
-scheduler = AsyncIOScheduler(timezone=USER_TZ)
+
+# Persistent jobstore для напоминаний (переживает перезапуск бота)
+jobstores = {
+    'default': SQLAlchemyJobStore(url='sqlite:///lifeos_jobs.sqlite')
+}
+scheduler = AsyncIOScheduler(timezone=USER_TZ, jobstores=jobstores)
+
 memory = AgentMemory()
 calendar = GoogleCalendarManager()
 
@@ -246,8 +253,19 @@ async def main():
     # Инициализация системы проактивных уведомлений
     init_notification_system(scheduler, bot, ALLOWED_USER_ID)
     
-    scheduler.add_job(evening_daily_review, CronTrigger(hour=22, minute=30))
-    scheduler.add_job(weekly_review_job, CronTrigger(day_of_week='sun', hour=22, minute=0))
+    # Cron jobs с replace_existing=True (избегаем дублирования при перезапуске)
+    scheduler.add_job(
+        evening_daily_review, 
+        CronTrigger(hour=22, minute=30), 
+        id="daily_review",
+        replace_existing=True
+    )
+    scheduler.add_job(
+        weekly_review_job, 
+        CronTrigger(day_of_week='sun', hour=22, minute=0),
+        id="weekly_review",
+        replace_existing=True
+    )
     scheduler.start()
     
     logger.info("LifeOS Bio-Bot запущен...")

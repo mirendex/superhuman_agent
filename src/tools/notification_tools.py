@@ -1,6 +1,8 @@
 """
 Инструменты для проактивных напоминаний.
 Агент может самостоятельно ставить напоминания пользователю.
+
+ВАЖНО: Напоминания сохраняются в SQLite и переживают перезапуск бота.
 """
 
 import os
@@ -28,6 +30,14 @@ def init_notification_system(scheduler: AsyncIOScheduler, bot, user_id: str):
     _scheduler = scheduler
     _bot = bot
     _user_id = user_id
+    
+    # Логируем восстановленные напоминания из базы
+    restored_jobs = [j for j in scheduler.get_jobs() if j.id.startswith("notification_")]
+    if restored_jobs:
+        logger.info(f"Восстановлено {len(restored_jobs)} напоминаний из базы")
+        for job in restored_jobs:
+            logger.debug(f"  - {job.id}: {job.next_run_time}")
+    
     logger.info("Notification system initialized")
 
 
@@ -87,9 +97,10 @@ async def schedule_notification_tool(args: dict) -> str:
     job_id = f"notification_{now.timestamp()}_{hash(message) % 10000}"
     
     # Добавляем задачу в scheduler
+    # ВАЖНО: передаём timezone-aware datetime, чтобы APScheduler правильно понял время
     _scheduler.add_job(
         _send_scheduled_notification,
-        trigger=DateTrigger(run_date=run_time.naive()),
+        trigger=DateTrigger(run_date=run_time.in_tz(_user_tz)),
         args=[message, job_id],
         id=job_id,
         replace_existing=True

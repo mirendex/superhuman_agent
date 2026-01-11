@@ -9,6 +9,25 @@ from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, F
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
 from openai import AsyncOpenAI
 
+# Подсчёт токенов для управления контекстом
+try:
+    import tiktoken
+    TIKTOKEN_AVAILABLE = True
+except ImportError:
+    TIKTOKEN_AVAILABLE = False
+    print("ℹ️ tiktoken не установлен. Используется приблизительный подсчёт токенов.")
+
+
+# Кэшированный encoder на уровне модуля (загружается один раз)
+@lru_cache(maxsize=1)
+def _get_tiktoken_encoder():
+    """Возвращает кэшированный tiktoken encoder (cl100k_base для GPT-4/Gemini)."""
+    if TIKTOKEN_AVAILABLE:
+        # cl100k_base хорошо работает для большинства современных моделей
+        return tiktoken.get_encoding("cl100k_base")
+    return None
+
+
 # Опциональная поддержка ChromaDB для масштабируемого векторного поиска
 try:
     import chromadb
@@ -283,6 +302,51 @@ class AgentMemory:
             msgs = s.query(ChatMessage).order_by(ChatMessage.id.desc()).limit(limit).all()
             return [json.loads(m.content_json) for m in reversed(msgs)]
     
+    def count_tokens(self, text: str) -> int:
+        """
+        Подсчитывает количество токенов в тексте.
+        Использует tiktoken если доступен, иначе приближённый подсчёт.
+        """
+        if not text:
+            return 0
+            
+        encoder = _get_tiktoken_encoder()
+        if encoder:
+            return len(encoder.encode(text))
+        
+        # Fallback: приближённый подсчёт (~3 символа на токен для русского)
+        # Для русского текста чуть больше токенов на символ
+        return len(text) // 3
+    
+    def count_history_tokens(self) -> int:
+        """
+        Подсчитывает общее количество токенов во всей истории сообщений.
+        Включает роли и контент для точного подсчёта.
+        """
+        with self.session_scope() as s:
+            messages = s.query(ChatMessage).all()
+            
+            if not messages:
+                return 0
+            
+            total_tokens = 0
+            for msg in messages:
+                try:
+                    data = json.loads(msg.content_json)
+                    # Подсчитываем токены для роли и контента
+                    role = data.get('role', '')
+                    content = data.get('content', '')
+                    
+                    # Формат сообщения: ~4 токена на структуру + роль + контент
+                    total_tokens += 4  # Структурные токены (role:, content:, etc.)
+                    total_tokens += self.count_tokens(role)
+                    total_tokens += self.count_tokens(content)
+                except (json.JSONDecodeError, AttributeError):
+                    # Fallback для некорректных сообщений
+                    total_tokens += self.count_tokens(msg.content_json or "")
+            
+            return total_tokens
+
     def clear_history(self):
         with self.session_scope() as s:
             s.query(ChatMessage).delete()
@@ -297,13 +361,14 @@ class AgentMemory:
 
     async def compress_history(self, llm_client, model: str, keep_recent: int = 4) -> bool:
         """
-        Сжимает историю диалога в краткое резюме.
+        Сжимает историю диалога в краткое резюме (токен-ориентированное).
         
         Алгоритм:
         1. Берет все сообщения кроме последних `keep_recent`
-        2. Генерирует summary через LLM
-        3. Сохраняет summary как факт в категорию 'conversation_summary'
-        4. Удаляет старые сообщения
+        2. Подсчитывает токены до и после сжатия
+        3. Генерирует summary через LLM
+        4. Сохраняет summary как факт в категорию 'conversation_summary'
+        5. Удаляет старые сообщения
         
         Args:
             llm_client: AsyncOpenAI клиент для генерации summary
@@ -313,6 +378,8 @@ class AgentMemory:
         Returns:
             True если сжатие выполнено, False если недостаточно сообщений
         """
+        tokens_before = self.count_history_tokens()
+        
         with self.session_scope() as s:
             total_msgs = s.query(ChatMessage).count()
             
@@ -379,7 +446,11 @@ class AgentMemory:
             ids_to_delete = [msg.id for msg in to_compress]
             s.query(ChatMessage).filter(ChatMessage.id.in_(ids_to_delete)).delete(synchronize_session=False)
         
-        print(f"📦 История сжата: {len(to_compress)} сообщений → 1 факт")
+        tokens_after = self.count_history_tokens()
+        tokens_saved = tokens_before - tokens_after
+        
+        print(f"📦 История сжата: {len(to_compress)} сообщений → 1 факт | "
+              f"Токенов: {tokens_before:,} → {tokens_after:,} (сэкономлено: {tokens_saved:,})")
         return True
 
     # --- FACTS ---
