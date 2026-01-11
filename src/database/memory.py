@@ -2,10 +2,11 @@ import json
 import os
 import numpy as np
 from datetime import datetime
-from typing import List, Optional, Dict, Any, Tuple
+from typing import List, Optional, Dict, Any, Tuple, Generator
 from functools import lru_cache
+from contextlib import contextmanager
 from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, Float
-from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy.orm import declarative_base, sessionmaker, Session
 from openai import AsyncOpenAI
 
 # Опциональная поддержка ChromaDB для масштабируемого векторного поиска
@@ -113,6 +114,29 @@ class AgentMemory:
         self._embedding_cache: Dict[str, List[float]] = {}
         self._cache_max_size = 100
     
+    @contextmanager
+    def session_scope(self) -> Generator[Session, None, None]:
+        """
+        Контекстный менеджер для безопасной работы с сессией SQLAlchemy.
+        
+        Автоматически выполняет commit при успешном завершении,
+        rollback при ошибке, и всегда закрывает сессию.
+        
+        Использование:
+            with self.session_scope() as session:
+                user = session.query(User).first()
+                # commit и close произойдут автоматически
+        """
+        session = self.Session()
+        try:
+            yield session
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+    
     def _init_chromadb(self, db_path: str):
         """Инициализирует ChromaDB для векторного поиска."""
         try:
@@ -138,46 +162,43 @@ class AgentMemory:
         """Синхронизирует факты из SQLite в ChromaDB (при первом запуске)."""
         if not self.chroma_collection:
             return
-            
-        s = self.Session()
-        facts = s.query(UserFact).filter(UserFact.embedding_json.isnot(None)).all()
-        s.close()
         
-        if not facts:
-            return
+        with self.session_scope() as s:
+            facts = s.query(UserFact).filter(UserFact.embedding_json.isnot(None)).all()
             
-        # Проверяем, какие ID уже есть в ChromaDB
-        existing_ids = set()
-        try:
-            result = self.chroma_collection.get()
-            existing_ids = set(result['ids']) if result['ids'] else set()
-        except:
-            pass
-        
-        # Добавляем только новые
-        new_facts = [f for f in facts if str(f.id) not in existing_ids]
-        if new_facts:
-            ids = [str(f.id) for f in new_facts]
-            embeddings = [json.loads(f.embedding_json) for f in new_facts]
-            documents = [f.fact_text for f in new_facts]
-            metadatas = [{"category": f.category or "general"} for f in new_facts]
+            if not facts:
+                return
+                
+            # Проверяем, какие ID уже есть в ChromaDB
+            existing_ids = set()
+            try:
+                result = self.chroma_collection.get()
+                existing_ids = set(result['ids']) if result['ids'] else set()
+            except:
+                pass
             
-            self.chroma_collection.add(
-                ids=ids,
-                embeddings=embeddings,
-                documents=documents,
-                metadatas=metadatas
-            )
-            print(f"📥 Синхронизировано {len(new_facts)} фактов в ChromaDB")
+            # Добавляем только новые
+            new_facts = [f for f in facts if str(f.id) not in existing_ids]
+            if new_facts:
+                ids = [str(f.id) for f in new_facts]
+                embeddings = [json.loads(f.embedding_json) for f in new_facts]
+                documents = [f.fact_text for f in new_facts]
+                metadatas = [{"category": f.category or "general"} for f in new_facts]
+                
+                self.chroma_collection.add(
+                    ids=ids,
+                    embeddings=embeddings,
+                    documents=documents,
+                    metadatas=metadatas
+                )
+                print(f"📥 Синхронизировано {len(new_facts)} фактов в ChromaDB")
 
     def _init_defaults(self):
-        s = self.Session()
-        if not s.query(UserProfile).first():
-            s.add(UserProfile())
-        if not s.query(SystemState).filter_by(key="planning_phase").first():
-            s.add(SystemState(key="planning_phase", value="IDLE"))
-        s.commit()
-        s.close()
+        with self.session_scope() as s:
+            if not s.query(UserProfile).first():
+                s.add(UserProfile())
+            if not s.query(SystemState).filter_by(key="planning_phase").first():
+                s.add(SystemState(key="planning_phase", value="IDLE"))
 
     # --- VECTOR UTILS ---
     async def _get_embedding(self, text: str, use_cache: bool = True) -> List[float]:
@@ -240,40 +261,34 @@ class AgentMemory:
 
     # --- STATE MANAGEMENT ---
     def set_planning_phase(self, phase: str):
-        s = self.Session()
-        state = s.query(SystemState).filter_by(key="planning_phase").first()
-        if state: state.value = phase
-        else: s.add(SystemState(key="planning_phase", value=phase))
-        s.commit()
-        s.close()
+        with self.session_scope() as s:
+            state = s.query(SystemState).filter_by(key="planning_phase").first()
+            if state:
+                state.value = phase
+            else:
+                s.add(SystemState(key="planning_phase", value=phase))
 
     def get_planning_phase(self) -> str:
-        s = self.Session()
-        state = s.query(SystemState).filter_by(key="planning_phase").first()
-        val = state.value if state else "IDLE"
-        s.close()
-        return val
+        with self.session_scope() as s:
+            state = s.query(SystemState).filter_by(key="planning_phase").first()
+            return state.value if state else "IDLE"
 
     # --- HISTORY ---
     def add_message(self, message: Dict[str, Any]):
-        s = self.Session()
-        s.add(ChatMessage(role=message.get("role"), content_json=json.dumps(message, ensure_ascii=False)))
-        s.commit()
-        s.close()
+        with self.session_scope() as s:
+            s.add(ChatMessage(role=message.get("role"), content_json=json.dumps(message, ensure_ascii=False)))
         
     def get_recent_history(self, limit=20) -> List[Dict]:
-        s = self.Session()
-        msgs = s.query(ChatMessage).order_by(ChatMessage.id.desc()).limit(limit).all()
-        s.close()
-        return [json.loads(m.content_json) for m in reversed(msgs)]
+        with self.session_scope() as s:
+            msgs = s.query(ChatMessage).order_by(ChatMessage.id.desc()).limit(limit).all()
+            return [json.loads(m.content_json) for m in reversed(msgs)]
     
     def clear_history(self):
-        s = self.Session()
-        s.query(ChatMessage).delete()
-        state = s.query(SystemState).filter_by(key="planning_phase").first()
-        if state: state.value = "IDLE"
-        s.commit()
-        s.close()
+        with self.session_scope() as s:
+            s.query(ChatMessage).delete()
+            state = s.query(SystemState).filter_by(key="planning_phase").first()
+            if state:
+                state.value = "IDLE"
 
     # --- FACTS ---
     def _extract_tags(self, text: str) -> str:
@@ -297,48 +312,48 @@ class AgentMemory:
             enriched_text = self._extract_tags(text)
             
         vec = await self._get_embedding(enriched_text)
-        s = self.Session()
-        # Простая проверка на дубликаты
-        if not s.query(UserFact).filter(UserFact.fact_text == enriched_text).first():
-            s.add(UserFact(fact_text=enriched_text, category=category, embedding_json=json.dumps(vec) if vec else None))
-            s.commit()
-            
-            # Синхронизируем с ChromaDB
-            if self.chroma_collection and vec:
-                fact = s.query(UserFact).filter(UserFact.fact_text == enriched_text).first()
-                if fact:
+        
+        with self.session_scope() as s:
+            # Простая проверка на дубликаты
+            if not s.query(UserFact).filter(UserFact.fact_text == enriched_text).first():
+                new_fact = UserFact(
+                    fact_text=enriched_text, 
+                    category=category, 
+                    embedding_json=json.dumps(vec) if vec else None
+                )
+                s.add(new_fact)
+                s.flush()  # Получаем ID до commit
+                
+                # Синхронизируем с ChromaDB
+                if self.chroma_collection and vec:
                     try:
                         self.chroma_collection.add(
-                            ids=[str(fact.id)],
+                            ids=[str(new_fact.id)],
                             embeddings=[vec],
                             documents=[enriched_text],
                             metadatas=[{"category": category}]
                         )
                     except Exception as e:
                         print(f"⚠️ ChromaDB sync error: {e}")
-        s.close()
 
     # --- ПРОФИЛЬ ---
     def get_profile_data(self) -> dict:
-        s = self.Session()
-        p = s.query(UserProfile).first()
-        data = {"height": p.height, "weight": p.weight}
-        s.close()
-        return data
+        with self.session_scope() as s:
+            p = s.query(UserProfile).first()
+            return {"height": p.height, "weight": p.weight}
 
     def get_profile_str(self) -> str:
-        s = self.Session()
-        p = s.query(UserProfile).first()
-        health_issues = s.query(UserFact).filter(UserFact.fact_text.like("%#health_issue%")).order_by(UserFact.id.desc()).limit(2).all()
-        recent_facts = s.query(UserFact).order_by(UserFact.id.desc()).limit(5).all()
-        s.close()
-        
-        issues_str = ""
-        if health_issues:
-            issues_str = "\n🚑 **АКТИВНЫЕ ПРОБЛЕМЫ**:\n" + "\n".join([f"- {f.fact_text}" for f in health_issues])
+        with self.session_scope() as s:
+            p = s.query(UserProfile).first()
+            health_issues = s.query(UserFact).filter(UserFact.fact_text.like("%#health_issue%")).order_by(UserFact.id.desc()).limit(2).all()
+            recent_facts = s.query(UserFact).order_by(UserFact.id.desc()).limit(5).all()
+            
+            issues_str = ""
+            if health_issues:
+                issues_str = "\n🚑 **АКТИВНЫЕ ПРОБЛЕМЫ**:\n" + "\n".join([f"- {f.fact_text}" for f in health_issues])
 
-        fact_list = [f"- {f.fact_text}" for f in recent_facts]
-        return f"👤 **Профиль** (Рост {p.height} см, Вес {p.weight} кг){issues_str}\n🧠 **Последние факты**:\n" + "\n".join(fact_list)
+            fact_list = [f"- {f.fact_text}" for f in recent_facts]
+            return f"👤 **Профиль** (Рост {p.height} см, Вес {p.weight} кг){issues_str}\n🧠 **Последние факты**:\n" + "\n".join(fact_list)
 
     async def search_relevant_facts(
         self, 
@@ -419,238 +434,234 @@ class AgentMemory:
         min_score: float
     ) -> str:
         """Оптимизированный векторный поиск через numpy (для SQLite)."""
-        s = self.Session()
-        
-        # Предварительная фильтрация по категории (снижает нагрузку)
-        query = s.query(UserFact).filter(UserFact.embedding_json.isnot(None))
-        
-        if category_filter:
-            query = query.filter(UserFact.category == category_filter)
-        
-        # Исключаем временные артефакты планирования
-        query = query.filter(UserFact.category != 'planning_temp')
-        
-        all_facts = query.all()
-        s.close()
-        
-        if not all_facts:
-            return "Нет релевантных фактов."
-        
-        # Батчевое вычисление сходства (быстрее чем цикл)
-        vectors = [json.loads(f.embedding_json) for f in all_facts]
-        similarities = self._batch_cosine_similarity(query_vec, vectors)
-        
-        # Фильтруем по min_score и сортируем
-        results = []
-        for i, score in enumerate(similarities):
-            if score >= min_score:
-                results.append((float(score), all_facts[i].fact_text))
-        
-        results.sort(key=lambda x: x[0], reverse=True)
-        top_facts = [r[1] for r in results[:limit]]
-        
-        if not top_facts:
-            return "Нет релевантных фактов."
-        
-        return "🧠 **Память (найдено по смыслу)**:\n" + "\n".join([f"- {t}" for t in top_facts])
+        with self.session_scope() as s:
+            # Предварительная фильтрация по категории (снижает нагрузку)
+            query = s.query(UserFact).filter(UserFact.embedding_json.isnot(None))
+            
+            if category_filter:
+                query = query.filter(UserFact.category == category_filter)
+            
+            # Исключаем временные артефакты планирования
+            query = query.filter(UserFact.category != 'planning_temp')
+            
+            all_facts = query.all()
+            
+            if not all_facts:
+                return "Нет релевантных фактов."
+            
+            # Батчевое вычисление сходства (быстрее чем цикл)
+            vectors = [json.loads(f.embedding_json) for f in all_facts]
+            similarities = self._batch_cosine_similarity(query_vec, vectors)
+            
+            # Фильтруем по min_score и сортируем
+            results = []
+            for i, score in enumerate(similarities):
+                if score >= min_score:
+                    results.append((float(score), all_facts[i].fact_text))
+            
+            results.sort(key=lambda x: x[0], reverse=True)
+            top_facts = [r[1] for r in results[:limit]]
+            
+            if not top_facts:
+                return "Нет релевантных фактов."
+            
+            return "🧠 **Память (найдено по смыслу)**:\n" + "\n".join([f"- {t}" for t in top_facts])
 
     def update_profile(self, updates: dict):
-        s = self.Session()
-        p = s.query(UserProfile).first()
-        if 'height' in updates: p.height = updates['height']
-        if 'weight' in updates: p.weight = updates['weight']
-        if 'equipment' in updates: p.equipment = updates['equipment']
-        current_prefs = json.loads(p.preferences)
-        if 'preference_key' in updates:
-            current_prefs[updates['preference_key']] = updates['preference_val']
-        p.preferences = json.dumps(current_prefs)
-        s.commit()
-        s.close()
+        with self.session_scope() as s:
+            p = s.query(UserProfile).first()
+            if 'height' in updates:
+                p.height = updates['height']
+            if 'weight' in updates:
+                p.weight = updates['weight']
+            if 'equipment' in updates:
+                p.equipment = updates['equipment']
+            current_prefs = json.loads(p.preferences)
+            if 'preference_key' in updates:
+                current_prefs[updates['preference_key']] = updates['preference_val']
+            p.preferences = json.dumps(current_prefs)
 
     def get_all_facts_with_ids(self, limit=50) -> str:
-        s = self.Session()
-        facts = s.query(UserFact).order_by(UserFact.id.desc()).limit(limit).all()
-        s.close()
-        if not facts: return "📭 База фактов пуста."
-        report = "🧠 **Сохраненные факты**:\n"
-        for f in facts: report += f"[ID: {f.id}] ({f.category}) {f.fact_text}\n"
-        return report
+        with self.session_scope() as s:
+            facts = s.query(UserFact).order_by(UserFact.id.desc()).limit(limit).all()
+            if not facts:
+                return "📭 База фактов пуста."
+            report = "🧠 **Сохраненные факты**:\n"
+            for f in facts:
+                report += f"[ID: {f.id}] ({f.category}) {f.fact_text}\n"
+            return report
 
     def delete_fact(self, fact_id: int) -> str:
-        s = self.Session()
-        fact = s.query(UserFact).filter_by(id=fact_id).first()
-        if fact:
-            deleted_text = fact.fact_text
-            s.delete(fact)
-            s.commit()
-            
-            # Синхронизируем с ChromaDB
-            if self.chroma_collection:
-                try:
-                    self.chroma_collection.delete(ids=[str(fact_id)])
-                except Exception as e:
-                    print(f"⚠️ ChromaDB delete error: {e}")
-            
-            msg = f"🗑 Факт удален: '{deleted_text}'"
-        else:
-            msg = f"⚠️ Факт с ID {fact_id} не найден."
-        s.close()
-        return msg
+        with self.session_scope() as s:
+            fact = s.query(UserFact).filter_by(id=fact_id).first()
+            if fact:
+                deleted_text = fact.fact_text
+                s.delete(fact)
+                s.flush()  # Выполняем до commit
+                
+                # Синхронизируем с ChromaDB
+                if self.chroma_collection:
+                    try:
+                        self.chroma_collection.delete(ids=[str(fact_id)])
+                    except Exception as e:
+                        print(f"⚠️ ChromaDB delete error: {e}")
+                
+                return f"🗑 Факт удален: '{deleted_text}'"
+            else:
+                return f"⚠️ Факт с ID {fact_id} не найден."
 
     async def edit_fact(self, fact_id: int, new_text: str) -> str:
-        s = self.Session()
-        fact = s.query(UserFact).filter_by(id=fact_id).first()
-        if fact:
-            old_text = fact.fact_text
-            fact.fact_text = new_text
-            vec = await self._get_embedding(new_text)
-            fact.embedding_json = json.dumps(vec) if vec else None
-            s.commit()
-            
-            # Обновляем в ChromaDB
-            if self.chroma_collection and vec:
-                try:
-                    self.chroma_collection.update(
-                        ids=[str(fact_id)],
-                        embeddings=[vec],
-                        documents=[new_text],
-                        metadatas=[{"category": fact.category or "general"}]
-                    )
-                except Exception as e:
-                    print(f"⚠️ ChromaDB update error: {e}")
-            
-            msg = f"✏️ Факт обновлен.\nБыло: {old_text}\nСтало: {new_text}"
-        else:
-            msg = f"⚠️ Факт с ID {fact_id} не найден."
-        s.close()
-        return msg
+        vec = await self._get_embedding(new_text)
+        
+        with self.session_scope() as s:
+            fact = s.query(UserFact).filter_by(id=fact_id).first()
+            if fact:
+                old_text = fact.fact_text
+                fact.fact_text = new_text
+                fact.embedding_json = json.dumps(vec) if vec else None
+                s.flush()
+                
+                # Обновляем в ChromaDB
+                if self.chroma_collection and vec:
+                    try:
+                        self.chroma_collection.update(
+                            ids=[str(fact_id)],
+                            embeddings=[vec],
+                            documents=[new_text],
+                            metadatas=[{"category": fact.category or "general"}]
+                        )
+                    except Exception as e:
+                        print(f"⚠️ ChromaDB update error: {e}")
+                
+                return f"✏️ Факт обновлен.\nБыло: {old_text}\nСтало: {new_text}"
+            else:
+                return f"⚠️ Факт с ID {fact_id} не найден."
 
     async def delete_facts_by_topic(self, topic: str, threshold: float = 0.85) -> str:
         query_vec = await self._get_embedding(topic)
         if not query_vec: 
             return "⚠️ Ошибка генерации вектора."
         
-        s = self.Session()
-        
-        # Исключаем временные артефакты из удаления
-        all_facts = s.query(UserFact).filter(
-            UserFact.embedding_json.isnot(None),
-            UserFact.category != 'planning_temp'
-        ).all()
-        
-        if not all_facts:
-            s.close()
-            return f"🤷‍♂️ Фактов по теме '{topic}' не найдено."
-        
-        # Батчевое вычисление сходства
-        vectors = [json.loads(f.embedding_json) for f in all_facts]
-        similarities = self._batch_cosine_similarity(query_vec, vectors)
-        
-        deleted_ids = []
-        deleted_count = 0
-        
-        for i, score in enumerate(similarities):
-            if score > threshold:
-                deleted_ids.append(str(all_facts[i].id))
-                s.delete(all_facts[i])
-                deleted_count += 1
-        
-        s.commit()
-        s.close()
-        
-        # Синхронизируем с ChromaDB
-        if self.chroma_collection and deleted_ids:
-            try:
-                self.chroma_collection.delete(ids=deleted_ids)
-            except Exception as e:
-                print(f"⚠️ ChromaDB batch delete error: {e}")
-        
-        if deleted_count == 0: 
-            return f"🤷‍♂️ Фактов по теме '{topic}' не найдено."
-        return f"🗑 Удалено {deleted_count} фактов по теме '{topic}'."
+        with self.session_scope() as s:
+            # Исключаем временные артефакты из удаления
+            all_facts = s.query(UserFact).filter(
+                UserFact.embedding_json.isnot(None),
+                UserFact.category != 'planning_temp'
+            ).all()
+            
+            if not all_facts:
+                return f"🤷‍♂️ Фактов по теме '{topic}' не найдено."
+            
+            # Батчевое вычисление сходства
+            vectors = [json.loads(f.embedding_json) for f in all_facts]
+            similarities = self._batch_cosine_similarity(query_vec, vectors)
+            
+            deleted_ids = []
+            deleted_count = 0
+            
+            for i, score in enumerate(similarities):
+                if score > threshold:
+                    deleted_ids.append(str(all_facts[i].id))
+                    s.delete(all_facts[i])
+                    deleted_count += 1
+            
+            s.flush()
+            
+            # Синхронизируем с ChromaDB
+            if self.chroma_collection and deleted_ids:
+                try:
+                    self.chroma_collection.delete(ids=deleted_ids)
+                except Exception as e:
+                    print(f"⚠️ ChromaDB batch delete error: {e}")
+            
+            if deleted_count == 0: 
+                return f"🤷‍♂️ Фактов по теме '{topic}' не найдено."
+            return f"🗑 Удалено {deleted_count} фактов по теме '{topic}'."
 
     def _clean_planning_artifacts(self) -> int:
-        s = self.Session()
-        artifacts = s.query(UserFact).filter(
-            (UserFact.category == 'planning_temp') | 
-            (UserFact.fact_text.like("TEMP_HIERARCHY%")) | 
-            (UserFact.fact_text.like("TEMP_ROADMAP%"))
-        ).all()
-        count = len(artifacts)
-        for art in artifacts: s.delete(art)
-        s.commit()
-        s.close()
-        return count
+        with self.session_scope() as s:
+            artifacts = s.query(UserFact).filter(
+                (UserFact.category == 'planning_temp') | 
+                (UserFact.fact_text.like("TEMP_HIERARCHY%")) | 
+                (UserFact.fact_text.like("TEMP_ROADMAP%"))
+            ).all()
+            count = len(artifacts)
+            for art in artifacts:
+                s.delete(art)
+            return count
 
     # --- GOALS ---
     def save_goal(self, name: str, roadmap: dict):
-        s = self.Session()
-        existing = s.query(StrategicGoal).filter_by(goal_name=name, status="active").first()
-        if existing:
-            existing.roadmap_json = json.dumps(roadmap, ensure_ascii=False)
-        else:
-            s.add(StrategicGoal(goal_name=name, status="active", roadmap_json=json.dumps(roadmap, ensure_ascii=False)))
-        s.commit()
-        s.close()
+        with self.session_scope() as s:
+            existing = s.query(StrategicGoal).filter_by(goal_name=name, status="active").first()
+            if existing:
+                existing.roadmap_json = json.dumps(roadmap, ensure_ascii=False)
+            else:
+                s.add(StrategicGoal(goal_name=name, status="active", roadmap_json=json.dumps(roadmap, ensure_ascii=False)))
 
     def update_active_goal_roadmap(self, new_roadmap: dict) -> bool:
-        s = self.Session()
-        name = new_roadmap.get('goal_name')
-        if name:
-            goal = s.query(StrategicGoal).filter_by(goal_name=name, status="active").first()
-        else:
-            goal = s.query(StrategicGoal).filter_by(status="active").first()
-            
-        success = False
-        if goal:
-            goal.roadmap_json = json.dumps(new_roadmap, ensure_ascii=False)
-            if 'goal_name' in new_roadmap:
-                goal.goal_name = new_roadmap['goal_name']
-            s.commit()
-            success = True
-        s.close()
-        return success
+        with self.session_scope() as s:
+            name = new_roadmap.get('goal_name')
+            if name:
+                goal = s.query(StrategicGoal).filter_by(goal_name=name, status="active").first()
+            else:
+                goal = s.query(StrategicGoal).filter_by(status="active").first()
+                
+            if goal:
+                goal.roadmap_json = json.dumps(new_roadmap, ensure_ascii=False)
+                if 'goal_name' in new_roadmap:
+                    goal.goal_name = new_roadmap['goal_name']
+                return True
+            return False
 
     def get_active_goal_json(self) -> Optional[dict]:
-        s = self.Session()
-        goal = s.query(StrategicGoal).filter_by(status="active").first()
-        s.close()
-        if not goal: return None
-        try: return json.loads(goal.roadmap_json)
-        except: return None
+        with self.session_scope() as s:
+            goal = s.query(StrategicGoal).filter_by(status="active").first()
+            if not goal:
+                return None
+            try:
+                return json.loads(goal.roadmap_json)
+            except:
+                return None
 
     def get_active_goals_context(self) -> str:
-        s = self.Session()
-        goals = s.query(StrategicGoal).filter_by(status="active").all()
-        s.close()
-        
-        if not goals: return "Нет активных стратегических целей."
-        
-        report = "🎯 **АКТИВНЫЕ СТРАТЕГИИ**:\n"
-        for g in goals:
-            try:
-                rmap = json.loads(g.roadmap_json)
-                phases = rmap.get('phases', [])
-                current_phase = phases[0]['phase_name'] if phases else 'Start'
-                report += f"🔹 **{g.goal_name}** (Этап: {current_phase})\n"
-            except:
-                report += f"🔹 **{g.goal_name}**\n"
-        
-        return report
+        with self.session_scope() as s:
+            goals = s.query(StrategicGoal).filter_by(status="active").all()
+            
+            if not goals:
+                return "Нет активных стратегических целей."
+            
+            report = "🎯 **АКТИВНЫЕ СТРАТЕГИИ**:\n"
+            for g in goals:
+                try:
+                    rmap = json.loads(g.roadmap_json)
+                    phases = rmap.get('phases', [])
+                    current_phase = phases[0]['phase_name'] if phases else 'Start'
+                    report += f"🔹 **{g.goal_name}** (Этап: {current_phase})\n"
+                except:
+                    report += f"🔹 **{g.goal_name}**\n"
+            
+            return report
 
     # --- REVIEWS ---
     def save_weekly_review(self, start, end, focus, percent, summary, wins, blockers):
-        s = self.Session()
-        s.add(WeeklyReviewLog(week_start_date=start, week_end_date=end, focus_area=focus, completion_percentage=percent, summary_text=summary, key_wins=wins, blockers=blockers))
-        s.commit()
-        s.close()
+        with self.session_scope() as s:
+            s.add(WeeklyReviewLog(
+                week_start_date=start, 
+                week_end_date=end, 
+                focus_area=focus, 
+                completion_percentage=percent, 
+                summary_text=summary, 
+                key_wins=wins, 
+                blockers=blockers
+            ))
 
     def get_month_reviews(self) -> str:
-        s = self.Session()
-        reviews = s.query(WeeklyReviewLog).order_by(WeeklyReviewLog.id.desc()).limit(4).all()
-        s.close()
-        if not reviews: return "Нет данных за месяц."
-        report = ""
-        for r in reversed(reviews):
-            report += f"Week ({r.week_start_date}): {r.completion_percentage}% done. Wins: {r.key_wins}. Issues: {r.blockers}\n"
-        return report
+        with self.session_scope() as s:
+            reviews = s.query(WeeklyReviewLog).order_by(WeeklyReviewLog.id.desc()).limit(4).all()
+            if not reviews:
+                return "Нет данных за месяц."
+            report = ""
+            for r in reversed(reviews):
+                report += f"Week ({r.week_start_date}): {r.completion_percentage}% done. Wins: {r.key_wins}. Issues: {r.blockers}\n"
+            return report
