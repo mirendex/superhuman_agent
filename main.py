@@ -18,6 +18,7 @@ from apscheduler.triggers.cron import CronTrigger
 from src.agents.core_agent import LifeOSAgent
 from src.tools.nutrition_tools import NutritionExpert
 from src.tools.calendar_tools import GoogleCalendarManager
+from src.tools.notification_tools import init_notification_system
 from src.database.memory import AgentMemory
 from src.tools.health_tools import get_health_data_tool, GoogleFitManager
 from src.infrastructure.middlewares import AccessControlMiddleware
@@ -242,6 +243,9 @@ async def handle_text(message: types.Message):
         typing_task.cancel()
 
 async def main():
+    # Инициализация системы проактивных уведомлений
+    init_notification_system(scheduler, bot, ALLOWED_USER_ID)
+    
     scheduler.add_job(evening_daily_review, CronTrigger(hour=22, minute=30))
     scheduler.add_job(weekly_review_job, CronTrigger(day_of_week='sun', hour=22, minute=0))
     scheduler.start()

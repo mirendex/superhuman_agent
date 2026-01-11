@@ -41,6 +41,11 @@ from src.tools.profile_tools import (
     forget_topic_tool
 )
 from src.tools.health_tools import get_health_data_tool
+from src.tools.notification_tools import (
+    schedule_notification_tool,
+    list_scheduled_notifications_tool,
+    cancel_notification_tool
+)
 from src.database.memory import AgentMemory
 
 # ==========================================
@@ -395,6 +400,53 @@ IDLE_TOOLS = [
                 "required": ["task_id"]
             }
         }
+    },
+    # ==========================================
+    # ПРОАКТИВНЫЕ НАПОМИНАНИЯ
+    # ==========================================
+    {
+        "type": "function",
+        "function": {
+            "name": "schedule_notification",
+            "description": "Запланировать напоминание пользователю. Используй для проактивных напоминаний (выпить воды, сделать перерыв, и т.д.).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "message": {"type": "string", "description": "Текст напоминания"},
+                    "time": {
+                        "type": "string", 
+                        "description": "Время: ISO (2026-01-11T14:30:00) или относительное (+2h, +30m, +1d, +1h30m)"
+                    }
+                },
+                "required": ["message", "time"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_notifications",
+            "description": "Посмотреть список запланированных напоминаний.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cancel_notification",
+            "description": "Отменить запланированное напоминание.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "description": "ID напоминания (получи из list_notifications)"}
+                },
+                "required": ["job_id"]
+            }
+        }
     }
 ]
 
@@ -570,10 +622,10 @@ class LifeOSAgent:
                         elif fn_name == "shift_day_schedule": res = shift_day_schedule_tool(args)
                         elif fn_name == "resolve_overlaps": res = resolve_overlaps_tool(args)
                         elif fn_name == "find_calendar_slots": res = find_calendar_slots_tool(args)
-                        elif fn_name == "save_user_fact": res = save_user_fact_tool(args)
+                        elif fn_name == "save_user_fact": res = await save_user_fact_tool(args)
                         elif fn_name == "get_knowledge_base": res = get_knowledge_base_tool(args)
-                        elif fn_name == "manage_memory": res = manage_memory_tool(args)
-                        elif fn_name == "forget_topic": res = forget_topic_tool(args)
+                        elif fn_name == "manage_memory": res = await manage_memory_tool(args)
+                        elif fn_name == "forget_topic": res = await forget_topic_tool(args)
                         elif fn_name == "get_health_data": res = str(get_health_data_tool(args))
                         elif fn_name == "consult_health_specialist": 
                             res = await self.health_coach.run_consultation(args.get("query"), "")
@@ -585,6 +637,10 @@ class LifeOSAgent:
                         elif fn_name == "update_task": res = update_task_tool(args)
                         elif fn_name == "delete_task": res = delete_task_tool(args)
                         elif fn_name == "complete_task": res = complete_task_tool(args)
+                        # Notifications
+                        elif fn_name == "schedule_notification": res = await schedule_notification_tool(args)
+                        elif fn_name == "list_notifications": res = list_scheduled_notifications_tool(args)
+                        elif fn_name == "cancel_notification": res = cancel_notification_tool(args)
                         else: res = f"Unknown Tool: {fn_name}"
                     except Exception as e: 
                         logger.error(f"Tool Execution Error ({fn_name}): {e}")
