@@ -14,6 +14,7 @@ google-auth-oauthlib
 
 # --- Database & Memory ---
 sqlalchemy>=2.0.0
+chromadb>=0.4.0     # Опционально: для масштабируемого векторного поиска (500+ фактов)
 
 # --- Utils ---
 python-dotenv

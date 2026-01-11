@@ -2,10 +2,20 @@ import json
 import os
 import numpy as np
 from datetime import datetime
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
+from functools import lru_cache
 from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, Float
 from sqlalchemy.orm import declarative_base, sessionmaker
 from openai import AsyncOpenAI
+
+# Опциональная поддержка ChromaDB для масштабируемого векторного поиска
+try:
+    import chromadb
+    from chromadb.config import Settings
+    CHROMADB_AVAILABLE = True
+except ImportError:
+    CHROMADB_AVAILABLE = False
+    print("ℹ️ ChromaDB не установлен. Используется SQLite + numpy для векторного поиска.")
 
 Base = declarative_base()
 
@@ -66,7 +76,22 @@ class SystemState(Base):
 # ==========================================
 
 class AgentMemory:
-    def __init__(self, db_path="lifeos.db"):
+    """
+    Менеджер памяти с поддержкой векторного поиска.
+    
+    Использует ChromaDB если установлен (рекомендуется для 500+ фактов),
+    иначе fallback на оптимизированный numpy поиск.
+    """
+    
+    # Категории для предварительной фильтрации
+    SEARCH_CATEGORIES = {
+        'health': ['health', 'fitness', 'medical'],
+        'work': ['work', 'project', 'career'],
+        'goals': ['goals', 'planning', 'strategy'],
+        'general': ['general', 'preferences']
+    }
+    
+    def __init__(self, db_path="lifeos.db", use_chroma: bool = True):
         self.engine = create_engine(f'sqlite:///{db_path}')
         Base.metadata.create_all(self.engine)
         self.Session = sessionmaker(bind=self.engine)
@@ -77,6 +102,73 @@ class AgentMemory:
             api_key=os.getenv("OPENROUTER_API_KEY"),
             base_url="https://openrouter.ai/api/v1"
         )
+        
+        # Инициализация ChromaDB (если доступен и включен)
+        self.chroma_client = None
+        self.chroma_collection = None
+        if CHROMADB_AVAILABLE and use_chroma:
+            self._init_chromadb(db_path)
+        
+        # Кэш для недавних векторных запросов
+        self._embedding_cache: Dict[str, List[float]] = {}
+        self._cache_max_size = 100
+    
+    def _init_chromadb(self, db_path: str):
+        """Инициализирует ChromaDB для векторного поиска."""
+        try:
+            chroma_path = db_path.replace('.db', '_chroma')
+            self.chroma_client = chromadb.PersistentClient(
+                path=chroma_path,
+                settings=Settings(anonymized_telemetry=False)
+            )
+            self.chroma_collection = self.chroma_client.get_or_create_collection(
+                name="user_facts",
+                metadata={"hnsw:space": "cosine"}  # Используем косинусное расстояние
+            )
+            print(f"✅ ChromaDB инициализирован: {chroma_path}")
+            
+            # Синхронизируем существующие факты из SQLite в ChromaDB
+            self._sync_to_chromadb()
+        except Exception as e:
+            print(f"⚠️ Ошибка инициализации ChromaDB: {e}")
+            self.chroma_client = None
+            self.chroma_collection = None
+    
+    def _sync_to_chromadb(self):
+        """Синхронизирует факты из SQLite в ChromaDB (при первом запуске)."""
+        if not self.chroma_collection:
+            return
+            
+        s = self.Session()
+        facts = s.query(UserFact).filter(UserFact.embedding_json.isnot(None)).all()
+        s.close()
+        
+        if not facts:
+            return
+            
+        # Проверяем, какие ID уже есть в ChromaDB
+        existing_ids = set()
+        try:
+            result = self.chroma_collection.get()
+            existing_ids = set(result['ids']) if result['ids'] else set()
+        except:
+            pass
+        
+        # Добавляем только новые
+        new_facts = [f for f in facts if str(f.id) not in existing_ids]
+        if new_facts:
+            ids = [str(f.id) for f in new_facts]
+            embeddings = [json.loads(f.embedding_json) for f in new_facts]
+            documents = [f.fact_text for f in new_facts]
+            metadatas = [{"category": f.category or "general"} for f in new_facts]
+            
+            self.chroma_collection.add(
+                ids=ids,
+                embeddings=embeddings,
+                documents=documents,
+                metadatas=metadatas
+            )
+            print(f"📥 Синхронизировано {len(new_facts)} фактов в ChromaDB")
 
     def _init_defaults(self):
         s = self.Session()
@@ -88,17 +180,63 @@ class AgentMemory:
         s.close()
 
     # --- VECTOR UTILS ---
-    async def _get_embedding(self, text: str) -> List[float]:
-        if not text: return []
+    async def _get_embedding(self, text: str, use_cache: bool = True) -> List[float]:
+        """
+        Получает эмбеддинг текста с кэшированием.
+        """
+        if not text: 
+            return []
+        
+        # Проверяем кэш
+        cache_key = text[:200]  # Ключ = первые 200 символов
+        if use_cache and cache_key in self._embedding_cache:
+            return self._embedding_cache[cache_key]
+        
         try:
-            resp = await self.embedding_client.embeddings.create(input=text, model="text-embedding-3-small")
-            return resp.data[0].embedding
+            resp = await self.embedding_client.embeddings.create(
+                input=text, 
+                model="text-embedding-3-small"
+            )
+            embedding = resp.data[0].embedding
+            
+            # Сохраняем в кэш
+            if use_cache:
+                if len(self._embedding_cache) >= self._cache_max_size:
+                    # Удаляем самый старый элемент (FIFO)
+                    oldest_key = next(iter(self._embedding_cache))
+                    del self._embedding_cache[oldest_key]
+                self._embedding_cache[cache_key] = embedding
+            
+            return embedding
         except Exception as e:
             print(f"⚠️ Embedding Error: {e}")
             return []
 
-    def _cosine_similarity(self, vec_a, vec_b):
-        return np.dot(vec_a, vec_b) / (np.linalg.norm(vec_a) * np.linalg.norm(vec_b))
+    def _cosine_similarity(self, vec_a: List[float], vec_b: List[float]) -> float:
+        """Вычисляет косинусное сходство между двумя векторами."""
+        a = np.array(vec_a)
+        b = np.array(vec_b)
+        return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
+    
+    def _batch_cosine_similarity(self, query_vec: List[float], vectors: List[List[float]]) -> np.ndarray:
+        """
+        Батчевое вычисление косинусного сходства (оптимизировано для numpy).
+        Значительно быстрее чем цикл при большом количестве векторов.
+        """
+        if not vectors:
+            return np.array([])
+        
+        query = np.array(query_vec)
+        matrix = np.array(vectors)
+        
+        # Нормализуем все векторы за одну операцию
+        query_norm = query / np.linalg.norm(query)
+        matrix_norms = matrix / np.linalg.norm(matrix, axis=1, keepdims=True)
+        
+        # Скалярное произведение всех векторов с запросом
+        similarities = np.dot(matrix_norms, query_norm)
+        
+        return similarities
 
     # --- STATE MANAGEMENT ---
     def set_planning_phase(self, phase: str):
@@ -164,6 +302,20 @@ class AgentMemory:
         if not s.query(UserFact).filter(UserFact.fact_text == enriched_text).first():
             s.add(UserFact(fact_text=enriched_text, category=category, embedding_json=json.dumps(vec) if vec else None))
             s.commit()
+            
+            # Синхронизируем с ChromaDB
+            if self.chroma_collection and vec:
+                fact = s.query(UserFact).filter(UserFact.fact_text == enriched_text).first()
+                if fact:
+                    try:
+                        self.chroma_collection.add(
+                            ids=[str(fact.id)],
+                            embeddings=[vec],
+                            documents=[enriched_text],
+                            metadatas=[{"category": category}]
+                        )
+                    except Exception as e:
+                        print(f"⚠️ ChromaDB sync error: {e}")
         s.close()
 
     # --- ПРОФИЛЬ ---
@@ -188,20 +340,118 @@ class AgentMemory:
         fact_list = [f"- {f.fact_text}" for f in recent_facts]
         return f"👤 **Профиль** (Рост {p.height} см, Вес {p.weight} кг){issues_str}\n🧠 **Последние факты**:\n" + "\n".join(fact_list)
 
-    async def search_relevant_facts(self, query: str, limit=5) -> str:
+    async def search_relevant_facts(
+        self, 
+        query: str, 
+        limit: int = 5, 
+        category_filter: Optional[str] = None,
+        min_score: float = 0.3
+    ) -> str:
+        """
+        Поиск релевантных фактов по смыслу.
+        
+        Args:
+            query: Поисковый запрос
+            limit: Максимальное количество результатов
+            category_filter: Фильтр по категории (health, work, goals, general)
+            min_score: Минимальный порог релевантности (0-1)
+        
+        Returns:
+            Отформатированная строка с найденными фактами
+        """
         query_vec = await self._get_embedding(query)
-        if not query_vec: return ""
+        if not query_vec: 
+            return ""
+        
+        # Если ChromaDB доступен — используем его (быстрее для больших объемов)
+        if self.chroma_collection:
+            return await self._search_with_chromadb(query_vec, limit, category_filter, min_score)
+        
+        # Fallback на оптимизированный numpy поиск
+        return await self._search_with_numpy(query_vec, limit, category_filter, min_score)
+    
+    async def _search_with_chromadb(
+        self, 
+        query_vec: List[float], 
+        limit: int,
+        category_filter: Optional[str],
+        min_score: float
+    ) -> str:
+        """Векторный поиск через ChromaDB (масштабируемый)."""
+        try:
+            # Формируем фильтр по категории
+            where_filter = None
+            if category_filter:
+                where_filter = {"category": category_filter}
+            
+            results = self.chroma_collection.query(
+                query_embeddings=[query_vec],
+                n_results=limit,
+                where=where_filter,
+                include=["documents", "distances"]
+            )
+            
+            if not results['documents'] or not results['documents'][0]:
+                return "Нет релевантных фактов."
+            
+            # ChromaDB возвращает distances (меньше = лучше для cosine)
+            # Конвертируем в similarity: sim = 1 - distance
+            facts = []
+            for doc, dist in zip(results['documents'][0], results['distances'][0]):
+                similarity = 1 - dist
+                if similarity >= min_score:
+                    facts.append(doc)
+            
+            if not facts:
+                return "Нет релевантных фактов."
+            
+            return "🧠 **Память (найдено по смыслу)**:\n" + "\n".join([f"- {t}" for t in facts])
+            
+        except Exception as e:
+            print(f"⚠️ ChromaDB search error: {e}, falling back to numpy")
+            return await self._search_with_numpy(query_vec, limit, category_filter, min_score)
+    
+    async def _search_with_numpy(
+        self, 
+        query_vec: List[float], 
+        limit: int,
+        category_filter: Optional[str],
+        min_score: float
+    ) -> str:
+        """Оптимизированный векторный поиск через numpy (для SQLite)."""
         s = self.Session()
-        all_facts = s.query(UserFact).filter(UserFact.embedding_json.isnot(None)).all()
+        
+        # Предварительная фильтрация по категории (снижает нагрузку)
+        query = s.query(UserFact).filter(UserFact.embedding_json.isnot(None))
+        
+        if category_filter:
+            query = query.filter(UserFact.category == category_filter)
+        
+        # Исключаем временные артефакты планирования
+        query = query.filter(UserFact.category != 'planning_temp')
+        
+        all_facts = query.all()
         s.close()
+        
+        if not all_facts:
+            return "Нет релевантных фактов."
+        
+        # Батчевое вычисление сходства (быстрее чем цикл)
+        vectors = [json.loads(f.embedding_json) for f in all_facts]
+        similarities = self._batch_cosine_similarity(query_vec, vectors)
+        
+        # Фильтруем по min_score и сортируем
         results = []
-        for f in all_facts:
-            f_vec = json.loads(f.embedding_json)
-            score = self._cosine_similarity(query_vec, f_vec)
-            results.append((score, f.fact_text))
+        for i, score in enumerate(similarities):
+            if score >= min_score:
+                results.append((float(score), all_facts[i].fact_text))
+        
         results.sort(key=lambda x: x[0], reverse=True)
         top_facts = [r[1] for r in results[:limit]]
-        if not top_facts: return "Нет релевантных фактов."
+        
+        if not top_facts:
+            return "Нет релевантных фактов."
+        
         return "🧠 **Память (найдено по смыслу)**:\n" + "\n".join([f"- {t}" for t in top_facts])
 
     def update_profile(self, updates: dict):
@@ -233,6 +483,14 @@ class AgentMemory:
             deleted_text = fact.fact_text
             s.delete(fact)
             s.commit()
+            
+            # Синхронизируем с ChromaDB
+            if self.chroma_collection:
+                try:
+                    self.chroma_collection.delete(ids=[str(fact_id)])
+                except Exception as e:
+                    print(f"⚠️ ChromaDB delete error: {e}")
+            
             msg = f"🗑 Факт удален: '{deleted_text}'"
         else:
             msg = f"⚠️ Факт с ID {fact_id} не найден."
@@ -248,6 +506,19 @@ class AgentMemory:
             vec = await self._get_embedding(new_text)
             fact.embedding_json = json.dumps(vec) if vec else None
             s.commit()
+            
+            # Обновляем в ChromaDB
+            if self.chroma_collection and vec:
+                try:
+                    self.chroma_collection.update(
+                        ids=[str(fact_id)],
+                        embeddings=[vec],
+                        documents=[new_text],
+                        metadatas=[{"category": fact.category or "general"}]
+                    )
+                except Exception as e:
+                    print(f"⚠️ ChromaDB update error: {e}")
+            
             msg = f"✏️ Факт обновлен.\nБыло: {old_text}\nСтало: {new_text}"
         else:
             msg = f"⚠️ Факт с ID {fact_id} не найден."
@@ -256,21 +527,46 @@ class AgentMemory:
 
     async def delete_facts_by_topic(self, topic: str, threshold: float = 0.85) -> str:
         query_vec = await self._get_embedding(topic)
-        if not query_vec: return "⚠️ Ошибка генерации вектора."
+        if not query_vec: 
+            return "⚠️ Ошибка генерации вектора."
+        
         s = self.Session()
-        all_facts = s.query(UserFact).filter(UserFact.embedding_json.isnot(None)).all()
+        
+        # Исключаем временные артефакты из удаления
+        all_facts = s.query(UserFact).filter(
+            UserFact.embedding_json.isnot(None),
+            UserFact.category != 'planning_temp'
+        ).all()
+        
+        if not all_facts:
+            s.close()
+            return f"🤷‍♂️ Фактов по теме '{topic}' не найдено."
+        
+        # Батчевое вычисление сходства
+        vectors = [json.loads(f.embedding_json) for f in all_facts]
+        similarities = self._batch_cosine_similarity(query_vec, vectors)
+        
+        deleted_ids = []
         deleted_count = 0
-        deleted_texts = []
-        for f in all_facts:
-            f_vec = json.loads(f.embedding_json)
-            score = self._cosine_similarity(query_vec, f_vec)
+        
+        for i, score in enumerate(similarities):
             if score > threshold:
-                deleted_texts.append(f"[ID {f.id}] {f.fact_text}")
-                s.delete(f)
+                deleted_ids.append(str(all_facts[i].id))
+                s.delete(all_facts[i])
                 deleted_count += 1
+        
         s.commit()
         s.close()
-        if deleted_count == 0: return f"🤷‍♂️ Фактов по теме '{topic}' не найдено."
+        
+        # Синхронизируем с ChromaDB
+        if self.chroma_collection and deleted_ids:
+            try:
+                self.chroma_collection.delete(ids=deleted_ids)
+            except Exception as e:
+                print(f"⚠️ ChromaDB batch delete error: {e}")
+        
+        if deleted_count == 0: 
+            return f"🤷‍♂️ Фактов по теме '{topic}' не найдено."
         return f"🗑 Удалено {deleted_count} фактов по теме '{topic}'."
 
     def _clean_planning_artifacts(self) -> int:

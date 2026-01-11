@@ -6,6 +6,7 @@ credentials.json
 .vscode/
 token.json
 lifeos.db
+lifeos_chroma/
 
 # Testing artifacts
 .pytest_cache/
