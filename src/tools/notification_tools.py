@@ -32,9 +32,7 @@ def init_notification_system(scheduler: AsyncIOScheduler, bot, user_id: str):
 
 
 async def _send_scheduled_notification(message: str, job_id: str):
-    """Callback для отправки напоминания пользователю."""
-    global _bot, _user_id
-    
+    """Сallback для отправки напоминания пользователю."""
     if not _bot or not _user_id:
         logger.error("Notification system not initialized!")
         return
@@ -57,8 +55,6 @@ async def schedule_notification_tool(args: dict) -> str:
     - message: Текст напоминания
     - time: Время в формате ISO (YYYY-MM-DDTHH:MM:SS) или относительное (+2h, +30m, +1d)
     """
-    global _scheduler, _user_tz
-    
     if not _scheduler:
         return "⚠️ Система уведомлений не инициализирована."
     
@@ -151,8 +147,6 @@ def list_scheduled_notifications_tool(args: dict) -> str:
     """
     Показать список запланированных напоминаний.
     """
-    global _scheduler
-    
     if not _scheduler:
         return "⚠️ Система уведомлений не инициализирована."
     
@@ -177,8 +171,6 @@ def cancel_notification_tool(args: dict) -> str:
     """
     Отменить запланированное напоминание по ID.
     """
-    global _scheduler
-    
     if not _scheduler:
         return "⚠️ Система уведомлений не инициализирована."
     
