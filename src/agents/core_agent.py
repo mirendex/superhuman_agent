@@ -41,7 +41,7 @@ from src.tools.profile_tools import (
     manage_memory_tool,
     forget_topic_tool
 )
-from src.tools.health_tools import get_health_data_tool
+from src.tools.health_tools import get_health_data_tool, log_nutrition_tool
 from src.tools.notification_tools import (
     schedule_notification_tool,
     list_scheduled_notifications_tool,
@@ -281,8 +281,27 @@ IDLE_TOOLS = [
     {
         "type": "function", 
         "function": {
+            "name": "log_nutrition", 
+            "description": "Записать еду (КБЖУ) в Google Fit. Используй это для записи питания.", 
+            "parameters": {
+                "type": "object", 
+                "properties": {
+                    "food_item_name": {"type": "string", "description": "Название блюда"},
+                    "calories": {"type": "integer", "description": "Калории"},
+                    "protein": {"type": "integer", "description": "Белки (г)"},
+                    "fat": {"type": "integer", "description": "Жиры (г)"},
+                    "carbs": {"type": "integer", "description": "Углеводы (г)"},
+                    "meal_type": {"type": "string", "enum": ["breakfast", "lunch", "dinner", "snack"]}
+                }, 
+                "required": ["food_item_name", "calories"]
+            }
+        }
+    },
+    {
+        "type": "function", 
+        "function": {
             "name": "consult_health_specialist", 
-            "description": "Задать вопрос врачу (Health Coach) или записать еду.", 
+            "description": "Задать вопрос врачу (Health Coach). ИСПОЛЬЗУЙ ТОЛЬКО для медицинских вопросов, НЕ для записи еды.", 
             "parameters": {
                 "type": "object", 
                 "properties": {
@@ -683,6 +702,25 @@ class LifeOSAgent:
                         elif fn_name == "manage_memory": res = await manage_memory_tool(args)
                         elif fn_name == "forget_topic": res = await forget_topic_tool(args)
                         elif fn_name == "get_health_data": res = str(get_health_data_tool(args))
+                        elif fn_name == "log_nutrition": 
+                            nutrition_result = log_nutrition_tool(args)
+                            res = nutrition_result
+                            # Добавляем инструкцию для краткого комментария
+                            messages.append({"role": "tool", "tool_call_id": tool.id, "name": fn_name, "content": str(res)})
+                            messages.append({
+                                "role": "system", 
+                                "content": "Еда записана. Дай ТОЛЬКО 1 предложение-комментарий (вписывается ли в режим дня). КБЖУ уже показано — НЕ ПОВТОРЯЙ."
+                            })
+                            try:
+                                final_resp = await self._safe_api_call(
+                                    model=self.model, messages=messages, max_tokens=100
+                                )
+                                comment = final_resp.choices[0].message.content.strip()
+                            except:
+                                comment = ""
+                            full_response = f"{nutrition_result}\n\n💬 {comment}" if comment else nutrition_result
+                            self.memory.add_message({"role": "assistant", "content": full_response})
+                            return self._sanitize_html(full_response)
                         elif fn_name == "consult_health_specialist": 
                             res = await self.health_coach.run_consultation(args.get("query"), "")
                         elif fn_name == "get_current_strategy_json": res = get_current_strategy_json_tool(args)

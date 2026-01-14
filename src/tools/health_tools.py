@@ -606,7 +606,7 @@ class GoogleFitManager:
                 userId="me", dataSourceId=datasource_id, datasetId=dataset_id, body=dataset_payload
             ).execute()
             
-            # Формируем полный ответ с КБЖУ
+            # Краткий ответ: КБЖУ и статус
             return (
                 f"✅ <b>Записано в Google Fit</b>\n\n"
                 f"🍽 <b>{data.food_item_name}</b>\n"

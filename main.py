@@ -21,7 +21,7 @@ from src.tools.nutrition_tools import NutritionExpert
 from src.tools.calendar_tools import GoogleCalendarManager
 from src.tools.notification_tools import init_notification_system
 from src.database.memory import AgentMemory
-from src.tools.health_tools import get_health_data_tool, GoogleFitManager
+from src.tools.health_tools import get_health_data_tool, GoogleFitManager, log_nutrition_tool
 from src.infrastructure.middlewares import AccessControlMiddleware
 
 logging.basicConfig(
@@ -196,11 +196,34 @@ async def handle_photo(message: types.Message):
         file = await bot.get_file(photo.file_id)
         file_content = await bot.download_file(file.file_path)
         
+        # 1. Анализ фото
+        import json
         analysis_json = await nutritionist.analyze_food(file_content.read())
+        analysis = json.loads(analysis_json)
         
-        prompt = f"SYSTEM_EVENT: Фото еды. Анализ: {analysis_json}. Запиши это (log_nutrition) и дай совет с учетом моего BMI и режима."
-        response = await agent.run(prompt)
+        # 2. Показываем КБЖУ + статус "Записываю..."
+        kbju_text = (
+            f"📊 <b>{analysis.get('calories', 0)}</b> ккал | "
+            f"Б: {analysis.get('protein', 0)} | "
+            f"Ж: {analysis.get('fat', 0)} | "
+            f"У: {analysis.get('carbs', 0)}"
+        )
+        await msg.edit_text(f"{kbju_text}\n⏳ <i>Записываю в Google Fit...</i>")
         
+        # 3. Запись в Google Fit
+        log_nutrition_tool({
+            "food_item_name": analysis.get('dish_name', 'Блюдо'),
+            "calories": analysis.get('calories', 0),
+            "protein": analysis.get('protein', 0),
+            "fat": analysis.get('fat', 0),
+            "carbs": analysis.get('carbs', 0)
+        })
+        
+        # 4. Обновляем статус на "Записано" + получаем комментарий
+        prompt = f"SYSTEM_EVENT: Еда записана. Блюдо: {analysis.get('dish_name')}. КБЖУ: {analysis.get('calories')} ккал, Б:{analysis.get('protein')}, Ж:{analysis.get('fat')}, У:{analysis.get('carbs')}. Дай ТОЛЬКО 1 предложение-комментарий (вписывается ли в режим дня). НЕ повторяй КБЖУ."
+        comment = await agent.run(prompt)
+        
+        response = f"{kbju_text}\n✅ Записано в Google Fit\n\n💬 {comment}"
         await msg.edit_text(response)
     except Exception as e:
         logger.error(f"Photo error: {e}")
