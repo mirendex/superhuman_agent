@@ -294,13 +294,53 @@ class AgentMemory:
 
     # --- HISTORY ---
     def add_message(self, message: Dict[str, Any]):
+        """Сохраняет сообщение с меткой времени для контекста диалога."""
+        # Добавляем timestamp если его нет
+        if 'timestamp' not in message:
+            import pendulum
+            message['timestamp'] = pendulum.now().to_iso8601_string()
+        
         with self.session_scope() as s:
             s.add(ChatMessage(role=message.get("role"), content_json=json.dumps(message, ensure_ascii=False)))
         
     def get_recent_history(self, limit=20) -> List[Dict]:
+        """Возвращает историю с временными метками для понимания контекста."""
+        import pendulum
+        
         with self.session_scope() as s:
             msgs = s.query(ChatMessage).order_by(ChatMessage.id.desc()).limit(limit).all()
-            return [json.loads(m.content_json) for m in reversed(msgs)]
+            result = []
+            
+            for m in reversed(msgs):
+                try:
+                    data = json.loads(m.content_json)
+                    
+                    # Добавляем читаемую метку времени если есть timestamp
+                    if 'timestamp' in data:
+                        try:
+                            dt = pendulum.parse(data['timestamp'])
+                            # Форматируем относительно текущего времени
+                            now = pendulum.now()
+                            if dt.is_same_day(now):
+                                time_label = f"[Сегодня {dt.format('HH:mm')}]"
+                            elif dt.is_same_day(now.subtract(days=1)):
+                                time_label = f"[Вчера {dt.format('HH:mm')}]"
+                            else:
+                                time_label = f"[{dt.format('DD.MM HH:mm')}]"
+                            
+                            # Добавляем метку в начало контента для user/assistant
+                            if data.get('role') in ('user', 'assistant') and data.get('content'):
+                                data['content'] = f"{time_label} {data['content']}"
+                        except:
+                            pass
+                    
+                    # Убираем timestamp из итогового сообщения (чтобы не ломать формат)
+                    data.pop('timestamp', None)
+                    result.append(data)
+                except:
+                    result.append(json.loads(m.content_json))
+            
+            return result
     
     def count_tokens(self, text: str) -> int:
         """

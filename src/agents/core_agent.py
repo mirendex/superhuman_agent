@@ -457,11 +457,12 @@ IDLE_TOOLS = [
 
 class LifeOSAgent:
     # Токен-ориентированное управление историей
-    # Сжатие происходит при достижении 80% от контекстного окна модели
-    CONTEXT_WINDOW_TOKENS = 128_000  # Gemini Flash: 1M токенов, но используем консервативно
-    TOKEN_COMPRESSION_THRESHOLD = 0.80  # Сжимаем при 80% заполнении
-    HISTORY_KEEP_RECENT = 6  # Сколько последних сообщений сохранять
-    RESERVED_TOKENS_FOR_RESPONSE = 8_000  # Резерв для ответа модели
+    # Более агрессивные лимиты для стабильной работы
+    CONTEXT_WINDOW_TOKENS = 32_000  # Консервативный лимит для избежания "тупления"
+    TOKEN_COMPRESSION_THRESHOLD = 0.60  # Сжимаем раньше (при 60% заполнении)
+    HISTORY_KEEP_RECENT = 4  # Меньше последних сообщений (было 6)
+    RESERVED_TOKENS_FOR_RESPONSE = 4_000  # Резерв для ответа модели
+    MAX_HISTORY_MESSAGES = 15  # Жёсткий лимит на количество сообщений в истории
     
     def __init__(self):
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
@@ -536,7 +537,29 @@ class LifeOSAgent:
     async def run(self, user_text: str):
         """Основная точка входа для обработки сообщения пользователя."""
         
-        # 0. Автоматическое сжатие истории (по токенам, не сообщениям)
+        # 0. Сохраняем сообщение пользователя в историю
+        self.memory.add_message({
+            "role": "user", 
+            "content": user_text,
+            "timestamp": pendulum.now().to_iso8601_string()
+        })
+        
+        # 0a. Жёсткий лимит на количество сообщений (для стабильности)
+        message_count = self.memory.get_message_count()
+        if message_count >= self.MAX_HISTORY_MESSAGES:
+            logger.info(
+                f"📊 Много сообщений ({message_count}). Принудительное сжатие..."
+            )
+            try:
+                await self.memory.compress_history(
+                    llm_client=self.client,
+                    model=self.model,
+                    keep_recent=self.HISTORY_KEEP_RECENT
+                )
+            except Exception as e:
+                logger.warning(f"Сжатие истории не удалось: {e}")
+        
+        # 0b. Автоматическое сжатие истории (по токенам)
         history_tokens = self.memory.count_history_tokens()
         max_history_tokens = int(
             (self.CONTEXT_WINDOW_TOKENS - self.RESERVED_TOKENS_FOR_RESPONSE) 
@@ -695,6 +718,12 @@ class LifeOSAgent:
         """
         if not text:
             return ""
+        
+        # 0. Удаляем thinking/thought теги (артефакты некоторых моделей)
+        text = re.sub(r'^thought:\s*', '', text, flags=re.IGNORECASE | re.MULTILINE)
+        text = re.sub(r'^thinking:\s*', '', text, flags=re.IGNORECASE | re.MULTILINE)
+        text = re.sub(r'<think>.*?</think>', '', text, flags=re.DOTALL | re.IGNORECASE)
+        text = re.sub(r'<thinking>.*?</thinking>', '', text, flags=re.DOTALL | re.IGNORECASE)
         
         # 1. Очистка галлюцинаций (названия инструментов, лишние ID)
         text = re.sub(r'resolve_overlaps', '', text, flags=re.IGNORECASE)

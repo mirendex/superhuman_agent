@@ -154,6 +154,29 @@ class StrategistAgent:
         msgs = self._build_messages(system, user_text)
         return await self.llm.create(UserIntent, msgs)
 
+    async def _summarize_interview(self, goal: str) -> str:
+        """Создаёт структурированное резюме всех ответов из фазы интервью."""
+        # Получаем расширенную историю (до 30 сообщений чтобы захватить всё интервью)
+        history = self.memory.get_recent_history(30)
+        
+        # Форматируем историю в читаемый текст
+        interview_lines = []
+        for msg in history:
+            role = "👤 Пользователь" if msg.get("role") == "user" else "🤖 Ассистент"
+            content = msg.get("content", "")
+            interview_lines.append(f"{role}: {content}")
+        
+        interview_history = "\n".join(interview_lines)
+        
+        # Генерируем саммари через LLM
+        system_prompt = get_prompt("strategist.interview_summary_prompt",
+                                   goal=goal,
+                                   interview_history=interview_history)
+        msgs = [{"role": "system", "content": system_prompt}]
+        
+        summary = await self.llm.create_text(msgs)
+        return summary if summary else "Резюме недоступно"
+
     async def _gen_hierarchy(self, goal: str, feedback: str = "") -> GoalHierarchy:
         """Генерирует иерархию целей с гарантированной Pydantic схемой."""
         context = await self._get_full_context(goal)
@@ -246,7 +269,13 @@ class StrategistAgent:
             resp = await self._ask_llm_text(sys_prompt, user_text)
             
             if "READY" in resp:
-                await self.memory.save_fact(f"Planning Context: {user_text} (Goal: {draft_goal})", "planning_context")
+                # Создаём полное резюме всего интервью вместо сохранения только последнего сообщения
+                interview_summary = await self._summarize_interview(draft_goal)
+                await self.memory.save_fact(
+                    f"Planning Context for '{draft_goal}':\n{interview_summary}", 
+                    "planning_context"
+                )
+                logger.info(f"Interview summary saved: {interview_summary[:200]}...")
                 self.memory.set_planning_phase("PHASE_1_HIERARCHY")
                 return await self.run_conversation("Генерируй структуру")
             

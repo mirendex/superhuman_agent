@@ -215,20 +215,17 @@ async def handle_text(message: types.Message):
         response = await agent.run(message.text)
         
         # ЛОГИКА ОТОБРАЖЕНИЯ КНОПОК
-        # 1. Проверяем, находится ли система в режиме планирования
         current_phase = memory.get_planning_phase()
         keyboard = None
         
         if current_phase != "IDLE":
-            # 2. Если мы в планировании, кнопка "Отмена" должна быть ВСЕГДА.
-            # 3. Кнопка "Утвердить" нужна только если агент сгенерировал артефакт (структуру/план)
+            # Логика:
+            # 1. Кнопка "Отмена" есть всегда (вшита внутри get_planning_keyboard)
+            # 2. Кнопка "Утвердить" показывается ВСЕГДА, кроме фазы интервью (PHASE_0)
             
-            # Фразы-триггеры, означающие готовность к переходу на след. этап
-            approval_triggers = ["Утверждаем", "утверждаем", "Таймлайн устраивает?", "скажешь?", "сохраняй"]
-            is_ready_for_approval = any(t in response for t in approval_triggers)
+            show_approve_button = (current_phase != "PHASE_0_INTERVIEW")
             
-            # Если это фаза интервью (PHASE_0) или просто обсуждение правок -> show_approve=False
-            keyboard = get_planning_keyboard(show_approve=is_ready_for_approval)
+            keyboard = get_planning_keyboard(show_approve=show_approve_button)
             
         try:
             await message.answer(response, reply_markup=keyboard)

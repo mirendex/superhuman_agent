@@ -235,7 +235,8 @@ class GoogleFitManager:
             body = {
                 "aggregateBy": [{
                     "dataTypeName": "com.google.step_count.delta",
-                    "dataSourceId": "derived:com.google.step_count.delta:com.google.android.gms:estimated_steps"
+                    # merge_step_deltas для точных данных
+                    "dataSourceId": "derived:com.google.step_count.delta:com.google.android.gms:merge_step_deltas"
                 }],
                 "bucketByTime": {"durationMillis": 86400000}, # Разбивка по дням (24ч)
                 "startTimeMillis": start_ms,
@@ -327,10 +328,71 @@ class GoogleFitManager:
     # --- INTERNAL HELPERS ---
 
     def _get_steps_corrected(self, start_ms, end_ms):
+        """
+        Получает шаги из Samsung Health или часов Galaxy Watch.
+        
+        Google Fit API суммирует данные со всех источников (телефон + часы),
+        что приводит к двойному подсчёту. Поэтому запрашиваем данные 
+        из конкретного источника — Samsung Health (приоритет) или часов.
+        """
+        # Источники в порядке приоритета (Samsung Health → часы → fallback)
+        priority_sources = [
+            # Samsung Health app (shealth) - основной источник
+            "com.sec.android.app.shealth",
+            # Galaxy Watch напрямую
+            "samsung:SM-R",
+            # Другие wearables
+            "wear",
+        ]
+        
+        try:
+            # Получаем список всех источников шагов
+            sources_response = self.service.users().dataSources().list(
+                userId="me",
+                dataTypeName="com.google.step_count.delta"
+            ).execute()
+            
+            data_sources = sources_response.get('dataSource', [])
+            
+            # Ищем источник по приоритету
+            for priority_keyword in priority_sources:
+                for ds in data_sources:
+                    ds_id = ds.get('dataStreamId', '')
+                    
+                    if priority_keyword.lower() in ds_id.lower():
+                        try:
+                            body = {
+                                "aggregateBy": [{
+                                    "dataTypeName": "com.google.step_count.delta",
+                                    "dataSourceId": ds_id
+                                }],
+                                "bucketByTime": {"durationMillis": end_ms - start_ms},
+                                "startTimeMillis": start_ms,
+                                "endTimeMillis": end_ms
+                            }
+                            response = self.service.users().dataset().aggregate(userId="me", body=body).execute()
+                            bucket = response.get('bucket', [])
+                            if bucket:
+                                dataset = bucket[0].get('dataset', [])
+                                if dataset and dataset[0].get('point'):
+                                    steps = dataset[0]['point'][0]['value'][0]['intVal']
+                                    if steps > 0:
+                                        return f"👣 Шагов: {steps}"
+                        except:
+                            continue
+            
+            # Если ничего не нашли — fallback на merge_step_deltas
+            return self._get_steps_fallback(start_ms, end_ms)
+            
+        except Exception as e:
+            return self._get_steps_fallback(start_ms, end_ms)
+    
+    def _get_steps_fallback(self, start_ms, end_ms):
+        """Fallback на merge_step_deltas если Samsung Health недоступен."""
         body = {
             "aggregateBy": [{
                 "dataTypeName": "com.google.step_count.delta",
-                "dataSourceId": "derived:com.google.step_count.delta:com.google.android.gms:estimated_steps"
+                "dataSourceId": "derived:com.google.step_count.delta:com.google.android.gms:merge_step_deltas"
             }],
             "bucketByTime": {"durationMillis": end_ms - start_ms},
             "startTimeMillis": start_ms,
@@ -344,7 +406,7 @@ class GoogleFitManager:
             if not dataset or not dataset[0].get('point'): return "Шагов: 0"
             
             steps = dataset[0]['point'][0]['value'][0]['intVal']
-            return f"👣 Шагов (Google Fit): {steps}"
+            return f"👣 Шагов: {steps}"
         except Exception as e:
             return f"Ошибка получения шагов: {e}"
 

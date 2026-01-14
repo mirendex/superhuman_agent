@@ -171,6 +171,8 @@ class HealthCoachAgent:
             
             if ai_msg.tool_calls:
                 messages.append(ai_msg)
+                nutrition_result = None  # Для отслеживания записи еды
+                
                 for tool_call in ai_msg.tool_calls:
                     fn_name = tool_call.function.name
                     args = json.loads(tool_call.function.arguments)
@@ -179,6 +181,7 @@ class HealthCoachAgent:
                     try:
                         if fn_name == "log_nutrition":
                             result_str = log_nutrition_tool(args)
+                            nutrition_result = result_str  # Сохраняем результат
                         elif fn_name == "get_health_data":
                             result_str = str(get_health_data_tool(args))
                     except Exception as tool_err:
@@ -188,6 +191,22 @@ class HealthCoachAgent:
                         "role": "tool", "tool_call_id": tool_call.id, 
                         "name": fn_name, "content": result_str
                     })
+                
+                # Если записали еду — возвращаем только результат log_nutrition + краткий комментарий
+                if nutrition_result:
+                    # Добавляем инструкцию для краткого комментария
+                    messages.append({
+                        "role": "system",
+                        "content": "Еда записана. Ответь КРАТКО: только 1-2 предложения комментария (вписывается ли в цель дня). Не повторяй КБЖУ - оно уже показано пользователю."
+                    })
+                    
+                    final_resp = await self.client.chat.completions.create(
+                        model=self.model, messages=messages, max_tokens=150
+                    )
+                    comment = final_resp.choices[0].message.content.strip()
+                    
+                    # Возвращаем результат записи + краткий комментарий
+                    return f"{nutrition_result}\n\n💬 {comment}"
                 
                 final_resp = await self.client.chat.completions.create(
                     model=self.model, messages=messages
