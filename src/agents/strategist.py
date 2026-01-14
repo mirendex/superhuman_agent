@@ -370,6 +370,17 @@ class StrategistAgent:
                     clean_text = self._clean_json(rmap_fact.fact_text.replace("TEMP_ROADMAP: ", ""))
                     final_roadmap = json.loads(clean_text)
                     goal_name = final_roadmap.get("goal_name", "Новая цель")
+                    
+                    # 🔥 Сохраняем тактику как отдельный факт для быстрого доступа
+                    tactics_fact = s.query(UserFact).filter(UserFact.fact_text.like("TEMP_TACTICS%")).order_by(UserFact.id.desc()).first()
+                    if tactics_fact:
+                        clean_tactics = self._clean_json(tactics_fact.fact_text.replace("TEMP_TACTICS: ", ""))
+                        await self.memory.save_fact(
+                            f"ACTIVE_TACTICS_JSON: {clean_tactics}",
+                            category="strategy_tactics"
+                        )
+                        logger.info(f"Saved active tactics for goal: {goal_name}")
+                    
                     self.memory.save_goal(goal_name, final_roadmap)
                     deleted = self.memory._clean_planning_artifacts()
                     s.close()

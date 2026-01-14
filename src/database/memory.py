@@ -509,7 +509,7 @@ class AgentMemory:
         
         # 🔥 ИСПРАВЛЕНИЕ: Не добавляем теги к техническим данным планирования,
         # чтобы не ломать JSON структуру (избегаем ошибки "Extra data").
-        if category == "planning_temp":
+        if category in ["planning_temp", "strategy_tactics"]:
             enriched_text = text
         else:
             enriched_text = self._extract_tags(text)
@@ -548,8 +548,17 @@ class AgentMemory:
     def get_profile_str(self) -> str:
         with self.session_scope() as s:
             p = s.query(UserProfile).first()
-            health_issues = s.query(UserFact).filter(UserFact.fact_text.like("%#health_issue%")).order_by(UserFact.id.desc()).limit(2).all()
-            recent_facts = s.query(UserFact).order_by(UserFact.id.desc()).limit(5).all()
+            
+            # 1. Проблемы здоровья
+            health_issues = s.query(UserFact).filter(
+                UserFact.fact_text.like("%#health_issue%")
+            ).order_by(UserFact.id.desc()).limit(2).all()
+            
+            # 2. Последние факты (ИСКЛЮЧАЕМ ТЕХНИЧЕСКИЕ КАТЕГОРИИ)
+            # Фильтруем JSON-ы тактики и черновики, чтобы не тратить токены
+            recent_facts = s.query(UserFact).filter(
+                UserFact.category.notin_(['planning_temp', 'strategy_tactics', 'planning_context'])
+            ).order_by(UserFact.id.desc()).limit(5).all()
             
             issues_str = ""
             if health_issues:
@@ -828,6 +837,14 @@ class AgentMemory:
                 return None
 
     def get_active_goals_context(self) -> str:
+        """
+        Возвращает контекст активных целей.
+        Оптимизация: показывает только ТЕКУЩУЮ неделю тактики для экономии токенов.
+        """
+        import pendulum
+        import re
+        now = pendulum.now()
+        
         with self.session_scope() as s:
             goals = s.query(StrategicGoal).filter_by(status="active").all()
             
@@ -844,7 +861,89 @@ class AgentMemory:
                 except:
                     report += f"🔹 **{g.goal_name}**\n"
             
+            # 🔥 Ищем актуальную тактику в специальном факте
+            tactics_fact = s.query(UserFact).filter(
+                UserFact.category == "strategy_tactics"
+            ).order_by(UserFact.id.desc()).first()
+            
+            if tactics_fact:
+                try:
+                    raw_text = tactics_fact.fact_text.replace("ACTIVE_TACTICS_JSON: ", "")
+                    # 🔥 Очистка: убираем теги после JSON (для совместимости со старыми данными)
+                    if raw_text.rfind('}') != -1:
+                        raw_text = raw_text[:raw_text.rfind('}') + 1]
+                    data = json.loads(raw_text)
+                    weeks = data.get('weeks', [])
+                    month_name = data.get('month_name', 'Текущий месяц')
+                    
+                    if weeks:
+                        report += f"\n⚔️ **ТАКТИКА ({month_name})**:\n"
+                        
+                        # Определяем текущую неделю по дате
+                        current_week_idx = self._find_current_week_index(weeks, now)
+                        
+                        for i, w in enumerate(weeks):
+                            week_dates = w.get('week_dates', f'Неделя {i+1}')
+                            week_goal = w.get('week_goal', '')
+                            
+                            if i == current_week_idx:
+                                # Текущая неделя — показываем подробно
+                                report += f"📅 **{week_dates}** ← ТЕКУЩАЯ\n"
+                                report += f"   🎯 Цель: {week_goal}\n"
+                                for task in w.get('key_tasks', []):
+                                    report += f"   ▫️ {task}\n"
+                            else:
+                                # Остальные недели — кратко
+                                status = "✅" if i < current_week_idx else "⏳"
+                                report += f"{status} {week_dates}: {week_goal}\n"
+                        
+                except Exception as e:
+                    report += f"\n(Ошибка чтения тактики: {e})"
+            
             return report
+    
+    def _find_current_week_index(self, weeks: list, now) -> int:
+        """
+        Находит индекс текущей недели по датам.
+        Парсит форматы: '14.01 - 20.01', '14-20 января', итд.
+        Возвращает 0 если не удалось определить.
+        """
+        import re
+        
+        current_day = now.day
+        current_month = now.month
+        
+        for i, w in enumerate(weeks):
+            week_dates = w.get('week_dates', '')
+            
+            # Пробуем парсить формат "DD.MM - DD.MM"
+            match = re.search(r'(\d{1,2})\.(\d{1,2})\s*[-–]\s*(\d{1,2})\.(\d{1,2})', week_dates)
+            if match:
+                start_day, start_month = int(match.group(1)), int(match.group(2))
+                end_day, end_month = int(match.group(3)), int(match.group(4))
+                
+                # Проверяем попадание текущей даты в диапазон
+                if start_month <= current_month <= end_month:
+                    if start_month == end_month:
+                        if start_day <= current_day <= end_day:
+                            return i
+                    elif current_month == start_month and current_day >= start_day:
+                        return i
+                    elif current_month == end_month and current_day <= end_day:
+                        return i
+                    elif start_month < current_month < end_month:
+                        return i
+                continue
+            
+            # Пробуем формат "DD-DD месяц"
+            match = re.search(r'(\d{1,2})\s*[-–]\s*(\d{1,2})', week_dates)
+            if match:
+                start_day, end_day = int(match.group(1)), int(match.group(2))
+                if start_day <= current_day <= end_day:
+                    return i
+        
+        # По умолчанию — первая неделя
+        return 0
 
     # --- REVIEWS ---
     def save_weekly_review(self, start, end, focus, percent, summary, wins, blockers):
