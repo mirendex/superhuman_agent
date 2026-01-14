@@ -434,9 +434,11 @@ class AgentMemory:
             if len(to_compress) < 3:
                 return False
             
-            # Формируем текст для сжатия
+            # Формируем текст для сжатия и сохраняем ID пока сессия активна
             conversation_text = ""
+            ids_to_delete = []
             for msg in to_compress:
+                ids_to_delete.append(msg.id)  # Сохраняем ID внутри сессии
                 try:
                     data = json.loads(msg.content_json)
                     role = data.get('role', 'unknown')
@@ -449,7 +451,7 @@ class AgentMemory:
             if len(conversation_text) > 4000:
                 conversation_text = conversation_text[:4000] + "\n...[обрезано]..."
         
-        # Генерируем summary через LLM
+        # Генерируем summary через LLM (вне сессии — это async операция)
         try:
             resp = await llm_client.chat.completions.create(
                 model=model,
@@ -481,9 +483,8 @@ class AgentMemory:
             category="conversation_summary"
         )
         
-        # Удаляем старые сообщения
+        # Удаляем старые сообщения (ids_to_delete уже получены выше)
         with self.session_scope() as s:
-            ids_to_delete = [msg.id for msg in to_compress]
             s.query(ChatMessage).filter(ChatMessage.id.in_(ids_to_delete)).delete(synchronize_session=False)
         
         tokens_after = self.count_history_tokens()
@@ -508,8 +509,8 @@ class AgentMemory:
         if not text: return
         
         # 🔥 ИСПРАВЛЕНИЕ: Не добавляем теги к техническим данным планирования,
-        # чтобы не ломать JSON структуру (избегаем ошибки "Extra data").
-        if category in ["planning_temp", "strategy_tactics"]:
+        # чтобы не ломать JSON структуру и не загрязнять health_issues.
+        if category in ["planning_temp", "strategy_tactics", "planning_context"]:
             enriched_text = text
         else:
             enriched_text = self._extract_tags(text)
@@ -549,15 +550,16 @@ class AgentMemory:
         with self.session_scope() as s:
             p = s.query(UserProfile).first()
             
-            # 1. Проблемы здоровья
+            # 1. Проблемы здоровья (только из категории general/health, не технические)
             health_issues = s.query(UserFact).filter(
-                UserFact.fact_text.like("%#health_issue%")
+                UserFact.fact_text.like("%#health_issue%"),
+                UserFact.category.notin_(['planning_temp', 'strategy_tactics', 'planning_context', 'conversation_summary'])
             ).order_by(UserFact.id.desc()).limit(2).all()
             
-            # 2. Последние факты (ИСКЛЮЧАЕМ ТЕХНИЧЕСКИЕ КАТЕГОРИИ)
-            # Фильтруем JSON-ы тактики и черновики, чтобы не тратить токены
+            # 2. Последние факты (ИСКЛЮЧАЕМ ТЕХНИЧЕСКИЕ КАТЕГОРИИ И СВОДКИ)
+            # Фильтруем JSON-ы тактики, черновики и сводки, чтобы не дублировать инфо
             recent_facts = s.query(UserFact).filter(
-                UserFact.category.notin_(['planning_temp', 'strategy_tactics', 'planning_context'])
+                UserFact.category.notin_(['planning_temp', 'strategy_tactics', 'planning_context', 'conversation_summary'])
             ).order_by(UserFact.id.desc()).limit(5).all()
             
             issues_str = ""

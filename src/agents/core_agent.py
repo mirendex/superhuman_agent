@@ -476,12 +476,12 @@ IDLE_TOOLS = [
 
 class LifeOSAgent:
     # Токен-ориентированное управление историей
-    # Более агрессивные лимиты для стабильной работы
+    # Агрессивные лимиты для экономии токенов
     CONTEXT_WINDOW_TOKENS = 32_000  # Консервативный лимит для избежания "тупления"
-    TOKEN_COMPRESSION_THRESHOLD = 0.60  # Сжимаем раньше (при 60% заполнении)
-    HISTORY_KEEP_RECENT = 4  # Меньше последних сообщений (было 6)
+    TOKEN_COMPRESSION_THRESHOLD = 0.30  # Сжимаем рано (при 30% заполнении ~9600 токенов)
+    HISTORY_KEEP_RECENT = 4  # Последние 4 сообщения (2 пары user/assistant)
     RESERVED_TOKENS_FOR_RESPONSE = 4_000  # Резерв для ответа модели
-    MAX_HISTORY_MESSAGES = 15  # Жёсткий лимит на количество сообщений в истории
+    MAX_HISTORY_MESSAGES = 10  # Жёсткий лимит (было 15)
     
     def __init__(self):
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
