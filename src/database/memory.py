@@ -97,6 +97,14 @@ class SystemState(Base):
     key = Column(String, primary_key=True)
     value = Column(String)
 
+
+class PendingNutritionLog(Base):
+    """Временное хранилище данных о еде между отправкой фото и подтверждением."""
+    __tablename__ = 'pending_nutrition_logs'
+    user_id = Column(Integer, primary_key=True)
+    nutrition_data_json = Column(Text)  # JSON с данными о еде
+    created_at = Column(DateTime, default=datetime.utcnow)
+
 # ==========================================
 # АСИНХРОННЫЙ МЕНЕДЖЕР ПАМЯТИ
 # ==========================================
@@ -257,6 +265,72 @@ class AgentMemory:
             result = await s.execute(select(SystemState).filter_by(key="planning_phase"))
             state = result.scalars().first()
             return state.value if state else "IDLE"
+
+    # --- PENDING NUTRITION LOGS ---
+    async def save_pending_nutrition(self, user_id: int, nutrition_data: Dict[str, Any]) -> None:
+        """
+        Сохраняет данные о еде для подтверждения.
+        Перезаписывает предыдущие данные для того же пользователя.
+        """
+        await self._ensure_initialized()
+        async with self.async_session() as s:
+            result = await s.execute(
+                select(PendingNutritionLog).filter_by(user_id=user_id)
+            )
+            existing = result.scalars().first()
+            
+            if existing:
+                existing.nutrition_data_json = json.dumps(nutrition_data, ensure_ascii=False)
+                existing.created_at = datetime.utcnow()
+            else:
+                s.add(PendingNutritionLog(
+                    user_id=user_id,
+                    nutrition_data_json=json.dumps(nutrition_data, ensure_ascii=False)
+                ))
+            await s.commit()
+
+    async def get_pending_nutrition(self, user_id: int) -> Optional[Dict[str, Any]]:
+        """Получает сохранённые данные о еде для пользователя."""
+        await self._ensure_initialized()
+        async with self.async_session() as s:
+            result = await s.execute(
+                select(PendingNutritionLog).filter_by(user_id=user_id)
+            )
+            pending = result.scalars().first()
+            
+            if pending:
+                return json.loads(pending.nutrition_data_json)
+            return None
+
+    async def delete_pending_nutrition(self, user_id: int) -> bool:
+        """
+        Удаляет данные о еде после подтверждения или отмены.
+        Возвращает True если запись была удалена.
+        """
+        await self._ensure_initialized()
+        async with self.async_session() as s:
+            result = await s.execute(delete(PendingNutritionLog).filter_by(user_id=user_id))
+            await s.commit()
+            return result.rowcount > 0
+
+    async def pop_pending_nutrition(self, user_id: int) -> Optional[Dict[str, Any]]:
+        """
+        Получает и удаляет данные о еде (аналог dict.pop).
+        Атомарная операция для безопасного извлечения.
+        """
+        await self._ensure_initialized()
+        async with self.async_session() as s:
+            result = await s.execute(
+                select(PendingNutritionLog).filter_by(user_id=user_id)
+            )
+            pending = result.scalars().first()
+            
+            if pending:
+                data = json.loads(pending.nutrition_data_json)
+                await s.execute(delete(PendingNutritionLog).filter_by(user_id=user_id))
+                await s.commit()
+                return data
+            return None
 
     # --- HISTORY ---
     async def add_message(self, message: Dict[str, Any]):

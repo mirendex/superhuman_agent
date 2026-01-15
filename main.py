@@ -75,10 +75,6 @@ nutritionist = NutritionExpert(client=agent.client)
 calendar = GoogleCalendarManager()
 fit_manager = GoogleFitManager()
 
-# --- БУФЕР ДЛЯ ПОДТВЕРЖДЕНИЯ ---
-# Format: {user_id: {nutrition_data_dict}}
-PENDING_NUTRITION_LOGS = {}
-
 # --- ФОНОВАЯ ЗАДАЧА "ПЕЧАТАЕТ..." ---
 async def _keep_typing(chat_id: int):
     """Показывает статус 'typing' пока агент думает."""
@@ -425,18 +421,17 @@ async def handle_nutrition_callbacks(callback: CallbackQuery):
     user_id = callback.from_user.id
     
     if action == "cancel":
-        if user_id in PENDING_NUTRITION_LOGS:
-            del PENDING_NUTRITION_LOGS[user_id]
+        await memory.delete_pending_nutrition(user_id)
         await callback.message.edit_text("❌ Запись отменена.", reply_markup=None)
         await callback.answer("Отменено")
         
     elif action == "confirm":
-        if user_id not in PENDING_NUTRITION_LOGS:
+        data = await memory.pop_pending_nutrition(user_id)
+        if not data:
             await callback.answer("⚠️ Данные устарели, отправь фото снова", show_alert=True)
             await callback.message.edit_reply_markup(reply_markup=None)
             return
 
-        data = PENDING_NUTRITION_LOGS.pop(user_id)
         await callback.answer("Записываю...")
         
         # 1. Запись в Google Fit
@@ -502,7 +497,7 @@ async def handle_photo(message: types.Message):
         # 2. Получаем контекст (что уже съели)
         today_summary = await fit_manager.get_today_nutrition_summary()
         
-        # 3. Сохраняем во временный буфер
+        # 3. Сохраняем в базу данных (вместо in-memory dict)
         nutrition_data = {
             "food_item_name": dish_name,
             "calories": calories,
@@ -511,7 +506,7 @@ async def handle_photo(message: types.Message):
             "carbs": analysis.get('carbs', 0),
             "meal_type": analysis.get('meal_type', 'unknown')
         }
-        PENDING_NUTRITION_LOGS[message.from_user.id] = nutrition_data
+        await memory.save_pending_nutrition(message.from_user.id, nutrition_data)
         
         # 4. Генерируем совет НАПРЯМУЮ ЧЕРЕЗ CLIENT (минуя логику агента и тулы)
         # Это гарантирует, что агент не вызовет log_nutrition сам.
