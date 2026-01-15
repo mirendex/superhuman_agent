@@ -57,8 +57,8 @@ class HealthCoachAgent:
     def _calculate_bmi_strategy(self, height_cm: int, weight_kg: float) -> dict:
         """
         Рассчитывает стратегию на основе медицинской нормы (BMI).
+        (Математика остается синхронной)
         """
-        # Получаем стратегии из YAML как словарь
         health_config = get_prompt_manager().get_raw("health_coach") or {}
         bmi_strategies = health_config.get("bmi_strategies", {})
         
@@ -99,33 +99,29 @@ class HealthCoachAgent:
                 "advice": strategy.get("advice", "")
             }
 
-    def _get_daily_calorie_budget(self) -> str:
-        """
-        Считает динамический бюджет калорий на основе BMI.
-        """
+    # 🔥 FIX: Добавлен async
+    async def _get_daily_calorie_budget(self) -> str:
+        """Считает динамический бюджет калорий на основе BMI."""
         try:
-            # 1. Получаем данные из профиля напрямую
-            user_data = self.memory.get_profile_data()
+            # 🔥 FIX: Добавлен await
+            user_data = await self.memory.get_profile_data()
             height = user_data.get('height', 0)
             weight = user_data.get('weight', 0.0)
             
-            # 2. Определяем автоматическую стратегию
             strategy = self._calculate_bmi_strategy(height, weight)
             
-            # 3. Получаем данные активности
             now = pendulum.now()
             start_day = int(now.start_of('day').timestamp() * 1000)
             end_day = int(now.timestamp() * 1000)
             
             try:
-                active_cals_str = self.fit_manager.get_calories_expended(start_day, end_day)
+                # В будущем get_calories_expended может стать async, поэтому лучше подготовиться
+                # Сейчас fit_manager методы асинхронны в вашем коде
+                active_cals_str = await self.fit_manager.get_calories_expended(start_day, end_day)
                 active_cals = int(active_cals_str)
             except:
                 active_cals = 500
             
-            # 4. Расчет BMR (Mifflin-St Jeor) - для мужчин
-            # BMR = 10*weight + 6.25*height - 5*age + 5
-            # Предполагаем возраст 30, если нет данных
             if weight and height:
                 bmr = int(10 * weight + 6.25 * height - 5 * 30 + 5)
             else:
@@ -144,9 +140,11 @@ class HealthCoachAgent:
         except Exception as e:
             return f"Ошибка расчета бюджета: {e}"
 
-    def _get_system_message(self, user_profile: str):
-        active_goal = self.memory.get_active_goals_context()
-        calorie_context = self._get_daily_calorie_budget()
+    # 🔥 FIX: Добавлен async
+    async def _get_system_message(self, user_profile: str):
+        # 🔥 FIX: Добавлены await
+        active_goal = await self.memory.get_active_goals_context()
+        calorie_context = await self._get_daily_calorie_budget()
         
         return {
             "role": "system",
@@ -157,9 +155,14 @@ class HealthCoachAgent:
         }
 
     async def run_consultation(self, query: str, context_data: str = "") -> str:
-        profile = self.memory.get_profile_str()
+        # 🔥 FIX: Добавлен await
+        profile = await self.memory.get_profile_str()
+        
+        # 🔥 FIX: Добавлен await к вызову нашей новой async функции
+        system_msg = await self._get_system_message(profile)
+        
         messages = [
-            self._get_system_message(profile),
+            system_msg,
             {"role": "user", "content": f"Данные контекста: {context_data}\nВопрос пользователя: {query}"}
         ]
 
@@ -171,7 +174,7 @@ class HealthCoachAgent:
             
             if ai_msg.tool_calls:
                 messages.append(ai_msg)
-                nutrition_result = None  # Для отслеживания записи еды
+                nutrition_result = None
                 
                 for tool_call in ai_msg.tool_calls:
                     fn_name = tool_call.function.name
@@ -180,10 +183,10 @@ class HealthCoachAgent:
                     result_str = ""
                     try:
                         if fn_name == "log_nutrition":
-                            result_str = log_nutrition_tool(args)
-                            nutrition_result = result_str  # Сохраняем результат
+                            result_str = await log_nutrition_tool(args)
+                            nutrition_result = result_str
                         elif fn_name == "get_health_data":
-                            result_str = str(get_health_data_tool(args))
+                            result_str = str(await get_health_data_tool(args))
                     except Exception as tool_err:
                         result_str = f"Error in tool {fn_name}: {tool_err}"
                     
@@ -192,20 +195,16 @@ class HealthCoachAgent:
                         "name": fn_name, "content": result_str
                     })
                 
-                # Если записали еду — возвращаем только результат log_nutrition + краткий комментарий
                 if nutrition_result:
-                    # Добавляем инструкцию для краткого комментария
                     messages.append({
                         "role": "system",
-                        "content": "Еда записана. Ответь КРАТКО: только 1-2 предложения комментария (вписывается ли в цель дня). Не повторяй КБЖУ - оно уже показано пользователю."
+                        "content": "Еда записана. Ответь КРАТКО: только 1-2 предложения комментария."
                     })
                     
                     final_resp = await self.client.chat.completions.create(
                         model=self.model, messages=messages, max_tokens=150
                     )
                     comment = final_resp.choices[0].message.content.strip()
-                    
-                    # Возвращаем результат записи + краткий комментарий
                     return f"{nutrition_result}\n\n💬 {comment}"
                 
                 final_resp = await self.client.chat.completions.create(
@@ -219,15 +218,14 @@ class HealthCoachAgent:
 
     # --- CRITIC (RED TEAMING) ---
     async def audit_plan(self, plan_text: str) -> str:
-        """
-        Анализирует план Стратега на риски, учитывая BMI.
-        """
-        profile = self.memory.get_profile_str()
-        budget_info = self._get_daily_calorie_budget()
+        """Анализирует план Стратега на риски, учитывая BMI."""
+        # 🔥 FIX: Добавлены await
+        profile = await self.memory.get_profile_str()
+        budget_info = await self._get_daily_calorie_budget()
         
         try:
-            recovery = self.fit_manager.get_recovery_status()
-            weight_trend = self.fit_manager.get_weight_trend()
+            recovery = await self.fit_manager.get_recovery_status()
+            weight_trend = await self.fit_manager.get_weight_trend()
         except:
             recovery = "Нет данных"
             weight_trend = "Нет данных"
