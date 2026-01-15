@@ -945,7 +945,19 @@ class AgentMemory:
         """Получает временный факт по паттерну."""
         await self._ensure_initialized()
         async with self.async_session() as s:
-            stmt = select(UserFact).filter(UserFact.fact_text.like(f"{pattern}%")).order_by(UserFact.id.desc())
+            # Экранируем спецсимволы LIKE (%, _, \) для предотвращения 
+            # непредусмотренного поведения при пользовательском вводе
+            escaped_pattern = (
+                pattern
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+            )
+            stmt = (
+                select(UserFact)
+                .filter(UserFact.fact_text.like(escaped_pattern + "%", escape="\\"))
+                .order_by(UserFact.id.desc())
+            )
             result = await s.execute(stmt)
             fact = result.scalars().first()
             return fact.fact_text if fact else None
