@@ -73,6 +73,84 @@ async def _keep_typing(chat_id: int):
     except Exception as e:
         logger.error(f"Error in keep_typing: {e}")
 
+# --- ПРОГРЕСС-СООБЩЕНИЯ (UX IMPROVEMENT) ---
+class ProgressReporter:
+    """
+    Отправляет промежуточные сообщения о прогрессе для долгих операций.
+    Повышает доверие к системе, показывая что бот "думает" над конкретными задачами.
+    
+    Сообщение создаётся сразу и редактируется по мере выполнения.
+    В конце то же сообщение используется для финального ответа.
+    """
+    def __init__(self, chat_id: int, bot_instance: Bot):
+        self.chat_id = chat_id
+        self.bot = bot_instance
+        self.current_message = None
+        self.last_status = ""
+    
+    async def init_message(self, initial_status: str = "Обрабатываю запрос...", emoji: str = "🔄"):
+        """Создаёт начальное сообщение статуса сразу."""
+        text = f"{emoji} <i>{initial_status}</i>"
+        self.last_status = initial_status
+        try:
+            self.current_message = await self.bot.send_message(self.chat_id, text)
+        except Exception as e:
+            logger.warning(f"Progress init error: {e}")
+    
+    async def send_status(self, status: str, emoji: str = "⏳"):
+        """
+        Обновляет сообщение со статусом.
+        Если сообщение ещё не создано — создаёт его.
+        """
+        if status == self.last_status:
+            return  # Не обновляем если статус не изменился
+            
+        self.last_status = status
+        text = f"{emoji} <i>{status}</i>"
+        
+        try:
+            if self.current_message:
+                await self.current_message.edit_text(text)
+            else:
+                self.current_message = await self.bot.send_message(
+                    self.chat_id, text
+                )
+        except TelegramBadRequest:
+            # Сообщение не изменилось или удалено
+            pass
+        except Exception as e:
+            logger.warning(f"Progress reporter error: {e}")
+    
+    async def finish_with_response(self, response: str, reply_markup=None) -> bool:
+        """
+        Редактирует прогресс-сообщение, заменяя его на финальный ответ.
+        Возвращает True если успешно отредактировано, False если нужно отправить новое.
+        """
+        if not self.current_message:
+            return False
+        
+        try:
+            await self.current_message.edit_text(response, reply_markup=reply_markup)
+            return True
+        except TelegramBadRequest as e:
+            if "message is not modified" in str(e).lower():
+                return True  # Сообщение уже содержит нужный текст
+            # Другие ошибки — нужно отправить новое сообщение
+            return False
+        except Exception as e:
+            logger.warning(f"Progress finish error: {e}")
+            return False
+    
+    async def cleanup(self):
+        """Удаляет прогресс-сообщение (только для случаев ошибки)."""
+        if self.current_message:
+            try:
+                await self.current_message.delete()
+            except:
+                pass
+        self.current_message = None
+        self.last_status = ""
+
 # --- УМНЫЙ ВЕЧЕРНИЙ ЦИКЛ (Без изменений) ---
 async def evening_daily_review():
     try:
@@ -359,25 +437,39 @@ async def handle_photo(message: types.Message):
 @dp.message(F.text)
 async def handle_text(message: types.Message):
     typing_task = asyncio.create_task(_keep_typing(message.chat.id))
+    progress = ProgressReporter(message.chat.id, bot)
+    
     try:
-        response = await agent.run(message.text)
+        # Сразу создаём сообщение со статусом
+        await progress.init_message("Обрабатываю запрос...", "🔄")
+        
+        # Передаём progress reporter в агента для долгих операций
+        response = await agent.run(message.text, progress_callback=progress.send_status)
+        
         current_phase = await memory.get_planning_phase()
         keyboard = None
         if current_phase != "IDLE":
             show_approve_button = (current_phase != "PHASE_0_INTERVIEW")
             keyboard = get_planning_keyboard(show_approve=show_approve_button)
-        try:
-            await message.answer(response, reply_markup=keyboard)
-        except TelegramBadRequest as e:
-            if "can't parse entities" in str(e).lower():
-                # HTML разметка сломана — отправляем как plain text
-                logger.warning(f"HTML parse error, sending plain text: {e}")
-                plain_text = LifeOSAgent.strip_html(response)
-                await message.answer(plain_text, parse_mode=None, reply_markup=keyboard)
-            else:
-                raise
+        
+        # Редактируем прогресс-сообщение, заменяя на финальный ответ
+        edited = await progress.finish_with_response(response, reply_markup=keyboard)
+        
+        if not edited:
+            # Если редактирование не удалось — отправляем новое сообщение
+            try:
+                await message.answer(response, reply_markup=keyboard)
+            except TelegramBadRequest as e:
+                if "can't parse entities" in str(e).lower():
+                    logger.warning(f"HTML parse error, sending plain text: {e}")
+                    plain_text = LifeOSAgent.strip_html(response)
+                    await message.answer(plain_text, parse_mode=None, reply_markup=keyboard)
+                else:
+                    raise
+                    
     except Exception as e:
         logger.error(f"Text error: {e}")
+        await progress.cleanup()
         try:
             await message.answer(f"⚠️ Ошибка: {e}", parse_mode=None)
         except:

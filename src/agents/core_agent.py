@@ -3,6 +3,7 @@ import json
 import re
 import html
 import pendulum
+from typing import Optional, Callable, Awaitable
 from bs4 import BeautifulSoup, NavigableString
 from openai import AsyncOpenAI, APIConnectionError, RateLimitError
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
@@ -553,8 +554,20 @@ class LifeOSAgent:
         )
 
     @trace_span("agent_run")
-    async def run(self, user_text: str):
-        """Основная точка входа для обработки сообщения пользователя."""
+    async def run(self, user_text: str, progress_callback: Optional[Callable[[str, str], Awaitable[None]]] = None):
+        """
+        Основная точка входа для обработки сообщения пользователя.
+        
+        Args:
+            user_text: Текст сообщения пользователя
+            progress_callback: Асинхронная функция для отправки прогресс-сообщений.
+                                Сигнатура: async def callback(status: str, emoji: str) -> None
+        """
+        
+        # Вспомогательная функция для отправки прогресса
+        async def report_progress(status: str, emoji: str = "⏳"):
+            if progress_callback:
+                await progress_callback(status, emoji)
         
         # 0. Сохраняем сообщение пользователя в историю
         await self.memory.add_message({
@@ -615,7 +628,7 @@ class LifeOSAgent:
             
         # 3. Обработка системных событий
         if user_text.startswith("SYSTEM_EVENT:"):
-            return await self._handle_chat_mode(user_text)
+            return await self._handle_chat_mode(user_text, report_progress)
         
         # 4. Классификация намерения и определение фазы
         intent = await self._classify_intent(user_text)
@@ -625,13 +638,15 @@ class LifeOSAgent:
         
         # Если мы в процессе планирования, ЛЮБОЕ сообщение (кроме явной отмены) отправляем Стратегу.
         if current_phase != "IDLE":
-             return self._sanitize_html(await self.strategist.run_conversation(user_text))
+             await report_progress("🧠 Работаю над стратегией...", "🎯")
+             return self._sanitize_html(await self.strategist.run_conversation(user_text, progress_callback))
 
         # Запуск новой цели -> переход к Стратегу
         if intent == "NEW_GOAL":
+            await report_progress("🎯 Запускаю планирование цели...", "🚀")
             await self.memory.set_planning_phase("PHASE_0_INTERVIEW")
             await self.memory.save_fact(f"TEMP_GOAL_CONTEXT: {user_text}", "planning_temp")
-            return self._sanitize_html(await self.strategist.run_conversation(user_text))
+            return self._sanitize_html(await self.strategist.run_conversation(user_text, progress_callback))
             
         # Обычный чат / Команды
         extra_instruction = ""
@@ -639,10 +654,14 @@ class LifeOSAgent:
             extra_instruction = "\n\nSYSTEM ENFORCEMENT: Пользователь меняет долгосрочные планы. Вызови update_strategy и почисти память от черновиков."
         
         return self.security.sanitize_output(
-            await self._handle_chat_mode(user_text + extra_instruction)
+            await self._handle_chat_mode(user_text + extra_instruction, report_progress)
         )
 
-    async def _handle_chat_mode(self, user_text: str) -> str:
+    async def _handle_chat_mode(
+        self, 
+        user_text: str, 
+        report_progress: Optional[Callable[[str, str], Awaitable[None]]] = None
+    ) -> str:
         """Режим 'Умного помощника' с доступом к инструментам."""
         context_str = await self._construct_context()
         
@@ -687,6 +706,32 @@ class LifeOSAgent:
                 else:
                     args = json.loads(tool.function.arguments)
                     logger.info(f"Tool Call: {fn_name}", extra={"props": args})
+                    
+                    # 🔄 Прогресс-сообщения для разных инструментов
+                    if report_progress:
+                        tool_messages = {
+                            "list_calendar_events": ("📅 Смотрю календарь...", "🔍"),
+                            "create_calendar_event": ("➕ Создаю событие...", "📝"),
+                            "update_calendar_event": ("✏️ Обновляю событие...", "🔄"),
+                            "delete_calendar_event": ("🗑️ Удаляю событие...", "❌"),
+                            "batch_update_schedule": ("📦 Пакетное обновление...", "⚡"),
+                            "shift_day_schedule": ("⏰ Сдвигаю расписание...", "🕒"),
+                            "find_calendar_slots": ("🔎 Ищу свободное время...", "📅"),
+                            "get_health_data": ("📊 Получаю данные здоровья...", "❤️"),
+                            "log_nutrition": ("🍽️ Записываю питание...", "🍎"),
+                            "save_user_fact": ("🧠 Запоминаю информацию...", "💾"),
+                            "get_knowledge_base": ("📚 Ищу в базе знаний...", "🔍"),
+                            "list_tasks": ("✅ Загружаю задачи...", "📝"),
+                            "create_task": ("➕ Создаю задачу...", "✅"),
+                            "update_task": ("✏️ Обновляю задачу...", "🔄"),
+                            "schedule_notification": ("🔔 Создаю напоминание...", "⏰"),
+                            "consult_health_specialist": ("🧑‍⚕️ Консультируюсь со специалистом...", "🏥"),
+                            "get_current_strategy_json": ("🎯 Загружаю стратегию...", "📊"),
+                            "update_strategy": ("🎯 Обновляю стратегию...", "🚀"),
+                        }
+                        if fn_name in tool_messages:
+                            msg, emoji = tool_messages[fn_name]
+                            await report_progress(msg, emoji)
                     
                     try:
                         if fn_name == "list_calendar_events": res = await list_calendar_events_tool(args)

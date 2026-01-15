@@ -1,7 +1,7 @@
 import os
 import json
 import pendulum
-from typing import List, Literal, Optional
+from typing import List, Literal, Optional, Callable, Awaitable
 from pydantic import BaseModel, Field
 from loguru import logger
 from tenacity import retry, stop_after_attempt, retry_if_exception_type
@@ -244,7 +244,23 @@ class StrategistAgent:
     # MAIN CONVERSATION LOOP
     # ==========================================
 
-    async def run_conversation(self, user_text: str) -> str:
+    async def run_conversation(
+        self, 
+        user_text: str, 
+        progress_callback: Optional[Callable[[str, str], Awaitable[None]]] = None
+    ) -> str:
+        """
+        Главный цикл конверсации стратега.
+        
+        Args:
+            user_text: Текст сообщения пользователя
+            progress_callback: Функция для отправки прогресс-сообщений
+        """
+        # Вспомогательная функция для отправки прогресса
+        async def report_progress(status: str, emoji: str = "⏳"):
+            if progress_callback:
+                await progress_callback(status, emoji)
+        
         phase = await self.memory.get_planning_phase()
         
         if user_text == "/reset_planning":
@@ -264,10 +280,12 @@ class StrategistAgent:
             
             sys_prompt = get_prompt("strategist.interview_prompt", goal=draft_goal)
             
+            await report_progress("💬 Анализирую ответ...", "🤔")
             resp = await self._ask_llm_text(sys_prompt, user_text)
             
             if "READY" in resp:
                 # Создаём полное резюме всего интервью вместо сохранения только последнего сообщения
+                await report_progress("📝 Сохраняю результаты интервью...", "✉️")
                 interview_summary = await self._summarize_interview(draft_goal)
                 await self.memory.save_fact(
                     f"Planning Context for '{draft_goal}':\n{interview_summary}", 
@@ -275,13 +293,14 @@ class StrategistAgent:
                 )
                 logger.info(f"Interview summary saved: {interview_summary[:200]}...")
                 await self.memory.set_planning_phase("PHASE_1_HIERARCHY")
-                return await self.run_conversation("Генерируй структуру")
+                return await self.run_conversation("Генерируй структуру", progress_callback)
             
             return resp
 
         # --- PHASE 1: ИЕРАРХИЯ (ДЕРЕВО ЦЕЛЕЙ) ---
         elif phase == "PHASE_1_HIERARCHY":
             if user_text == "Генерируй структуру":
+                await report_progress("🎯 Формирую структуру целей...", "🏗️")
                 draft_goal = await self._get_temp_goal_context()
                 h = await self._gen_hierarchy(f"Цель: {draft_goal}. Создай структуру.")
                 if h:
@@ -290,9 +309,11 @@ class StrategistAgent:
                     return f"{report}Вот структура. Утверждаем структуру?"
                 return "⚠️ Ошибка генерации. Попробуй уточнить цель."
 
+            await report_progress("🤔 Анализирую ваш ответ...", "💭")
             intent = await self._analyze_intent(phase, user_text)
             
             if intent.action == "APPROVE":
+                await report_progress("🗺️ Строю дорожную карту...", "📅")
                 await self.memory.set_planning_phase("PHASE_2_ROADMAP")
                 h_fact_text = await self.memory.get_temp_fact("TEMP_HIERARCHY")
                 h_json = h_fact_text.replace("TEMP_HIERARCHY: ", "") if h_fact_text else "{}"
@@ -305,6 +326,7 @@ class StrategistAgent:
                     return f"{report}\nТаймлайн устраивает? Утверждаем план?"
             
             elif intent.action in ["REVISE", "INFO", "QUESTION"]:
+                await report_progress("🔄 Перестраиваю структуру...", "🔧")
                 h = await self._gen_hierarchy(f"Уточни цель.", feedback=intent.feedback_summary)
                 if h:
                     await self.memory.save_fact(f"TEMP_HIERARCHY: {h.model_dump_json()}", "planning_temp")
@@ -315,9 +337,11 @@ class StrategistAgent:
 
         # --- PHASE 2: ROADMAP (ТАЙМЛАЙН) ---
         elif phase == "PHASE_2_ROADMAP":
+            await report_progress("🤔 Анализирую ваш ответ...", "💭")
             intent = await self._analyze_intent(phase, user_text)
             
             if intent.action == "APPROVE":
+                await report_progress("⚡ Генерирую тактический план...", "📊")
                 await self.memory.set_planning_phase("PHASE_3_TACTICS")
                 rmap_fact_text = await self.memory.get_temp_fact("TEMP_ROADMAP")
                 if rmap_fact_text:
@@ -326,6 +350,7 @@ class StrategistAgent:
                     try:
                         rmap_data = json.loads(clean_text)
                         first_phase = rmap_data['phases'][0]
+                        await report_progress("🧠 Проверяю здоровье плана...", "🏥")
                         tactics = await self._gen_tactics(first_phase)
                         if tactics:
                             await self.memory.save_fact(f"TEMP_TACTICS: {tactics.model_dump_json()}", "planning_temp")
@@ -336,6 +361,7 @@ class StrategistAgent:
                 return "⚠️ Ошибка данных Roadmap. Напиши /reset."
 
             elif intent.action in ["REVISE", "INFO"]:
+                await report_progress("🔄 Перестраиваю дорожную карту...", "🗺️")
                 h_fact_text = await self.memory.get_temp_fact("TEMP_HIERARCHY")
                 h_json = h_fact_text.replace("TEMP_HIERARCHY: ", "") if h_fact_text else "{}"
                 h_json = self._clean_json(h_json)
@@ -348,9 +374,11 @@ class StrategistAgent:
 
         # --- PHASE 3: TACTICS (ФИНАЛИЗАЦИЯ) ---
         elif phase == "PHASE_3_TACTICS":
+            await report_progress("🤔 Анализирую ваш ответ...", "💭")
             intent = await self._analyze_intent(phase, user_text)
             
             if intent.action == "APPROVE":
+                await report_progress("💾 Сохраняю стратегию в базу...", "✅")
                 await self.memory.set_planning_phase("IDLE")
                 rmap_fact_text = await self.memory.get_temp_fact("TEMP_ROADMAP")
                 
@@ -376,11 +404,13 @@ class StrategistAgent:
                 return "⚠️ Ошибка сохранения. Данные потеряны. /reset"
                 
             elif intent.action == "REVISE":
+                await report_progress("🔄 Перестраиваю тактику...", "⚡")
                 rmap_fact_text = await self.memory.get_temp_fact("TEMP_ROADMAP")
                 if rmap_fact_text:
                     clean_text = self._clean_json(rmap_fact_text.replace("TEMP_ROADMAP: ", ""))
                     rmap_data = json.loads(clean_text)
                     first_phase = rmap_data['phases'][0]
+                    await report_progress("🧠 Проверяю здоровье плана...", "🏥")
                     tactics = await self._gen_tactics(first_phase, feedback=intent.feedback_summary)
                     if tactics:
                         report = self._format_tactics(tactics)

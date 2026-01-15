@@ -8,9 +8,11 @@
 - NotificationService: класс с Dependency Injection для scheduler, bot, user_id
 - get_notification_service(): Service Locator для получения инициализированного сервиса
 - Обёртки-функции для обратной совместимости с существующим кодом
+- _send_notification_job(): Глобальная функция-callback для APScheduler (сериализуемая)
 """
 
 import os
+import asyncio
 import pendulum
 from datetime import datetime
 from typing import Optional, TYPE_CHECKING
@@ -21,6 +23,33 @@ from src.infrastructure.telemetry import logger
 
 if TYPE_CHECKING:
     from aiogram import Bot
+
+
+# --- Глобальные переменные для сериализуемого callback ---
+# APScheduler с SQLAlchemy JobStore требует сериализуемые функции
+_global_bot: Optional["Bot"] = None
+_global_user_id: Optional[str] = None
+
+
+async def _send_notification_job(message: str, job_id: str):
+    """
+    Глобальная функция для отправки напоминания.
+    Используется APScheduler, который не может сериализовать методы класса.
+    """
+    global _global_bot, _global_user_id
+    
+    if not _global_bot or not _global_user_id:
+        logger.error(f"Notification callback: bot or user_id not set! job_id={job_id}")
+        return
+    
+    try:
+        await _global_bot.send_message(
+            chat_id=_global_user_id, 
+            text=f"🔔 <b>Напоминание</b>\n\n{message}"
+        )
+        logger.info(f"Notification sent: {message[:50]}...")
+    except Exception as e:
+        logger.error(f"Failed to send notification: {e}")
 
 
 class NotificationService:
@@ -36,10 +65,16 @@ class NotificationService:
         user_id: str,
         user_tz: str = None
     ):
+        global _global_bot, _global_user_id
+        
         self._scheduler = scheduler
         self._bot = bot
         self._user_id = user_id
         self._user_tz = user_tz or os.getenv("USER_TIMEZONE", "Europe/Berlin")
+        
+        # Устанавливаем глобальные переменные для callback
+        _global_bot = bot
+        _global_user_id = user_id
         
         # Логируем восстановленные напоминания из базы
         restored_jobs = [j for j in scheduler.get_jobs() if j.id.startswith("notification_")]
@@ -65,17 +100,6 @@ class NotificationService:
     @property
     def user_tz(self) -> str:
         return self._user_tz
-
-    async def send_scheduled_notification(self, message: str, job_id: str):
-        """Callback для отправки напоминания пользователю."""
-        try:
-            await self._bot.send_message(
-                chat_id=self._user_id, 
-                text=f"🔔 <b>Напоминание</b>\n\n{message}"
-            )
-            logger.info(f"Notification sent: {message[:50]}...")
-        except Exception as e:
-            logger.error(f"Failed to send notification: {e}")
 
     async def schedule_notification(self, message: str, time_str: str) -> str:
         """
@@ -109,8 +133,10 @@ class NotificationService:
         
         job_id = f"notification_{now.timestamp()}_{hash(message) % 10000}"
         
+        # Используем глобальную функцию _send_notification_job вместо метода класса
+        # Это необходимо для сериализации в SQLAlchemy JobStore
         self._scheduler.add_job(
-            self.send_scheduled_notification,
+            _send_notification_job,
             trigger=DateTrigger(run_date=run_time.in_tz(self._user_tz)),
             args=[message, job_id],
             id=job_id,
