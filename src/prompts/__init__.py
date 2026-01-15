@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Optional
 from functools import lru_cache
 import time
+from src.utils.logger import logger
 
 # Директория с промптами
 PROMPTS_DIR = Path(__file__).parent
@@ -53,7 +54,7 @@ class PromptManager:
                     self._cache[namespace] = content
                     self._file_mtimes[str(file_path)] = file_path.stat().st_mtime
         except Exception as e:
-            print(f"⚠️ Ошибка загрузки промптов из {file_path}: {e}")
+            logger.warning("Ошибка загрузки промптов", file_path=str(file_path), error=str(e))
     
     def _check_reload(self) -> None:
         """Проверяет и перезагружает измененные файлы."""
@@ -71,7 +72,7 @@ class PromptManager:
             current_mtime = yaml_file.stat().st_mtime
             
             if file_path not in self._file_mtimes or self._file_mtimes[file_path] < current_mtime:
-                print(f"🔄 Перезагрузка промптов: {yaml_file.name}")
+                logger.debug("Перезагрузка промптов", file=yaml_file.name)
                 self._load_file(yaml_file)
     
     def reload(self) -> None:
@@ -79,7 +80,7 @@ class PromptManager:
         self._cache.clear()
         self._file_mtimes.clear()
         self._load_all_prompts()
-        print("✅ Все промпты перезагружены")
+        logger.info("Все промпты перезагружены")
     
     def get(self, key: str, **kwargs) -> str:
         """

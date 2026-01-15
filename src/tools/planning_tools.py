@@ -14,6 +14,7 @@ import pendulum
 from typing import TYPE_CHECKING
 from sqlalchemy import or_
 
+from src.utils.logger import logger
 from src.database.memory import UserFact
 from src.tools.calendar_tools import GoogleCalendarManager
 from src.infrastructure.container import get_container
@@ -61,7 +62,7 @@ def _clean_planning_artifacts() -> int:
         s.commit()
         return count
     except Exception as e:
-        print(f"Cleanup error: {e}")
+        logger.warning("Ошибка очистки артефактов планирования", error=str(e))
         return 0
     finally:
         s.close()

@@ -8,6 +8,8 @@ import os
 import asyncio
 import numpy as np
 from datetime import datetime
+
+from src.utils.logger import logger
 from typing import List, Optional, Dict, Any
 from functools import lru_cache
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
@@ -21,7 +23,7 @@ try:
     TIKTOKEN_AVAILABLE = True
 except ImportError:
     TIKTOKEN_AVAILABLE = False
-    print("ℹ️ tiktoken не установлен. Используется приблизительный подсчёт токенов.")
+    logger.info("tiktoken не установлен, используется приблизительный подсчёт токенов")
 
 
 @lru_cache(maxsize=1)
@@ -39,7 +41,7 @@ try:
     CHROMADB_AVAILABLE = True
 except ImportError:
     CHROMADB_AVAILABLE = False
-    print("ℹ️ ChromaDB не установлен. Используется SQLite + numpy для векторного поиска.")
+    logger.info("ChromaDB не установлен, используется SQLite + numpy для векторного поиска")
 
 Base = declarative_base()
 
@@ -170,9 +172,9 @@ class AgentMemory:
                 name="user_facts",
                 metadata={"hnsw:space": "cosine"}
             )
-            print(f"✅ ChromaDB инициализирован: {chroma_path}")
+            logger.info("ChromaDB инициализирован", path=chroma_path)
         except Exception as e:
-            print(f"⚠️ Ошибка инициализации ChromaDB: {e}")
+            logger.warning("Ошибка инициализации ChromaDB", error=str(e))
             self.chroma_client = None
             self.chroma_collection = None
 
@@ -213,7 +215,7 @@ class AgentMemory:
             
             return embedding
         except Exception as e:
-            print(f"⚠️ Embedding Error: {e}")
+            logger.warning("Ошибка получения эмбеддинга", error=str(e))
             return []
 
     def _cosine_similarity(self, vec_a: List[float], vec_b: List[float]) -> float:
@@ -413,7 +415,7 @@ class AgentMemory:
             )
             summary = resp.choices[0].message.content.strip()
         except Exception as e:
-            print(f"⚠️ History compression LLM error: {e}")
+            logger.warning("Ошибка сжатия истории через LLM", error=str(e))
             return False
         
         import pendulum
@@ -430,8 +432,13 @@ class AgentMemory:
         tokens_after = await self.count_history_tokens()
         tokens_saved = tokens_before - tokens_after
         
-        print(f"📦 История сжата: {len(to_compress)} сообщений → 1 факт | "
-              f"Токенов: {tokens_before:,} → {tokens_after:,} (сэкономлено: {tokens_saved:,})")
+        logger.info(
+            "История сжата",
+            messages_compressed=len(to_compress),
+            tokens_before=tokens_before,
+            tokens_after=tokens_after,
+            tokens_saved=tokens_saved
+        )
         return True
 
     # --- FACTS ---
@@ -479,7 +486,7 @@ class AgentMemory:
                             metadatas=[{"category": category}]
                         )
                     except Exception as e:
-                        print(f"⚠️ ChromaDB sync error: {e}")
+                        logger.warning("Ошибка синхронизации с ChromaDB", error=str(e))
                 
                 await s.commit()
 
@@ -575,7 +582,7 @@ class AgentMemory:
             return "🧠 **Память (найдено по смыслу)**:\n" + "\n".join([f"- {t}" for t in facts])
             
         except Exception as e:
-            print(f"⚠️ ChromaDB search error: {e}, falling back to numpy")
+            logger.warning("Ошибка поиска в ChromaDB, fallback на numpy", error=str(e))
             return await self._search_with_numpy(query_vec, limit, category_filter, min_score)
     
     async def _search_with_numpy(
@@ -668,7 +675,7 @@ class AgentMemory:
                     try:
                         self.chroma_collection.delete(ids=[str(fact_id)])
                     except Exception as e:
-                        print(f"⚠️ ChromaDB delete error: {e}")
+                        logger.warning("Ошибка удаления из ChromaDB", fact_id=fact_id, error=str(e))
                 
                 await s.commit()
                 return f"🗑 Факт удален: '{deleted_text}'"
@@ -698,7 +705,7 @@ class AgentMemory:
                             metadatas=[{"category": fact.category or "general"}]
                         )
                     except Exception as e:
-                        print(f"⚠️ ChromaDB update error: {e}")
+                        logger.warning("Ошибка обновления в ChromaDB", fact_id=fact_id, error=str(e))
                 
                 await s.commit()
                 return f"✏️ Факт обновлен.\nБыло: {old_text}\nСтало: {new_text}"
@@ -741,7 +748,7 @@ class AgentMemory:
                 try:
                     self.chroma_collection.delete(ids=deleted_ids)
                 except Exception as e:
-                    print(f"⚠️ ChromaDB batch delete error: {e}")
+                    logger.warning("Ошибка пакетного удаления из ChromaDB", ids_count=len(deleted_ids), error=str(e))
             
             await s.commit()
             
