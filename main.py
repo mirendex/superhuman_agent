@@ -243,18 +243,21 @@ async def handle_photo(message: types.Message):
         analysis_json = await nutritionist.analyze_food(file_content.read())
         analysis = json.loads(analysis_json)
         
-        # 2. Показываем КБЖУ + статус "Записываю..."
+        # Получаем название блюда
+        dish_name = analysis.get('dish_name', 'Неизвестное блюдо')
+        
+        # 2. Формируем текст КБЖУ
         kbju_text = (
             f"📊 <b>{analysis.get('calories', 0)}</b> ккал | "
             f"Б: {analysis.get('protein', 0)} | "
             f"Ж: {analysis.get('fat', 0)} | "
             f"У: {analysis.get('carbs', 0)}"
         )
-        await msg.edit_text(f"{kbju_text}\n⏳ <i>Записываю в Google Fit...</i>")
+        await msg.edit_text(f"🍽 <b>{dish_name}</b>\n{kbju_text}\n⏳ <i>Записываю в Google Fit...</i>")
         
         # 3. Запись в Google Fit
         log_nutrition_tool({
-            "food_item_name": analysis.get('dish_name', 'Блюдо'),
+            "food_item_name": dish_name,
             "calories": analysis.get('calories', 0),
             "protein": analysis.get('protein', 0),
             "fat": analysis.get('fat', 0),
@@ -262,10 +265,11 @@ async def handle_photo(message: types.Message):
         })
         
         # 4. Обновляем статус на "Записано" + получаем комментарий
-        prompt = f"SYSTEM_EVENT: Еда записана. Блюдо: {analysis.get('dish_name')}. КБЖУ: {analysis.get('calories')} ккал, Б:{analysis.get('protein')}, Ж:{analysis.get('fat')}, У:{analysis.get('carbs')}. Дай ТОЛЬКО 1 предложение-комментарий (вписывается ли в режим дня). НЕ повторяй КБЖУ."
+        prompt = f"SYSTEM_EVENT: Еда записана. Блюдо: {dish_name}. КБЖУ: {analysis.get('calories')} ккал, Б:{analysis.get('protein')}, Ж:{analysis.get('fat')}, У:{analysis.get('carbs')}. Дай ТОЛЬКО 1 предложение-комментарий (вписывается ли в режим дня). НЕ повторяй КБЖУ."
         comment = await agent.run(prompt)
         
-        response = f"{kbju_text}\n✅ Записано в Google Fit\n\n💬 {comment}"
+        # Формируем итоговое сообщение с Названием
+        response = f"🍽 <b>{dish_name}</b>\n{kbju_text}\n✅ Записано в Google Fit\n\n💬 {comment}"
         await msg.edit_text(response)
     except Exception as e:
         logger.error(f"Photo error: {e}")
