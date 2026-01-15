@@ -87,7 +87,7 @@ async def evening_daily_review():
         
         # 1. СБОР ФИЗИОЛОГИИ (5 метрик)
         # А. Сон (самое важное)
-        sleep_raw = fit_manager.get_last_night_sleep()  # "😴 5ч 30мин..."
+        sleep_raw = await fit_manager.get_last_night_sleep()  # "😴 5ч 30мин..."
         sleep_hours = 0
         if "ч" in sleep_raw:
             try:
@@ -99,13 +99,13 @@ async def evening_daily_review():
                 sleep_hours = 7  # Fallback если формат странный
         
         # Б. Пульс
-        recovery_text = fit_manager.get_recovery_status()
+        recovery_text = await fit_manager.get_recovery_status()
         
         # В. Питание (КБЖУ за сегодня)
-        nutrition_summary = fit_manager.get_today_nutrition_summary()
+        nutrition_summary = await fit_manager.get_today_nutrition_summary()
         
         # Г. Активность
-        steps_data = get_health_data_tool({"metric_type": "steps", "date": "today"})
+        steps_data = await get_health_data_tool({"metric_type": "steps", "date": "today"})
         
         # 2. РАСЧЕТ "BODY BATTERY" (Приоритет: Сон -> Пульс)
         battery_status = "🔋 NORMAL"
@@ -125,8 +125,8 @@ async def evening_daily_review():
             battery_advice = "Отличное восстановление. Можно брать сложные задачи."
 
         # 3. СБОР ЗАДАЧ И КАЛЕНДАРЯ
-        today_calendar = calendar.list_events(today_str, days=1) 
-        tomorrow_calendar = calendar.list_events(tomorrow_str, days=1)
+        today_calendar = await calendar.list_events(today_str, days=1) 
+        tomorrow_calendar = await calendar.list_events(tomorrow_str, days=1)
         
         # Список незавершенных задач
         pending_tasks = tasks_manager.list_tasks({"show_completed": False})
@@ -293,7 +293,7 @@ async def handle_photo(message: types.Message):
         portion_grams = analysis.get('portion_grams', 0)
         
         # 2. Получаем контекст (что уже съели)
-        today_summary = fit_manager.get_today_nutrition_summary()
+        today_summary = await fit_manager.get_today_nutrition_summary()
         
         # 3. Сохраняем во временный буфер
         nutrition_data = {

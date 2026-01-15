@@ -1,6 +1,7 @@
 import os
 import time
 import json
+import asyncio
 import pendulum
 from typing import Literal, Optional
 from pydantic import BaseModel, Field
@@ -42,9 +43,14 @@ class GoogleFitManager:
         else:
             self.service = MagicMock()  # CI/CD режим
 
+    async def _execute_async(self, request):
+        """Выполняет синхронный Google API запрос в executor, не блокируя event loop."""
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, request.execute)
+
     # --- УНИВЕРСАЛЬНЫЙ МЕТОД ПОЛУЧЕНИЯ ДАННЫХ ---
 
-    def get_data(self, args: dict):
+    async def get_data(self, args: dict):
         try:
             data = HealthQuerySchema(**args)
             
@@ -58,28 +64,28 @@ class GoogleFitManager:
             day_end = int(target_date.end_of('day').timestamp() * 1000)
 
             if data.metric_type == "steps":
-                return self._get_steps_corrected(day_start, day_end)
+                return await self._get_steps_corrected(day_start, day_end)
             
             elif data.metric_type == "sleep":
                 # Ищем сон с 12:00 вчера до 23:59 сегодня (чтобы захватить ночь)
                 search_start = int(target_date.subtract(days=1).at(12, 0, 0).timestamp() * 1000)
-                return self._get_sleep(search_start, day_end, target_date)
+                return await self._get_sleep(search_start, day_end, target_date)
             
             elif data.metric_type == "recovery":
-                return self.get_recovery_status()
+                return await self.get_recovery_status()
             
             elif data.metric_type == "weight":
-                return self.get_weight_trend()
+                return await self.get_weight_trend()
             
             elif data.metric_type == "calories":
-                return self.get_calories_expended(day_start, day_end)
+                return await self.get_calories_expended(day_start, day_end)
                 
         except Exception as e:
             return f"Ошибка Health API: {e}"
 
     # --- 1. RECOVERY & HEART RATE (БИОМЕТРИЯ) ---
 
-    def get_recovery_status(self) -> str:
+    async def get_recovery_status(self) -> str:
         """
         Возвращает пульс покоя (RHR) и математический тренд.
         ВЫВОДЫ о состоянии энергии делает Main loop или LLM, сопоставляя это со сном.
@@ -99,7 +105,8 @@ class GoogleFitManager:
                 "endTimeMillis": end_ms
             }
             
-            response = self.service.users().dataset().aggregate(userId="me", body=body).execute()
+            request = self.service.users().dataset().aggregate(userId="me", body=body)
+            response = await self._execute_async(request)
             
             hourly_averages = []
             for bucket in response.get('bucket', []):
@@ -133,7 +140,7 @@ class GoogleFitManager:
         except Exception as e:
             return f"Ошибка анализа RHR: {e}"
 
-    def _get_avg_heart_rate(self, start_ms, end_ms):
+    async def _get_avg_heart_rate(self, start_ms, end_ms):
         """Вспомогательный метод для получения среднего пульса."""
         body = {
             "aggregateBy": [{
@@ -145,7 +152,8 @@ class GoogleFitManager:
             "endTimeMillis": end_ms
         }
         try:
-            response = self.service.users().dataset().aggregate(userId="me", body=body).execute()
+            request = self.service.users().dataset().aggregate(userId="me", body=body)
+            response = await self._execute_async(request)
             bucket = response.get('bucket', [])
             if bucket and bucket[0].get('dataset'):
                 points = bucket[0]['dataset'][0].get('point', [])
@@ -156,8 +164,13 @@ class GoogleFitManager:
         except Exception:
             # Fallback: пробуем без dataSourceId, просто по типу
             try:
-                body.pop("dataSourceId")
-                response = self.service.users().dataset().aggregate(userId="me", body=body).execute()
+                body_fallback = {
+                    "aggregateBy": [{"dataTypeName": "com.google.heart_rate.bpm"}],
+                    "startTimeMillis": start_ms,
+                    "endTimeMillis": end_ms
+                }
+                request = self.service.users().dataset().aggregate(userId="me", body=body_fallback)
+                response = await self._execute_async(request)
                 bucket = response.get('bucket', [])
                 if bucket and bucket[0].get('dataset'):
                     points = bucket[0]['dataset'][0].get('point', [])
@@ -169,7 +182,7 @@ class GoogleFitManager:
 
     # --- 2. WEIGHT TRACKING (ВЕС) ---
 
-    def get_weight_trend(self) -> str:
+    async def get_weight_trend(self) -> str:
         """Получает последний вес и изменение за 30 дней."""
         try:
             now = pendulum.now(tz=self.user_tz)
@@ -180,7 +193,8 @@ class GoogleFitManager:
                 "aggregateBy": [{"dataTypeName": "com.google.weight"}],
                 "startTimeMillis": start_ms, "endTimeMillis": end_ms
             }
-            response = self.service.users().dataset().aggregate(userId="me", body=body).execute()
+            request = self.service.users().dataset().aggregate(userId="me", body=body)
+            response = await self._execute_async(request)
             
             points = []
             for b in response.get('bucket', []):
@@ -200,14 +214,15 @@ class GoogleFitManager:
 
     # --- 3. CALORIES (АКТИВНЫЕ) ---
 
-    def get_calories_expended(self, start_ms, end_ms) -> str:
+    async def get_calories_expended(self, start_ms, end_ms) -> str:
         """Возвращает потраченные калории."""
         body = {
             "aggregateBy": [{"dataTypeName": "com.google.calories.expended"}],
             "startTimeMillis": start_ms, "endTimeMillis": end_ms
         }
         try:
-            response = self.service.users().dataset().aggregate(userId="me", body=body).execute()
+            request = self.service.users().dataset().aggregate(userId="me", body=body)
+            response = await self._execute_async(request)
             total_cal = 0.0
             for b in response.get('bucket', []):
                 for ds in b.get('dataset', []):
@@ -219,7 +234,7 @@ class GoogleFitManager:
 
     # --- 4. AGGREGATION METHODS (STEPS & SLEEP) ---
 
-    def get_avg_steps(self, days: int = 7) -> str:
+    async def get_avg_steps(self, days: int = 7) -> str:
         """Считает среднее количество шагов за последние N дней."""
         try:
             end_dt = pendulum.now(tz=self.user_tz).end_of('day')
@@ -239,7 +254,8 @@ class GoogleFitManager:
                 "endTimeMillis": end_ms
             }
             
-            response = self.service.users().dataset().aggregate(userId="me", body=body).execute()
+            request = self.service.users().dataset().aggregate(userId="me", body=body)
+            response = await self._execute_async(request)
             
             total_steps = 0
             valid_days = 0
@@ -261,7 +277,7 @@ class GoogleFitManager:
             logger.error(f"Avg Steps Error: {e}")
             return "Ошибка данных шагов"
 
-    def get_avg_sleep(self, days: int = 7) -> str:
+    async def get_avg_sleep(self, days: int = 7) -> str:
         """Считает честное среднее время чистого сна за N дней."""
         try:
             total_minutes = 0
@@ -280,7 +296,8 @@ class GoogleFitManager:
                 }
                 
                 try:
-                    response = self.service.users().dataset().aggregate(userId="me", body=body).execute()
+                    request = self.service.users().dataset().aggregate(userId="me", body=body)
+                    response = await self._execute_async(request)
                     bucket = response.get('bucket', [])
                     
                     daily_sleep_min = 0
@@ -321,7 +338,7 @@ class GoogleFitManager:
             logger.error(f"Avg Sleep Error: {e}")
             return "Ошибка расчета сна"
 
-    def get_last_night_sleep(self) -> str:
+    async def get_last_night_sleep(self) -> str:
         """Получает данные о сне прошлой ночью (для вечернего отчёта)."""
         try:
             now = pendulum.now(tz=self.user_tz)
@@ -336,7 +353,8 @@ class GoogleFitManager:
                 "endTimeMillis": end_search
             }
             
-            response = self.service.users().dataset().aggregate(userId="me", body=body).execute()
+            request = self.service.users().dataset().aggregate(userId="me", body=body)
+            response = await self._execute_async(request)
             
             total_sleep_min = 0
             deep_sleep_min = 0
@@ -392,7 +410,7 @@ class GoogleFitManager:
 
     # --- INTERNAL HELPERS ---
 
-    def _get_steps_corrected(self, start_ms, end_ms):
+    async def _get_steps_corrected(self, start_ms, end_ms):
         """
         Получает шаги из Samsung Health или часов Galaxy Watch.
         
@@ -412,10 +430,11 @@ class GoogleFitManager:
         
         try:
             # Получаем список всех источников шагов
-            sources_response = self.service.users().dataSources().list(
+            request = self.service.users().dataSources().list(
                 userId="me",
                 dataTypeName="com.google.step_count.delta"
-            ).execute()
+            )
+            sources_response = await self._execute_async(request)
             
             data_sources = sources_response.get('dataSource', [])
             
@@ -435,7 +454,8 @@ class GoogleFitManager:
                                 "startTimeMillis": start_ms,
                                 "endTimeMillis": end_ms
                             }
-                            response = self.service.users().dataset().aggregate(userId="me", body=body).execute()
+                            request = self.service.users().dataset().aggregate(userId="me", body=body)
+                            response = await self._execute_async(request)
                             bucket = response.get('bucket', [])
                             if bucket:
                                 dataset = bucket[0].get('dataset', [])
@@ -447,12 +467,12 @@ class GoogleFitManager:
                             continue
             
             # Если ничего не нашли — fallback на merge_step_deltas
-            return self._get_steps_fallback(start_ms, end_ms)
+            return await self._get_steps_fallback(start_ms, end_ms)
             
         except Exception as e:
-            return self._get_steps_fallback(start_ms, end_ms)
+            return await self._get_steps_fallback(start_ms, end_ms)
     
-    def _get_steps_fallback(self, start_ms, end_ms):
+    async def _get_steps_fallback(self, start_ms, end_ms):
         """Fallback на merge_step_deltas если Samsung Health недоступен."""
         body = {
             "aggregateBy": [{
@@ -464,7 +484,8 @@ class GoogleFitManager:
             "endTimeMillis": end_ms
         }
         try:
-            response = self.service.users().dataset().aggregate(userId="me", body=body).execute()
+            request = self.service.users().dataset().aggregate(userId="me", body=body)
+            response = await self._execute_async(request)
             bucket = response.get('bucket', [])
             if not bucket: return "Шагов: 0"
             dataset = bucket[0].get('dataset', [])
@@ -475,7 +496,7 @@ class GoogleFitManager:
         except Exception as e:
             return f"Ошибка получения шагов: {e}"
 
-    def _get_sleep(self, start_ms, end_ms, target_date_obj):
+    async def _get_sleep(self, start_ms, end_ms, target_date_obj):
         """
         Анализирует сон детально: время отбоя, подъема и чистое время.
         """
@@ -484,7 +505,8 @@ class GoogleFitManager:
             "startTimeMillis": start_ms, "endTimeMillis": end_ms
         }
         try:
-            response = self.service.users().dataset().aggregate(userId="me", body=body).execute()
+            request = self.service.users().dataset().aggregate(userId="me", body=body)
+            response = await self._execute_async(request)
             
             # 1: Awake (в постели), 2: Sleep, 4: Light, 5: Deep, 6: REM
             ALL_SLEEP_TYPES = [1, 2, 4, 5, 6]
@@ -570,9 +592,10 @@ class GoogleFitManager:
 
     # --- NUTRITION LOGGING (ЕДА) ---
 
-    def _get_or_create_nutrition_datasource(self):
+    async def _get_or_create_nutrition_datasource(self):
         try:
-            data_sources = self.service.users().dataSources().list(userId="me", dataTypeName="com.google.nutrition").execute()
+            request = self.service.users().dataSources().list(userId="me", dataTypeName="com.google.nutrition")
+            data_sources = await self._execute_async(request)
             for ds in data_sources.get("dataSource", []):
                 if "LifeOS_Nutrition_v2" in ds.get("dataStreamName", ""):
                     return ds["dataStreamId"]
@@ -594,7 +617,8 @@ class GoogleFitManager:
             "device": {"manufacturer": "LifeOS", "model": "Agent", "type": "unknown", "uid": "lifeos_agent_device_v2", "version": "1"}
         }
         try:
-            created_ds = self.service.users().dataSources().create(userId="me", body=body).execute()
+            request = self.service.users().dataSources().create(userId="me", body=body)
+            created_ds = await self._execute_async(request)
             return created_ds['dataStreamId']
         except Exception as e:
             raise e
@@ -616,10 +640,10 @@ class GoogleFitManager:
         else:
             return "snack"
 
-    def log_nutrition(self, args: dict):
+    async def log_nutrition(self, args: dict):
         try:
             data = LogNutritionSchema(**args)
-            datasource_id = self._get_or_create_nutrition_datasource()
+            datasource_id = await self._get_or_create_nutrition_datasource()
             
             now_ns = time.time_ns()
             end_ns = now_ns + 1000000000 
@@ -668,9 +692,10 @@ class GoogleFitManager:
                 "point": [point]
             }
             
-            self.service.users().dataSources().datasets().patch(
+            request = self.service.users().dataSources().datasets().patch(
                 userId="me", dataSourceId=datasource_id, datasetId=dataset_id, body=dataset_payload
-            ).execute()
+            )
+            await self._execute_async(request)
             
             # Краткий ответ: КБЖУ и статус
             return (
@@ -687,7 +712,7 @@ class GoogleFitManager:
             logger.error(f"Fit Write Error: {e}")
             return f"Ошибка записи еды: {e}"
 
-    def get_today_nutrition_summary(self) -> str:
+    async def get_today_nutrition_summary(self) -> str:
         """Суммирует нутриенты за сегодня из Google Fit."""
         try:
             now = pendulum.now(tz=self.user_tz)
@@ -700,7 +725,8 @@ class GoogleFitManager:
                 "endTimeMillis": end_ms
             }
             
-            response = self.service.users().dataset().aggregate(userId="me", body=body).execute()
+            request = self.service.users().dataset().aggregate(userId="me", body=body)
+            response = await self._execute_async(request)
             
             # Инициализация счётчиков
             total_calories = 0.0
@@ -746,5 +772,5 @@ class GoogleFitManager:
             return f"Ошибка получения данных питания: {e}"
 
 # --- TOOL WRAPPERS ---
-def get_health_data_tool(args): return GoogleFitManager().get_data(args)
-def log_nutrition_tool(args): return GoogleFitManager().log_nutrition(args)
+async def get_health_data_tool(args): return await GoogleFitManager().get_data(args)
+async def log_nutrition_tool(args): return await GoogleFitManager().log_nutrition(args)

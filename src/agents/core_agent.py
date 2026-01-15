@@ -536,7 +536,7 @@ class LifeOSAgent:
 
         try:
             # 💡 Используем компактный формат для экономии токенов
-            today_ev = self.calendar_manager.get_compact_events(
+            today_ev = await self.calendar_manager.get_compact_events(
                 now.to_date_string(), 
                 days=2, 
                 max_events=12
@@ -689,21 +689,21 @@ class LifeOSAgent:
                     logger.info(f"Tool Call: {fn_name}", extra={"props": args})
                     
                     try:
-                        if fn_name == "list_calendar_events": res = list_calendar_events_tool(args)
-                        elif fn_name == "create_calendar_event": res = str(create_calendar_event_tool(args))
-                        elif fn_name == "update_calendar_event": res = update_calendar_event_tool(args)
-                        elif fn_name == "delete_calendar_event": res = delete_calendar_event_tool(args)
-                        elif fn_name == "batch_update_schedule": res = batch_update_schedule_tool(args)
-                        elif fn_name == "shift_day_schedule": res = shift_day_schedule_tool(args)
-                        elif fn_name == "resolve_overlaps": res = resolve_overlaps_tool(args)
-                        elif fn_name == "find_calendar_slots": res = find_calendar_slots_tool(args)
+                        if fn_name == "list_calendar_events": res = await list_calendar_events_tool(args)
+                        elif fn_name == "create_calendar_event": res = str(await create_calendar_event_tool(args))
+                        elif fn_name == "update_calendar_event": res = await update_calendar_event_tool(args)
+                        elif fn_name == "delete_calendar_event": res = await delete_calendar_event_tool(args)
+                        elif fn_name == "batch_update_schedule": res = await batch_update_schedule_tool(args)
+                        elif fn_name == "shift_day_schedule": res = await shift_day_schedule_tool(args)
+                        elif fn_name == "resolve_overlaps": res = await resolve_overlaps_tool(args)
+                        elif fn_name == "find_calendar_slots": res = await find_calendar_slots_tool(args)
                         elif fn_name == "save_user_fact": res = await save_user_fact_tool(args)
                         elif fn_name == "get_knowledge_base": res = get_knowledge_base_tool(args)
                         elif fn_name == "manage_memory": res = await manage_memory_tool(args)
                         elif fn_name == "forget_topic": res = await forget_topic_tool(args)
-                        elif fn_name == "get_health_data": res = str(get_health_data_tool(args))
+                        elif fn_name == "get_health_data": res = str(await get_health_data_tool(args))
                         elif fn_name == "log_nutrition": 
-                            nutrition_result = log_nutrition_tool(args)
+                            nutrition_result = await log_nutrition_tool(args)
                             res = nutrition_result
                             # Добавляем инструкцию для краткого комментария
                             messages.append({"role": "tool", "tool_call_id": tool.id, "name": fn_name, "content": str(res)})
@@ -726,11 +726,11 @@ class LifeOSAgent:
                         elif fn_name == "get_current_strategy_json": res = get_current_strategy_json_tool(args)
                         elif fn_name == "update_strategy": res = update_strategy_tool(args)
                         # Google Tasks
-                        elif fn_name == "list_tasks": res = list_tasks_tool(args)
-                        elif fn_name == "create_task": res = create_task_tool(args)
-                        elif fn_name == "update_task": res = update_task_tool(args)
-                        elif fn_name == "delete_task": res = delete_task_tool(args)
-                        elif fn_name == "complete_task": res = complete_task_tool(args)
+                        elif fn_name == "list_tasks": res = await list_tasks_tool(args)
+                        elif fn_name == "create_task": res = await create_task_tool(args)
+                        elif fn_name == "update_task": res = await update_task_tool(args)
+                        elif fn_name == "delete_task": res = await delete_task_tool(args)
+                        elif fn_name == "complete_task": res = await complete_task_tool(args)
                         # Notifications
                         elif fn_name == "schedule_notification": res = await schedule_notification_tool(args)
                         elif fn_name == "list_notifications": res = list_scheduled_notifications_tool(args)

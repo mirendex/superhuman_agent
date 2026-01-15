@@ -1,5 +1,6 @@
 import os
 import json
+import asyncio
 import pendulum
 from typing import Optional, List, Dict
 from pydantic import BaseModel, Field
@@ -114,23 +115,29 @@ class GoogleCalendarManager:
         else:
             self.service = MagicMock()  # Режим для тестов/CI без токенов
 
-    def _get_raw_events(self, start_dt: pendulum.DateTime, end_dt: pendulum.DateTime) -> List[Dict]:
+    async def _execute_async(self, request):
+        """Выполняет синхронный Google API запрос в executor, не блокируя event loop."""
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, request.execute)
+
+    async def _get_raw_events(self, start_dt: pendulum.DateTime, end_dt: pendulum.DateTime) -> List[Dict]:
         """Получает 'сырой' список событий от Google API."""
         try:
-            events_result = self.service.events().list(
+            request = self.service.events().list(
                 calendarId='primary', 
                 timeMin=start_dt.isoformat(), 
                 timeMax=end_dt.isoformat(),
                 singleEvents=True, 
                 orderBy='startTime'
-            ).execute()
+            )
+            events_result = await self._execute_async(request)
             return events_result.get('items', [])
         except Exception as e:
             logger.error(f"Google API Error: {e}")
             return []
 
     # --- 1. СПИСОК СОБЫТИЙ (С УМНЫМ ФОРМАТИРОВАНИЕМ) ---
-    def list_events(self, date_str: str, days: int = 1) -> str:
+    async def list_events(self, date_str: str, days: int = 1) -> str:
         try:
             # 1. Получаем текущее время для сравнения
             now = pendulum.now(tz=self.user_tz)
@@ -140,7 +147,7 @@ class GoogleCalendarManager:
             fetch_start = target_start.subtract(hours=24)
             fetch_end = target_start.add(days=days).end_of('day')
             
-            events = self._get_raw_events(fetch_start, fetch_end)
+            events = await self._get_raw_events(fetch_start, fetch_end)
             
             if not events: return f"🗓 Календарь пуст с {date_str}."
 
@@ -240,7 +247,7 @@ class GoogleCalendarManager:
             return f"Error listing events: {e}"
 
     # --- 1.5. КОМПАКТНЫЙ СПИСОК (для контекста LLM) ---
-    def get_compact_events(self, date: str, days: int = 2, max_events: int = 15) -> str:
+    async def get_compact_events(self, date: str, days: int = 2, max_events: int = 15) -> str:
         """
         Возвращает компактное представление календаря для экономии токенов.
         Формат: "HH:MM-HH:MM Название" без ID, иконок и статусов.
@@ -253,7 +260,7 @@ class GoogleCalendarManager:
         try:
             start = pendulum.parse(date, tz=self.user_tz).start_of('day')
             end = start.add(days=days).end_of('day')
-            events = self._get_raw_events(start, end)
+            events = await self._get_raw_events(start, end)
             
             if not events:
                 return "Нет событий."
@@ -300,7 +307,7 @@ class GoogleCalendarManager:
             return f"Ошибка: {e}"
 
     # --- 2. ПОИСК СЛОТОВ (FIND SLOTS) ---
-    def find_slots(self, args: dict) -> str:
+    async def find_slots(self, args: dict) -> str:
         try:
             data = FindSlotsSchema(**args)
             
@@ -310,7 +317,7 @@ class GoogleCalendarManager:
             day_end = target_date.end_of('day').subtract(hours=1)
             
             fetch_start = day_start.subtract(hours=24)
-            events = self._get_raw_events(fetch_start, day_end.add(hours=24))
+            events = await self._get_raw_events(fetch_start, day_end.add(hours=24))
             
             MANDATORY_BUFFER = 15 
             available_slots = []
@@ -383,20 +390,20 @@ class GoogleCalendarManager:
             return f"Error finding slots: {e}"
 
     # --- 3. СОЗДАНИЕ СОБЫТИЯ (С УМНОЙ ПРОВЕРКОЙ) ---
-    def create_event(self, args: dict):
+    async def create_event(self, args: dict):
         try:
             data = CalendarEventSchema(**args)
             start_dt = pendulum.parse(data.start_time, tz=self.user_tz)
             duration = data.duration_minutes
             
             # 🔥 FIX: Внутренняя функция проверки с расширенным диапазоном
-            def check_conflict_robust(s_dt, d_min):
+            async def check_conflict_robust(s_dt, d_min):
                 e_dt = s_dt.add(minutes=d_min)
                 # Ищем события, которые начались за 24 часа до нашего слота (для ловли длинных)
                 search_start = s_dt.subtract(hours=24)
                 search_end = e_dt.add(hours=24)
                 
-                events = self._get_raw_events(search_start, search_end)
+                events = await self._get_raw_events(search_start, search_end)
                 
                 for e in events:
                     if e.get('transparency') == 'transparent': continue
@@ -425,7 +432,7 @@ class GoogleCalendarManager:
                 return None
 
             # 1. Проверяем желаемое время
-            conflict_reason = check_conflict_robust(start_dt, duration)
+            conflict_reason = await check_conflict_robust(start_dt, duration)
             actual_start = start_dt
             moved = False
 
@@ -440,7 +447,7 @@ class GoogleCalendarManager:
                 found = False
                 for offset in range(15, 181, 15):
                     test_start = start_dt.add(minutes=offset)
-                    if not check_conflict_robust(test_start, duration):
+                    if not await check_conflict_robust(test_start, duration):
                         actual_start = test_start
                         found = True
                         moved = True
@@ -460,7 +467,8 @@ class GoogleCalendarManager:
                 'end': {'dateTime': end_dt.isoformat(), 'timeZone': self.user_tz},
                 'colorId': color_id
             }
-            self.service.events().insert(calendarId='primary', body=event_body).execute()
+            request = self.service.events().insert(calendarId='primary', body=event_body)
+            await self._execute_async(request)
             
             msg = f"✅ Записано: {data.summary} на {actual_start.format('DD.MM HH:mm')}"
             if moved:
@@ -473,7 +481,7 @@ class GoogleCalendarManager:
 
     # --- 4. ПРОЧИЕ ИНСТРУМЕНТЫ (UPDATE, DELETE, DENSITY) ---
 
-    def update_event(self, args: dict):
+    async def update_event(self, args: dict):
         try:
             data = UpdateEventSchema(**args)
             patch_body = {}
@@ -488,24 +496,26 @@ class GoogleCalendarManager:
                     end_dt = start_dt.add(minutes=data.duration_minutes)
                     patch_body['end'] = {'dateTime': end_dt.isoformat(), 'timeZone': self.user_tz}
             
-            self.service.events().patch(calendarId='primary', eventId=data.event_id, body=patch_body).execute()
+            request = self.service.events().patch(calendarId='primary', eventId=data.event_id, body=patch_body)
+            await self._execute_async(request)
             return f"✅ Событие обновлено (ID {data.event_id[-4:]})"
         except Exception as e:
             return f"Error update: {e}"
 
-    def delete_event(self, args: dict):
+    async def delete_event(self, args: dict):
         try:
             data = DeleteEventSchema(**args)
-            self.service.events().delete(calendarId='primary', eventId=data.event_id).execute()
+            request = self.service.events().delete(calendarId='primary', eventId=data.event_id)
+            await self._execute_async(request)
             return "✅ Событие удалено."
         except Exception as e:
             return f"Error delete: {e}"
 
-    def get_week_density(self, start_date_str: str) -> str:
+    async def get_week_density(self, start_date_str: str) -> str:
         try:
             start_dt = pendulum.parse(start_date_str, tz=self.user_tz)
             end_dt = start_dt.add(days=7)
-            events = self._get_raw_events(start_dt, end_dt)
+            events = await self._get_raw_events(start_dt, end_dt)
             daily_load = {start_dt.add(days=i).format('YYYY-MM-DD'): 0 for i in range(7)}
             
             for event in events:
@@ -530,7 +540,7 @@ class GoogleCalendarManager:
 
     # --- 5. МАССОВЫЕ ОПЕРАЦИИ (BATCH, SHIFT, RESOLVE) ---
 
-    def batch_update_events(self, args: dict) -> str:
+    async def batch_update_events(self, args: dict) -> str:
         try:
             data = BatchScheduleSchema(**args)
             if not data.moves: return "⚠️ Список изменений пуст."
@@ -547,12 +557,13 @@ class GoogleCalendarManager:
                     patch_body['end'] = {'dateTime': move['new_end_time'], 'timeZone': self.user_tz}
                 batch.add(self.service.events().patch(calendarId='primary', eventId=move['event_id'], body=patch_body))
 
-            batch.execute()
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(None, batch.execute)
             return f"✅ Успешно обновлено {len(results)} событий."
         except Exception as e:
             return f"Batch Error: {e}"
 
-    def shift_day_tool(self, args: dict) -> str:
+    async def shift_day_tool(self, args: dict) -> str:
         try:
             data = ShiftDaySchema(**args)
             source_dt = pendulum.parse(data.source_date, tz=self.user_tz)
@@ -563,7 +574,7 @@ class GoogleCalendarManager:
             
             start_range = source_dt.start_of('day')
             end_range = source_dt.end_of('day')
-            events = self._get_raw_events(start_range, end_range)
+            events = await self._get_raw_events(start_range, end_range)
             
             if not events: return "🤷‍♂️ Нет событий для переноса."
 
@@ -586,13 +597,14 @@ class GoogleCalendarManager:
                 count += 1
             
             if count > 0:
-                batch.execute()
+                loop = asyncio.get_running_loop()
+                await loop.run_in_executor(None, batch.execute)
                 return f"✅ Перенесено {count} событий."
             return "Не найдено событий."
         except Exception as e:
             return f"Shift Error: {e}"
 
-    def resolve_overlaps(self, args: dict) -> str:
+    async def resolve_overlaps(self, args: dict) -> str:
         try:
             data = OptimizeScheduleSchema(**args)
             target_date = pendulum.parse(data.date, tz=self.user_tz)
@@ -600,7 +612,7 @@ class GoogleCalendarManager:
             fetch_start = target_date.start_of('day').subtract(hours=24)
             fetch_end = target_date.end_of('day').add(hours=24)
             
-            events = self._get_raw_events(fetch_start, fetch_end)
+            events = await self._get_raw_events(fetch_start, fetch_end)
             # Оставляем только те, что реально внутри целевого дня и имеют время
             day_events = []
             
@@ -644,7 +656,7 @@ class GoogleCalendarManager:
                     current_pointer = ev_end.add(minutes=data.buffer_minutes)
 
             if not moves: return "✅ Расписание без накладок."
-            return self.batch_update_events({"moves": moves})
+            return await self.batch_update_events({"moves": moves})
 
         except Exception as e:
             return f"Error optimizing: {e}"
@@ -663,13 +675,19 @@ class GoogleTasksManager:
         else:
             self.service = MagicMock()
 
-    def _get_task_list_id(self, list_name: Optional[str] = None) -> str:
+    async def _execute_async(self, request):
+        """Выполняет синхронный Google API запрос в executor, не блокируя event loop."""
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, request.execute)
+
+    async def _get_task_list_id(self, list_name: Optional[str] = None) -> str:
         """Получает ID списка задач по имени или возвращает основной (@default)."""
         if not list_name:
             return "@default"
         
         try:
-            result = self.service.tasklists().list().execute()
+            request = self.service.tasklists().list()
+            result = await self._execute_async(request)
             for tl in result.get('items', []):
                 if tl.get('title', '').lower() == list_name.lower():
                     return tl['id']
@@ -678,10 +696,11 @@ class GoogleTasksManager:
         
         return "@default"
 
-    def list_task_lists(self) -> str:
+    async def list_task_lists(self) -> str:
         """Возвращает список всех списков задач."""
         try:
-            result = self.service.tasklists().list().execute()
+            request = self.service.tasklists().list()
+            result = await self._execute_async(request)
             lists = result.get('items', [])
             
             if not lists:
@@ -694,17 +713,18 @@ class GoogleTasksManager:
         except Exception as e:
             return f"Ошибка получения списков: {e}"
 
-    def list_tasks(self, args: dict) -> str:
+    async def list_tasks(self, args: dict) -> str:
         """Возвращает список задач."""
         try:
             data = ListTasksSchema(**args)
-            task_list_id = self._get_task_list_id(data.task_list_name)
+            task_list_id = await self._get_task_list_id(data.task_list_name)
             
-            result = self.service.tasks().list(
+            request = self.service.tasks().list(
                 tasklist=task_list_id,
                 showCompleted=data.show_completed,
                 showHidden=data.show_completed
-            ).execute()
+            )
+            result = await self._execute_async(request)
             
             tasks = result.get('items', [])
             
@@ -741,11 +761,11 @@ class GoogleTasksManager:
         except Exception as e:
             return f"Ошибка получения задач: {e}"
 
-    def create_task(self, args: dict) -> str:
+    async def create_task(self, args: dict) -> str:
         """Создает новую задачу."""
         try:
             data = CreateTaskSchema(**args)
-            task_list_id = self._get_task_list_id(data.task_list_name)
+            task_list_id = await self._get_task_list_id(data.task_list_name)
             
             task_body = {
                 'title': data.title,
@@ -761,21 +781,23 @@ class GoogleTasksManager:
                 # Конвертируем в UTC и ставим полдень, чтобы не было сдвига дня
                 task_body['due'] = f"{due_dt.format('YYYY-MM-DD')}T12:00:00.000Z"
             
-            result = self.service.tasks().insert(tasklist=task_list_id, body=task_body).execute()
+            request = self.service.tasks().insert(tasklist=task_list_id, body=task_body)
+            await self._execute_async(request)
             
             due_info = f" (До {data.due_date})" if data.due_date else ""
             return f"✅ <b>Задача создана:</b> {data.title}{due_info}"
         except Exception as e:
             return f"Ошибка создания задачи: {e}"
 
-    def update_task(self, args: dict) -> str:
+    async def update_task(self, args: dict) -> str:
         """Обновляет существующую задачу."""
         try:
             data = UpdateTaskSchema(**args)
-            task_list_id = self._get_task_list_id(data.task_list_name)
+            task_list_id = await self._get_task_list_id(data.task_list_name)
             
             # Получаем текущую задачу
-            task = self.service.tasks().get(tasklist=task_list_id, task=data.task_id).execute()
+            get_request = self.service.tasks().get(tasklist=task_list_id, task=data.task_id)
+            task = await self._execute_async(get_request)
             
             if data.title:
                 task['title'] = data.title
@@ -792,7 +814,8 @@ class GoogleTasksManager:
                 else:
                     task.pop('completed', None)
             
-            self.service.tasks().update(tasklist=task_list_id, task=data.task_id, body=task).execute()
+            update_request = self.service.tasks().update(tasklist=task_list_id, task=data.task_id, body=task)
+            await self._execute_async(update_request)
             
             if data.completed:
                 return f"✅ Задача отмечена выполненной!"
@@ -800,38 +823,39 @@ class GoogleTasksManager:
         except Exception as e:
             return f"Ошибка обновления задачи: {e}"
 
-    def delete_task(self, args: dict) -> str:
+    async def delete_task(self, args: dict) -> str:
         """Удаляет задачу."""
         try:
             data = DeleteTaskSchema(**args)
-            task_list_id = self._get_task_list_id(data.task_list_name)
+            task_list_id = await self._get_task_list_id(data.task_list_name)
             
-            self.service.tasks().delete(tasklist=task_list_id, task=data.task_id).execute()
+            request = self.service.tasks().delete(tasklist=task_list_id, task=data.task_id)
+            await self._execute_async(request)
             return "✅ Задача удалена."
         except Exception as e:
             return f"Ошибка удаления задачи: {e}"
 
-    def complete_task(self, args: dict) -> str:
+    async def complete_task(self, args: dict) -> str:
         """Отмечает задачу выполненной."""
         args['completed'] = True
-        return self.update_task(args)
+        return await self.update_task(args)
 
 
 # --- TOOL WRAPPERS (CALENDAR) ---
-def list_calendar_events_tool(args): return GoogleCalendarManager().list_events(args.get('date'), args.get('days', 7))
-def create_calendar_event_tool(args): return GoogleCalendarManager().create_event(args)
-def find_calendar_slots_tool(args): return GoogleCalendarManager().find_slots(args)
-def get_calendar_density_tool(args): return GoogleCalendarManager().get_week_density(args.get('date'))
-def update_calendar_event_tool(args): return GoogleCalendarManager().update_event(args)
-def delete_calendar_event_tool(args): return GoogleCalendarManager().delete_event(args)
-def batch_update_schedule_tool(args): return GoogleCalendarManager().batch_update_events(args)
-def shift_day_schedule_tool(args): return GoogleCalendarManager().shift_day_tool(args)
-def resolve_overlaps_tool(args): return GoogleCalendarManager().resolve_overlaps(args)
+async def list_calendar_events_tool(args): return await GoogleCalendarManager().list_events(args.get('date'), args.get('days', 7))
+async def create_calendar_event_tool(args): return await GoogleCalendarManager().create_event(args)
+async def find_calendar_slots_tool(args): return await GoogleCalendarManager().find_slots(args)
+async def get_calendar_density_tool(args): return await GoogleCalendarManager().get_week_density(args.get('date'))
+async def update_calendar_event_tool(args): return await GoogleCalendarManager().update_event(args)
+async def delete_calendar_event_tool(args): return await GoogleCalendarManager().delete_event(args)
+async def batch_update_schedule_tool(args): return await GoogleCalendarManager().batch_update_events(args)
+async def shift_day_schedule_tool(args): return await GoogleCalendarManager().shift_day_tool(args)
+async def resolve_overlaps_tool(args): return await GoogleCalendarManager().resolve_overlaps(args)
 
 # --- TOOL WRAPPERS (TASKS) ---
-def list_tasks_tool(args): return GoogleTasksManager().list_tasks(args)
-def create_task_tool(args): return GoogleTasksManager().create_task(args)
-def update_task_tool(args): return GoogleTasksManager().update_task(args)
-def delete_task_tool(args): return GoogleTasksManager().delete_task(args)
-def complete_task_tool(args): return GoogleTasksManager().complete_task(args)
-def list_task_lists_tool(args): return GoogleTasksManager().list_task_lists()
+async def list_tasks_tool(args): return await GoogleTasksManager().list_tasks(args)
+async def create_task_tool(args): return await GoogleTasksManager().create_task(args)
+async def update_task_tool(args): return await GoogleTasksManager().update_task(args)
+async def delete_task_tool(args): return await GoogleTasksManager().delete_task(args)
+async def complete_task_tool(args): return await GoogleTasksManager().complete_task(args)
+async def list_task_lists_tool(args): return await GoogleTasksManager().list_task_lists()

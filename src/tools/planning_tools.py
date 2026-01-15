@@ -169,19 +169,19 @@ def create_tactical_plan_tool(args: dict):
     return report + "❓ <b>Утверждаем этот план?</b>"
 
 # --- 5. РЕВЬЮ ---
-def perform_weekly_review_tool(args: dict):
+async def perform_weekly_review_tool(args: dict):
     now = pendulum.now()
     start_of_week = now.subtract(days=7).to_date_string()
     
     try:
-        calendar_data = GoogleCalendarManager().list_events(start_of_week, days=7)
+        calendar_data = await GoogleCalendarManager().list_events(start_of_week, days=7)
     except:
         calendar_data = "Нет доступа к календарю."
 
-    current_focus = _memory.get_active_goals_context()
+    current_focus = await _memory.get_active_goals_context()
     result = _strategist.perform_weekly_review(current_focus, calendar_data)
     
-    _memory.save_weekly_review(
+    await _memory.save_weekly_review(
         start_date=start_of_week,
         end_date=now.to_date_string(),
         focus=current_focus[:100], 
