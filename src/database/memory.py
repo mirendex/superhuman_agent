@@ -370,8 +370,14 @@ class AgentMemory:
                             else:
                                 time_label = f"[{dt.format('DD.MM HH:mm')}]"
                             
-                            if data.get('role') in ('user', 'assistant') and data.get('content'):
-                                data['content'] = f"{time_label} {data['content']}"
+                            role = data.get('role')
+                            content = data.get('content')
+                            
+                            if role and content:
+                                # Добавляем время ТОЛЬКО к сообщениям пользователя
+                                if role == 'user':
+                                    data['content'] = f"{time_label} {content}"
+                                # Сообщения ассистента оставляем как есть (clean raw output)
                         except:
                             pass
                     
