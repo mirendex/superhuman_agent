@@ -51,6 +51,9 @@ class GoogleAuthService:
         'https://www.googleapis.com/auth/tasks.readonly'
     ]
     
+    # Максимальное количество попыток обновления токена
+    MAX_AUTH_RETRIES: int = 2
+    
     @classmethod
     def get_credentials(cls, scopes: Optional[List[str]] = None) -> Optional[Credentials]:
         """
@@ -74,7 +77,7 @@ class GoogleAuthService:
             return cls._creds
         
         # Пытаемся получить новые credentials
-        cls._creds = cls._authenticate(scopes)
+        cls._creds = cls._authenticate(scopes, _retry_count=0)
         return cls._creds
     
     @classmethod
@@ -89,16 +92,25 @@ class GoogleAuthService:
         logger.info("🔄 Google credentials cache invalidated")
     
     @classmethod
-    def _authenticate(cls, scopes: List[str]) -> Optional[Credentials]:
+    def _authenticate(cls, scopes: List[str], _retry_count: int = 0) -> Optional[Credentials]:
         """
         Внутренний метод авторизации через OAuth2.
         
         Args:
             scopes: Список необходимых OAuth scopes.
+            _retry_count: Счётчик попыток (для защиты от бесконечной рекурсии).
         
         Returns:
             Credentials объект или None.
         """
+        # Защита от бесконечной рекурсии
+        if _retry_count >= cls.MAX_AUTH_RETRIES:
+            logger.error(
+                "Превышено максимальное количество попыток авторизации Google",
+                max_retries=cls.MAX_AUTH_RETRIES
+            )
+            return None
+        
         # CI/CD режим: нет файлов авторизации
         if not os.path.exists(cls._credentials_file) and not os.path.exists(cls._token_file):
             logger.warning("⚠️ Google credentials not found. Using MOCK service (CI/Test Mode).")
@@ -125,7 +137,7 @@ class GoogleAuthService:
                     logger.warning(f"⚠️ Token refresh failed: {e}. Re-authenticating...")
                     # Удаляем невалидный токен и запускаем новую авторизацию
                     cls._remove_token_file()
-                    return cls._authenticate(scopes)
+                    return cls._authenticate(scopes, _retry_count=_retry_count + 1)
             else:
                 # В продакшене не запускаем браузер — просим загрузить token.json через Telegram
                 if os.getenv("ENV") == "PRODUCTION":
