@@ -3,13 +3,18 @@
 
 Этот модуль устраняет дублирование логики авторизации между
 GoogleCalendarManager, GoogleFitManager и GoogleTasksManager.
+
+Поддерживает headless-авторизацию для серверов без GUI:
+1. Генерирует URL для авторизации
+2. Пользователь переходит по ссылке и получает код
+3. Код обменивается на токен
 """
 
 import os
-from typing import Optional, List
+from typing import Optional, List, Tuple
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
-from google_auth_oauthlib.flow import InstalledAppFlow
+from google_auth_oauthlib.flow import InstalledAppFlow, Flow
 from loguru import logger
 
 
@@ -21,11 +26,16 @@ class GoogleAuthService:
     - Кеширует credentials после первой авторизации
     - Автоматически обновляет истекшие токены
     - Поддерживает CI/CD режим (без credentials файлов)
+    - Поддерживает headless-авторизацию для серверов без GUI
     """
     
     _creds: Optional[Credentials] = None
+    _pending_flow: Optional[Flow] = None  # Для headless OAuth
     _credentials_file: str = "credentials.json"
     _token_file: str = "token.json"
+    
+    # Redirect URI для headless (out-of-band) авторизации
+    HEADLESS_REDIRECT_URI: str = "urn:ietf:wg:oauth:2.0:oob"
     
     # Единый набор scopes для всех сервисов
     DEFAULT_SCOPES: List[str] = [
@@ -177,3 +187,138 @@ class GoogleAuthService:
                 logger.debug(f"🗑️ Removed invalid {cls._token_file}")
             except Exception as e:
                 logger.warning(f"⚠️ Failed to remove {cls._token_file}: {e}")
+
+    # ==================== HEADLESS OAUTH FLOW ====================
+    
+    @classmethod
+    def needs_authorization(cls, scopes: Optional[List[str]] = None) -> bool:
+        """
+        Проверяет, требуется ли авторизация.
+        
+        Returns:
+            True если нужна авторизация, False если токен валиден.
+        """
+        if scopes is None:
+            scopes = cls.DEFAULT_SCOPES
+            
+        # Если есть валидные credentials в кеше
+        if cls._creds and cls._creds.valid:
+            return False
+            
+        # Пробуем загрузить токен из файла
+        if os.path.exists(cls._token_file):
+            try:
+                creds = Credentials.from_authorized_user_file(cls._token_file, scopes)
+                if creds.valid:
+                    cls._creds = creds
+                    return False
+                if creds.expired and creds.refresh_token:
+                    try:
+                        creds.refresh(Request())
+                        cls._creds = creds
+                        cls._save_token(creds)
+                        return False
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+        
+        return True
+    
+    @classmethod
+    def generate_auth_url(cls, scopes: Optional[List[str]] = None) -> Optional[str]:
+        """
+        Генерирует URL для авторизации (headless flow).
+        
+        Используется для серверов без GUI. Пользователь переходит по ссылке,
+        авторизуется и получает код, который затем передает боту.
+        
+        Args:
+            scopes: OAuth scopes. Если None, используются DEFAULT_SCOPES.
+        
+        Returns:
+            URL для авторизации или None при ошибке.
+        
+        Example:
+            url = GoogleAuthService.generate_auth_url()
+            # Отправить url пользователю
+            # Получить код от пользователя
+            success = GoogleAuthService.exchange_auth_code(code)
+        """
+        if scopes is None:
+            scopes = cls.DEFAULT_SCOPES
+            
+        if not os.path.exists(cls._credentials_file):
+            logger.error(f"❌ {cls._credentials_file} not found. Cannot generate auth URL.")
+            return None
+        
+        try:
+            cls._pending_flow = Flow.from_client_secrets_file(
+                cls._credentials_file,
+                scopes=scopes,
+                redirect_uri=cls.HEADLESS_REDIRECT_URI
+            )
+            
+            auth_url, _ = cls._pending_flow.authorization_url(
+                access_type='offline',
+                include_granted_scopes='true',
+                prompt='consent'  # Всегда запрашивать refresh_token
+            )
+            
+            logger.info("🔗 Generated OAuth authorization URL")
+            return auth_url
+            
+        except Exception as e:
+            logger.error(f"❌ Failed to generate auth URL: {e}")
+            cls._pending_flow = None
+            return None
+    
+    @classmethod
+    def exchange_auth_code(cls, auth_code: str) -> bool:
+        """
+        Обменивает код авторизации на токен (headless flow).
+        
+        Args:
+            auth_code: Код авторизации, полученный пользователем.
+        
+        Returns:
+            True если обмен успешен, False при ошибке.
+        
+        Note:
+            Перед вызовом должен быть вызван generate_auth_url().
+        """
+        if not cls._pending_flow:
+            logger.error("❌ No pending OAuth flow. Call generate_auth_url() first.")
+            return False
+        
+        try:
+            # Очищаем код от возможных пробелов
+            auth_code = auth_code.strip()
+            
+            cls._pending_flow.fetch_token(code=auth_code)
+            cls._creds = cls._pending_flow.credentials
+            
+            # Сохраняем токен
+            cls._save_token(cls._creds)
+            
+            # Очищаем pending flow
+            cls._pending_flow = None
+            
+            logger.info("✅ OAuth code exchanged successfully. Token saved.")
+            return True
+            
+        except Exception as e:
+            logger.error(f"❌ Failed to exchange auth code: {e}")
+            cls._pending_flow = None
+            return False
+    
+    @classmethod
+    def cancel_pending_auth(cls) -> None:
+        """Отменяет ожидающий OAuth flow."""
+        cls._pending_flow = None
+        logger.debug("🚫 Pending OAuth flow cancelled")
+    
+    @classmethod
+    def has_pending_auth(cls) -> bool:
+        """Проверяет, есть ли ожидающий OAuth flow."""
+        return cls._pending_flow is not None

@@ -284,12 +284,133 @@ def get_nutrition_keyboard():
 
 @dp.message(CommandStart())
 async def cmd_start(message: types.Message):
-    await message.answer("🚀 <b>LifeOS v3.3</b>\n\n")
+    from src.infrastructure.google_auth import GoogleAuthService
+    
+    # Проверяем статус авторизации
+    auth_status = "🟢 Подключен" if not GoogleAuthService.needs_authorization() else "🔴 Требуется /auth"
+    
+    await message.answer(
+        "🚀 <b>LifeOS v3.3</b>\n\n"
+        f"<b>Google:</b> {auth_status}\n\n"
+        "<b>Команды:</b>\n"
+        "/auth — авторизация Google\n"
+        "/authstatus — статус подключения\n"
+        "/reset — сброс контекста\n\n"
+        "Просто напиши мне что нужно сделать!"
+    )
 
 @dp.message(Command("reset"))
 async def cmd_reset(message: types.Message):
     response = await agent.run("/reset")
     await message.answer(response)
+
+
+# --- GOOGLE OAUTH HEADLESS FLOW ---
+@dp.message(Command("auth"))
+async def cmd_auth(message: types.Message):
+    """
+    Запускает процесс авторизации Google OAuth.
+    Генерирует ссылку для авторизации на сервере без GUI.
+    """
+    from src.infrastructure.google_auth import GoogleAuthService
+    
+    # Проверяем, нужна ли вообще авторизация
+    if not GoogleAuthService.needs_authorization():
+        await message.answer("✅ Google авторизация уже активна! Всё работает.")
+        return
+    
+    # Генерируем URL
+    auth_url = GoogleAuthService.generate_auth_url()
+    
+    if not auth_url:
+        await message.answer(
+            "❌ Не удалось сгенерировать ссылку.\n\n"
+            "Убедись, что файл <code>credentials.json</code> загружен на сервер."
+        )
+        return
+    
+    await message.answer(
+        "🔐 <b>Авторизация Google</b>\n\n"
+        "1️⃣ Перейди по ссылке ниже\n"
+        "2️⃣ Войди в свой Google аккаунт\n"
+        "3️⃣ Разреши доступ приложению\n"
+        "4️⃣ Скопируй полученный код\n"
+        "5️⃣ Отправь код мне командой:\n"
+        "<code>/authcode КОД</code>\n\n"
+        f"🔗 <a href=\"{auth_url}\">Открыть страницу авторизации</a>\n\n"
+        "⚠️ Ссылка действительна для одной попытки.",
+        disable_web_page_preview=True
+    )
+
+
+@dp.message(Command("authcode"))
+async def cmd_authcode(message: types.Message):
+    """
+    Принимает код авторизации от пользователя и обменивает на токен.
+    Использование: /authcode YOUR_CODE_HERE
+    """
+    from src.infrastructure.google_auth import GoogleAuthService
+    
+    # Проверяем, есть ли ожидающий flow
+    if not GoogleAuthService.has_pending_auth():
+        await message.answer(
+            "⚠️ Нет активного запроса авторизации.\n\n"
+            "Сначала выполни команду /auth чтобы получить ссылку."
+        )
+        return
+    
+    # Извлекаем код из сообщения
+    parts = message.text.split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        await message.answer(
+            "❌ Код не указан.\n\n"
+            "Используй: <code>/authcode ТВОЙ_КОД</code>"
+        )
+        return
+    
+    auth_code = parts[1].strip()
+    
+    # Показываем, что обрабатываем
+    status_msg = await message.answer("⏳ Проверяю код...")
+    
+    # Обмениваем код на токен
+    success = GoogleAuthService.exchange_auth_code(auth_code)
+    
+    if success:
+        await status_msg.edit_text(
+            "✅ <b>Авторизация успешна!</b>\n\n"
+            "Теперь у меня есть доступ к:\n"
+            "• 📅 Google Calendar\n"
+            "• 💪 Google Fit\n"
+            "• ✅ Google Tasks\n\n"
+            "Можешь использовать все функции бота!"
+        )
+    else:
+        await status_msg.edit_text(
+            "❌ <b>Неверный или устаревший код.</b>\n\n"
+            "Попробуй снова:\n"
+            "1. Выполни /auth\n"
+            "2. Перейди по новой ссылке\n"
+            "3. Отправь свежий код"
+        )
+
+
+@dp.message(Command("authstatus"))
+async def cmd_authstatus(message: types.Message):
+    """Проверяет статус авторизации Google."""
+    from src.infrastructure.google_auth import GoogleAuthService
+    
+    if GoogleAuthService.needs_authorization():
+        pending = " (ожидается код)" if GoogleAuthService.has_pending_auth() else ""
+        await message.answer(
+            f"🔴 <b>Не авторизован</b>{pending}\n\n"
+            "Выполни /auth для начала авторизации."
+        )
+    else:
+        await message.answer(
+            "🟢 <b>Авторизация активна</b>\n\n"
+            "Google Calendar, Fit и Tasks доступны."
+        )
 
 # --- PLAN CALLBACKS ---
 @dp.callback_query(F.data.startswith("plan_"))
