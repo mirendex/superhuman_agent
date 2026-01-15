@@ -111,6 +111,8 @@ CALENDAR_TOOLS = [
                             "ВЫБИРАЙ КАТЕГОРИЮ ОСМЫСЛЕННО:\n"
                             "- 'work': Работа, бизнес, IT, программирование, изучение технологий (AI, Python) для карьеры.\n"
                             "- 'english': Английский язык.\n"
+                            "- 'sport': Спорт, тренировки, бег, зал (Tangerine).\n"
+                            "- 'nutrition': Любая еда, завтраки, ужины, приемы пищи (Basil).\n"
                             "- 'college': ТОЛЬКО Университет/Колледж (пары, экзамены, зачеты).\n"
                             "- 'rest': Отдых, развлечения, встречи с друзьями, кино.\n"
                             "- 'chores': Бытовые дела, магазины, врачи, семья.\n"
@@ -118,11 +120,11 @@ CALENDAR_TOOLS = [
                             "- 'sleep': Сон.\n"
                             "- 'transport': Дорога."
                         ),
-                        "enum": ["work", "english", "college", "rest", "chores", "banana", "sleep", "transport"]
+                        "enum": ["work", "english", "college", "rest", "chores", "banana", "sleep", "transport", "nutrition", "sport"]
                     },
                     "auto_resolve": {
                         "type": "boolean",
-                        "description": "Если true (по умолчанию), при конфликте сдвинет время на ближайшее свободное (+3 часа)."
+                        "description": "Если true, при конфликте сдвинет время."
                     }
                 }, 
                 "required": ["summary", "start_time", "duration_minutes", "color_category"]
@@ -141,7 +143,7 @@ CALENDAR_TOOLS = [
                     "summary": {"type": "string", "description": "Новое название (опционально)"},
                     "start_time": {"type": "string", "description": "Новое время ISO (опционально)"},
                     "duration_minutes": {"type": "integer", "description": "Новая длительность (опционально)"},
-                    "color_category": {"type": "string", "enum": ["work", "english", "college", "rest", "chores", "banana", "sleep", "transport"]}
+                    "color_category": {"type": "string", "enum": ["work", "english", "college", "rest", "chores", "banana", "sleep", "transport", "nutrition", "sport"]}
                 },
                 "required": ["event_id"]
             }

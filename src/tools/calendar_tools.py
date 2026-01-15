@@ -2,7 +2,7 @@ import os
 import json
 import asyncio
 import pendulum
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Literal
 from pydantic import BaseModel, Field
 from googleapiclient.discovery import build
 from loguru import logger
@@ -17,9 +17,11 @@ COLOR_MAP = {
     "english": "3",    # Виноград
     "chores": "4",     # Фламинго
     "banana": "5",     # Банан
+    "sport": "6",      # Мандарин
     "college": "7",    # Павлин
     "transport": "8",  # Графит
     "work": "9",       # Черника
+    "nutrition": "10", # Базилик 
 }
 
 # Дизайн-система категорий
@@ -29,7 +31,9 @@ CATEGORY_EMOJI = {
     "college": "🎓",    
     "rest": "🍿",       
     "chores": "🏠",     
-    "banana": "🍌",     
+    "banana": "🍌",
+    "nutrition": "🍏",
+    "sport": "🏃",
     "sleep": "💤",     
     "transport": "🚗",
     "unknown": "📌"
@@ -39,20 +43,29 @@ CATEGORY_EMOJI = {
 # SCHEMAS (PYDANTIC)
 # ==========================================
 
+# Определяем допустимые категории один раз, чтобы использовать в Literal
+CategoryType = Literal[
+    "work", "english", "college", "rest", "chores", 
+    "banana", "sleep", "transport", "nutrition", "sport"
+]
+
 class CalendarEventSchema(BaseModel):
     summary: str = Field(..., description="Название задачи")
     start_time: str = Field(..., description="ISO: YYYY-MM-DDTHH:MM:SS")
     duration_minutes: int = Field(..., description="Длительность (мин)")
-    color_category: str = Field(
+    color_category: CategoryType = Field(  # <--- Используем строгий Literal вместо str
         ..., 
-        description="Категория: work, english, college, rest, chores, banana, sleep, transport"
+        description="Категория: work, english, college, rest, chores, banana, sleep, transport, nutrition, sport"
     )
     auto_resolve: bool = Field(True, description="Автоматически искать слот при конфликте")
 
 class FindSlotsSchema(BaseModel):
     date: str = Field(..., description="YYYY-MM-DD")
     duration_minutes: int = Field(..., description="Необходимая длительность")
-    part_of_day: str = Field("any", description="morning (6-12), afternoon (12-18), evening (18-23), any")
+    part_of_day: Literal["morning", "afternoon", "evening", "any"] = Field( # <--- Тоже ужесточим
+        "any", 
+        description="morning (6-12), afternoon (12-18), evening (18-23), any"
+    )
 
 class DeleteEventSchema(BaseModel):
     event_id: str = Field(..., description="ID события")
@@ -62,7 +75,7 @@ class UpdateEventSchema(BaseModel):
     summary: Optional[str] = Field(None, description="Новое название")
     start_time: Optional[str] = Field(None, description="Новое время (ISO)")
     duration_minutes: Optional[int] = Field(None, description="Новая длительность")
-    color_category: Optional[str] = Field(None, description="Новая категория")
+    color_category: Optional[CategoryType] = Field(None, description="Новая категория") # <--- Optional Literal
 
 class BatchScheduleSchema(BaseModel):
     moves: List[Dict[str, str]] = Field(..., description="Список изменений: [{'event_id': '...', 'new_start_time': 'ISO...', 'new_end_time': 'ISO...'}]")
