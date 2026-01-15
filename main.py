@@ -361,7 +361,7 @@ async def handle_text(message: types.Message):
     typing_task = asyncio.create_task(_keep_typing(message.chat.id))
     try:
         response = await agent.run(message.text)
-        current_phase = memory.get_planning_phase()
+        current_phase = await memory.get_planning_phase()
         keyboard = None
         if current_phase != "IDLE":
             show_approve_button = (current_phase != "PHASE_0_INTERVIEW")

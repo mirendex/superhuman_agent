@@ -82,25 +82,23 @@ class StrategistAgent:
         return pendulum.now(tz=self.user_tz).format("D MMMM YYYY", locale="ru")
 
     async def _get_full_context(self, query_text: str = "") -> str:
-        base_ctx = self.memory.get_profile_str()
-        active_goals = self.memory.get_active_goals_context()
+        base_ctx = await self.memory.get_profile_str()
+        active_goals = await self.memory.get_active_goals_context()
         relevant_facts = ""
         if query_text:
             relevant_facts = await self.memory.search_relevant_facts(query_text)
         return f"{base_ctx}\n\n{active_goals}\n\n🧠 Доп. факты:\n{relevant_facts}"
     
-    def _get_temp_goal_context(self) -> str:
-        s = self.memory.Session()
-        fact = s.query(UserFact).filter(UserFact.fact_text.like("TEMP_GOAL_CONTEXT:%")).order_by(UserFact.id.desc()).first()
-        s.close()
-        return fact.fact_text.replace("TEMP_GOAL_CONTEXT: ", "") if fact else "Новая цель"
+    async def _get_temp_goal_context(self) -> str:
+        fact_text = await self.memory.get_temp_fact("TEMP_GOAL_CONTEXT:")
+        return fact_text.replace("TEMP_GOAL_CONTEXT: ", "") if fact_text else "Новая цель"
 
-    def _build_messages(self, system_prompt: str, user_text: str) -> List[dict]:
+    async def _build_messages(self, system_prompt: str, user_text: str) -> List[dict]:
         """Формирует список сообщений для LLM с контекстом и историей."""
         date_str = self._get_current_date()
         full_system = f"СЕГОДНЯ: {date_str}. TZ: {self.user_tz}.\n{system_prompt}"
         msgs = [{"role": "system", "content": full_system}]
-        msgs += self.memory.get_recent_history(10)
+        msgs += await self.memory.get_recent_history(10)
         msgs.append({"role": "user", "content": user_text})
         return msgs
 
@@ -145,19 +143,19 @@ class StrategistAgent:
     @retry(retry=retry_if_exception_type((APIConnectionError, RateLimitError)), stop=stop_after_attempt(3))
     async def _ask_llm_text(self, system_prompt: str, user_text: str) -> str:
         """Получает текстовый ответ от LLM (без структурирования)."""
-        msgs = self._build_messages(system_prompt, user_text)
+        msgs = await self._build_messages(system_prompt, user_text)
         return await self.llm.create_text(msgs)
 
     async def _analyze_intent(self, phase: str, user_text: str) -> UserIntent:
         """Классифицирует намерение пользователя с гарантированной схемой."""
         system = get_prompt("strategist.intent_classifier", phase=phase)
-        msgs = self._build_messages(system, user_text)
+        msgs = await self._build_messages(system, user_text)
         return await self.llm.create(UserIntent, msgs)
 
     async def _summarize_interview(self, goal: str) -> str:
         """Создаёт структурированное резюме всех ответов из фазы интервью."""
         # Получаем расширенную историю (до 30 сообщений чтобы захватить всё интервью)
-        history = self.memory.get_recent_history(30)
+        history = await self.memory.get_recent_history(30)
         
         # Форматируем историю в читаемый текст
         interview_lines = []
@@ -186,7 +184,7 @@ class StrategistAgent:
                            context=context, 
                            goal=goal, 
                            feedback_instruction=feedback_instr)
-        msgs = self._build_messages(get_prompt("strategist.roles.architect"), prompt)
+        msgs = await self._build_messages(get_prompt("strategist.roles.architect"), prompt)
         return await self.llm.create(GoalHierarchy, msgs)
 
     async def _gen_roadmap(self, hierarchy_json: str, feedback: str = "") -> StrategicRoadmap:
@@ -198,7 +196,7 @@ class StrategistAgent:
                            context=context,
                            hierarchy_json=hierarchy_json,
                            feedback_instruction=feedback_instr)
-        msgs = self._build_messages(get_prompt("strategist.roles.visionary"), prompt)
+        msgs = await self._build_messages(get_prompt("strategist.roles.visionary"), prompt)
         return await self.llm.create(StrategicRoadmap, msgs)
 
     async def _gen_tactics(self, phase_obj: dict, feedback: str = "") -> TacticalMonth:
@@ -215,7 +213,7 @@ class StrategistAgent:
                            calendar_density=calendar_density,
                            phase_info=phase_info,
                            feedback_instruction=feedback_instr)
-        msgs = self._build_messages(get_prompt("strategist.roles.tactician"), prompt)
+        msgs = await self._build_messages(get_prompt("strategist.roles.tactician"), prompt)
         draft_obj = await self.llm.create(TacticalMonth, msgs)
         
         if not draft_obj: 
@@ -232,7 +230,7 @@ class StrategistAgent:
                                   audit_result=audit_result,
                                   draft_json=draft_json)
         
-        remedy_msgs = self._build_messages(get_prompt("strategist.roles.tactician_fix"), remedy_prompt)
+        remedy_msgs = await self._build_messages(get_prompt("strategist.roles.tactician_fix"), remedy_prompt)
         final_obj = await self.llm.create(TacticalMonth, remedy_msgs)
         
         # Fallback: если исправление не удалось, возвращаем исходный черновик
@@ -247,11 +245,11 @@ class StrategistAgent:
     # ==========================================
 
     async def run_conversation(self, user_text: str) -> str:
-        phase = self.memory.get_planning_phase()
+        phase = await self.memory.get_planning_phase()
         
         if user_text == "/reset_planning":
-            self.memory.set_planning_phase("IDLE")
-            deleted = self.memory._clean_planning_artifacts()
+            await self.memory.set_planning_phase("IDLE")
+            deleted = await self.memory._clean_planning_artifacts()
             return f"❌ Планирование отменено. Все черновики удалены ({deleted} шт)."
 
         if user_text == "APPROVE_CURRENT_STAGE":
@@ -262,7 +260,7 @@ class StrategistAgent:
 
         # --- PHASE 0: ИНТЕРВЬЮ (СБОР ДАННЫХ) ---
         if phase == "PHASE_0_INTERVIEW":
-            draft_goal = self._get_temp_goal_context()
+            draft_goal = await self._get_temp_goal_context()
             
             sys_prompt = get_prompt("strategist.interview_prompt", goal=draft_goal)
             
@@ -276,7 +274,7 @@ class StrategistAgent:
                     "planning_context"
                 )
                 logger.info(f"Interview summary saved: {interview_summary[:200]}...")
-                self.memory.set_planning_phase("PHASE_1_HIERARCHY")
+                await self.memory.set_planning_phase("PHASE_1_HIERARCHY")
                 return await self.run_conversation("Генерируй структуру")
             
             return resp
@@ -284,7 +282,7 @@ class StrategistAgent:
         # --- PHASE 1: ИЕРАРХИЯ (ДЕРЕВО ЦЕЛЕЙ) ---
         elif phase == "PHASE_1_HIERARCHY":
             if user_text == "Генерируй структуру":
-                draft_goal = self._get_temp_goal_context()
+                draft_goal = await self._get_temp_goal_context()
                 h = await self._gen_hierarchy(f"Цель: {draft_goal}. Создай структуру.")
                 if h:
                     await self.memory.save_fact(f"TEMP_HIERARCHY: {h.model_dump_json()}", "planning_temp")
@@ -295,13 +293,10 @@ class StrategistAgent:
             intent = await self._analyze_intent(phase, user_text)
             
             if intent.action == "APPROVE":
-                self.memory.set_planning_phase("PHASE_2_ROADMAP")
-                s = self.memory.Session()
-                fact = s.query(UserFact).filter(UserFact.fact_text.like("TEMP_HIERARCHY%")).order_by(UserFact.id.desc()).first()
-                h_json = fact.fact_text.replace("TEMP_HIERARCHY: ", "") if fact else "{}"
-                # 🔥 FIX: Защита от мусора при чтении
+                await self.memory.set_planning_phase("PHASE_2_ROADMAP")
+                h_fact_text = await self.memory.get_temp_fact("TEMP_HIERARCHY")
+                h_json = h_fact_text.replace("TEMP_HIERARCHY: ", "") if h_fact_text else "{}"
                 h_json = self._clean_json(h_json) 
-                s.close()
                 
                 rmap = await self._gen_roadmap(h_json)
                 if rmap:
@@ -323,12 +318,10 @@ class StrategistAgent:
             intent = await self._analyze_intent(phase, user_text)
             
             if intent.action == "APPROVE":
-                self.memory.set_planning_phase("PHASE_3_TACTICS")
-                s = self.memory.Session()
-                fact = s.query(UserFact).filter(UserFact.fact_text.like("TEMP_ROADMAP%")).order_by(UserFact.id.desc()).first()
-                if fact:
-                    raw_text = fact.fact_text.replace("TEMP_ROADMAP: ", "")
-                    # 🔥 FIX: Защита от мусора при чтении
+                await self.memory.set_planning_phase("PHASE_3_TACTICS")
+                rmap_fact_text = await self.memory.get_temp_fact("TEMP_ROADMAP")
+                if rmap_fact_text:
+                    raw_text = rmap_fact_text.replace("TEMP_ROADMAP: ", "")
                     clean_text = self._clean_json(raw_text)
                     try:
                         rmap_data = json.loads(clean_text)
@@ -340,16 +333,12 @@ class StrategistAgent:
                             return f"{report}\nЕсли ок — я зафиксирую эту цель в базе. Утверждаем?"
                     except json.JSONDecodeError:
                         return "⚠️ Ошибка данных Roadmap (JSON corrupted). Напиши /reset."
-                s.close()
                 return "⚠️ Ошибка данных Roadmap. Напиши /reset."
 
             elif intent.action in ["REVISE", "INFO"]:
-                s = self.memory.Session()
-                h_fact = s.query(UserFact).filter(UserFact.fact_text.like("TEMP_HIERARCHY%")).order_by(UserFact.id.desc()).first()
-                h_json = h_fact.fact_text.replace("TEMP_HIERARCHY: ", "") if h_fact else "{}"
-                # 🔥 FIX
+                h_fact_text = await self.memory.get_temp_fact("TEMP_HIERARCHY")
+                h_json = h_fact_text.replace("TEMP_HIERARCHY: ", "") if h_fact_text else "{}"
                 h_json = self._clean_json(h_json)
-                s.close()
                 
                 rmap = await self._gen_roadmap(h_json, feedback=intent.feedback_summary)
                 if rmap:
@@ -362,45 +351,40 @@ class StrategistAgent:
             intent = await self._analyze_intent(phase, user_text)
             
             if intent.action == "APPROVE":
-                self.memory.set_planning_phase("IDLE")
-                s = self.memory.Session()
-                rmap_fact = s.query(UserFact).filter(UserFact.fact_text.like("TEMP_ROADMAP%")).order_by(UserFact.id.desc()).first()
+                await self.memory.set_planning_phase("IDLE")
+                rmap_fact_text = await self.memory.get_temp_fact("TEMP_ROADMAP")
                 
-                if rmap_fact:
-                    clean_text = self._clean_json(rmap_fact.fact_text.replace("TEMP_ROADMAP: ", ""))
+                if rmap_fact_text:
+                    clean_text = self._clean_json(rmap_fact_text.replace("TEMP_ROADMAP: ", ""))
                     final_roadmap = json.loads(clean_text)
                     goal_name = final_roadmap.get("goal_name", "Новая цель")
                     
                     # 🔥 Сохраняем тактику как отдельный факт для быстрого доступа
-                    tactics_fact = s.query(UserFact).filter(UserFact.fact_text.like("TEMP_TACTICS%")).order_by(UserFact.id.desc()).first()
-                    if tactics_fact:
-                        clean_tactics = self._clean_json(tactics_fact.fact_text.replace("TEMP_TACTICS: ", ""))
+                    tactics_fact_text = await self.memory.get_temp_fact("TEMP_TACTICS")
+                    if tactics_fact_text:
+                        clean_tactics = self._clean_json(tactics_fact_text.replace("TEMP_TACTICS: ", ""))
                         await self.memory.save_fact(
                             f"ACTIVE_TACTICS_JSON: {clean_tactics}",
                             category="strategy_tactics"
                         )
                         logger.info(f"Saved active tactics for goal: {goal_name}")
                     
-                    self.memory.save_goal(goal_name, final_roadmap)
-                    deleted = self.memory._clean_planning_artifacts()
-                    s.close()
+                    await self.memory.save_goal(goal_name, final_roadmap)
+                    deleted = await self.memory._clean_planning_artifacts()
                     return f"🚀 <b>Цель '{goal_name}' успешно запущена!</b>\n\nЯ создал стратегию и план на первый месяц. Буду напоминать о задачах и следить за прогрессом.\n(Временные файлы очищены: {deleted})"
                 
-                s.close()
                 return "⚠️ Ошибка сохранения. Данные потеряны. /reset"
                 
             elif intent.action == "REVISE":
-                s = self.memory.Session()
-                rmap_fact = s.query(UserFact).filter(UserFact.fact_text.like("TEMP_ROADMAP%")).order_by(UserFact.id.desc()).first()
-                if rmap_fact:
-                    clean_text = self._clean_json(rmap_fact.fact_text.replace("TEMP_ROADMAP: ", ""))
+                rmap_fact_text = await self.memory.get_temp_fact("TEMP_ROADMAP")
+                if rmap_fact_text:
+                    clean_text = self._clean_json(rmap_fact_text.replace("TEMP_ROADMAP: ", ""))
                     rmap_data = json.loads(clean_text)
                     first_phase = rmap_data['phases'][0]
                     tactics = await self._gen_tactics(first_phase, feedback=intent.feedback_summary)
                     if tactics:
                         report = self._format_tactics(tactics)
                         return f"🔄 <b>ОБНОВЛЕННАЯ ТАКТИКА</b>\n\n{report}Теперь утверждаем?"
-                s.close()
 
         return "Не понял статус. Напиши /reset_planning для сброса."
 
@@ -408,7 +392,7 @@ class StrategistAgent:
     async def perform_weekly_review(self, plan: str, calendar_facts: str) -> ReviewResult:
         """Выполняет недельное ревью с гарантированной схемой."""
         prompt = get_prompt("strategist.weekly_review_prompt", plan=plan, calendar_facts=calendar_facts)
-        msgs = self._build_messages(get_prompt("strategist.roles.analyst"), prompt)
+        msgs = await self._build_messages(get_prompt("strategist.roles.analyst"), prompt)
         return await self.llm.create(ReviewResult, msgs)
 
     async def perform_monthly_reflection(self, logs: str, roadmap: str) -> str:

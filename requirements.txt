@@ -16,6 +16,8 @@ aiohttp==3.13.2
     #   instructor
 aiosignal==1.4.0
     # via aiohttp
+aiosqlite==0.22.1
+    # via -r requirements.in
 annotated-types==0.7.0
     # via pydantic
 anyio==4.12.0

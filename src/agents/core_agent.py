@@ -523,8 +523,8 @@ class LifeOSAgent:
 
     async def _construct_context(self) -> str:
         now = pendulum.now(self.user_tz)
-        profile = self.memory.get_profile_str()
-        goals = self.memory.get_active_goals_context()
+        profile = await self.memory.get_profile_str()
+        goals = await self.memory.get_active_goals_context()
         
         if 0 <= now.hour < 5: part_of_day = "ГЛУБОКАЯ НОЧЬ"
         elif 5 <= now.hour < 12: part_of_day = "УТРО"
@@ -557,14 +557,14 @@ class LifeOSAgent:
         """Основная точка входа для обработки сообщения пользователя."""
         
         # 0. Сохраняем сообщение пользователя в историю
-        self.memory.add_message({
+        await self.memory.add_message({
             "role": "user", 
             "content": user_text,
             "timestamp": pendulum.now().to_iso8601_string()
         })
         
         # 0a. Жёсткий лимит на количество сообщений (для стабильности)
-        message_count = self.memory.get_message_count()
+        message_count = await self.memory.get_message_count()
         if message_count >= self.MAX_HISTORY_MESSAGES:
             logger.info(
                 f"📊 Много сообщений ({message_count}). Принудительное сжатие..."
@@ -579,7 +579,7 @@ class LifeOSAgent:
                 logger.warning(f"Сжатие истории не удалось: {e}")
         
         # 0b. Автоматическое сжатие истории (по токенам)
-        history_tokens = self.memory.count_history_tokens()
+        history_tokens = await self.memory.count_history_tokens()
         max_history_tokens = int(
             (self.CONTEXT_WINDOW_TOKENS - self.RESERVED_TOKENS_FOR_RESPONSE) 
             * self.TOKEN_COMPRESSION_THRESHOLD
@@ -604,13 +604,13 @@ class LifeOSAgent:
 
         # 2. ПЕРЕХВАТ СИСТЕМНЫХ КОМАНД СБРОСА
         if user_text.strip() == "/reset_planning":
-            self.memory.set_planning_phase("IDLE")
-            deleted_count = self.memory._clean_planning_artifacts()
+            await self.memory.set_planning_phase("IDLE")
+            deleted_count = await self.memory._clean_planning_artifacts()
             return f"❌ Создание стратегии отменено. Все временные данные удалены ({deleted_count}). Календарь не затронут."
             
         if user_text.strip() == "/reset":
-            self.memory.clear_history()
-            self.memory.set_planning_phase("IDLE")
+            await self.memory.clear_history()
+            await self.memory.set_planning_phase("IDLE")
             return "🧹 Чат очищен."
             
         # 3. Обработка системных событий
@@ -619,7 +619,7 @@ class LifeOSAgent:
         
         # 4. Классификация намерения и определение фазы
         intent = await self._classify_intent(user_text)
-        current_phase = self.memory.get_planning_phase()
+        current_phase = await self.memory.get_planning_phase()
 
         # --- ЛОГИКА МАРШРУТИЗАЦИИ ---
         
@@ -629,7 +629,7 @@ class LifeOSAgent:
 
         # Запуск новой цели -> переход к Стратегу
         if intent == "NEW_GOAL":
-            self.memory.set_planning_phase("PHASE_0_INTERVIEW")
+            await self.memory.set_planning_phase("PHASE_0_INTERVIEW")
             await self.memory.save_fact(f"TEMP_GOAL_CONTEXT: {user_text}", "planning_temp")
             return self._sanitize_html(await self.strategist.run_conversation(user_text))
             
@@ -651,7 +651,7 @@ class LifeOSAgent:
 
         messages = [
             {"role": "system", "content": system_prompt},
-        ] + self.memory.get_recent_history(10) + [{"role": "user", "content": user_text}]
+        ] + await self.memory.get_recent_history(10) + [{"role": "user", "content": user_text}]
 
         turn_count = 0
         max_turns = 10
@@ -667,7 +667,7 @@ class LifeOSAgent:
             
             if not ai_msg.tool_calls:
                 content = ai_msg.content or "Готово."
-                self.memory.add_message({"role": "assistant", "content": content})
+                await self.memory.add_message({"role": "assistant", "content": content})
                 return self._sanitize_html(content)
 
             messages.append(ai_msg)
@@ -719,7 +719,7 @@ class LifeOSAgent:
                             except:
                                 comment = ""
                             full_response = f"{nutrition_result}\n\n💬 {comment}" if comment else nutrition_result
-                            self.memory.add_message({"role": "assistant", "content": full_response})
+                            await self.memory.add_message({"role": "assistant", "content": full_response})
                             return self._sanitize_html(full_response)
                         elif fn_name == "consult_health_specialist": 
                             res = await self.health_coach.run_consultation(args.get("query"), "")
