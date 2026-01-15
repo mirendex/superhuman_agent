@@ -68,11 +68,11 @@ class UserIntent(BaseModel):
 class StrategistAgent:
     def __init__(self):
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
+        self.model = os.getenv("LLM_MODEL_NAME", "google/gemini-3-flash-preview")
         self.llm = StructuredLLMClient(
-            model="google/gemini-3-flash-preview",
+            model=self.model,
             default_headers={"HTTP-Referer": "https://github.com/LifeOS", "X-Title": "LifeOS Strategist"}
         )
-        self.model = "google/gemini-3-flash-preview"
         self.memory = AgentMemory()
         self.health_critic = HealthCoachAgent()
 

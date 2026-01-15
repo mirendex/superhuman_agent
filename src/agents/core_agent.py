@@ -569,7 +569,7 @@ class LifeOSAgent:
         
         self._container = container
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
-        self.model = "google/gemini-3-flash-preview"
+        self.model = os.getenv("LLM_MODEL_NAME", "google/gemini-3-flash-preview")
         self.client = AsyncOpenAI(
             api_key=os.getenv("OPENROUTER_API_KEY"),
             base_url="https://openrouter.ai/api/v1",

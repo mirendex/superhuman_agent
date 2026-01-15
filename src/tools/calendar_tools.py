@@ -390,10 +390,39 @@ class GoogleCalendarManager:
             return f"Error finding slots: {e}"
 
     # --- 3. СОЗДАНИЕ СОБЫТИЯ (С УМНОЙ ПРОВЕРКОЙ) ---
+    def _parse_user_datetime(self, time_str: str) -> pendulum.DateTime:
+        """
+        Умный парсинг времени от LLM/пользователя.
+        
+        LLM часто добавляет 'Z' (UTC) по привычке, но пользователь имеет в виду
+        ЛОКАЛЬНОЕ время. Поэтому:
+        - Удаляем trailing 'Z' и интерпретируем как локальное время
+        - Если есть явный offset (+XX:XX), конвертируем в user_tz
+        """
+        # Удаляем Z — LLM часто добавляет его ошибочно
+        clean_time = time_str.rstrip('Z')
+        
+        # Проверяем, есть ли явный offset (не Z, а +XX:XX или -XX:XX после даты)
+        # Пример: 2026-01-16T20:00:00+01:00
+        has_explicit_offset = '+' in clean_time[10:] or clean_time[10:].count('-') > 0
+        
+        if has_explicit_offset:
+            # Есть явный offset — парсим и конвертируем в user_tz
+            parsed = pendulum.parse(clean_time)
+            result = parsed.in_timezone(self.user_tz)
+        else:
+            # Нет offset — считаем локальным временем пользователя
+            result = pendulum.parse(clean_time, tz=self.user_tz)
+        
+        logger.debug(f"[Calendar] Parse: '{time_str}' -> '{result}' (user_tz={self.user_tz})")
+        return result
+
     async def create_event(self, args: dict):
         try:
             data = CalendarEventSchema(**args)
-            start_dt = pendulum.parse(data.start_time, tz=self.user_tz)
+            
+            # Парсим время с умной обработкой таймзоны
+            start_dt = self._parse_user_datetime(data.start_time)
             duration = data.duration_minutes
             
             # 🔥 FIX: Внутренняя функция проверки с расширенным диапазоном
@@ -490,7 +519,7 @@ class GoogleCalendarManager:
                 patch_body['colorId'] = COLOR_MAP.get(data.color_category.lower(), "7")
             
             if data.start_time:
-                start_dt = pendulum.parse(data.start_time, tz=self.user_tz)
+                start_dt = self._parse_user_datetime(data.start_time)
                 patch_body['start'] = {'dateTime': start_dt.isoformat(), 'timeZone': self.user_tz}
                 if data.duration_minutes:
                     end_dt = start_dt.add(minutes=data.duration_minutes)

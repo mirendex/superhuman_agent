@@ -18,6 +18,7 @@ Service Container для Dependency Injection.
 
 from __future__ import annotations
 
+import os
 from typing import Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -27,6 +28,10 @@ if TYPE_CHECKING:
     from src.agents.strategist import StrategistAgent
     from src.agents.health_coach import HealthCoachAgent
     from src.tools.notification_tools import NotificationService
+
+
+# Константа по умолчанию для модели LLM
+DEFAULT_LLM_MODEL = "google/gemini-3-flash-preview"
 
 
 class ServiceContainer:
@@ -42,6 +47,7 @@ class ServiceContainer:
     - notification_service: NotificationService
     - user_id: ID разрешенного пользователя
     - user_tz: Таймзона пользователя
+    - llm_model: Название модели LLM
     """
     
     def __init__(self):
@@ -53,6 +59,7 @@ class ServiceContainer:
         self._notification_service: Optional["NotificationService"] = None
         self._user_id: Optional[str] = None
         self._user_tz: str = "Europe/Berlin"
+        self._llm_model: str = os.getenv("LLM_MODEL_NAME", DEFAULT_LLM_MODEL)
     
     # --- Регистрация сервисов ---
     
@@ -93,6 +100,11 @@ class ServiceContainer:
         return self
     
     # --- Получение сервисов (с проверкой) ---
+    
+    @property
+    def llm_model(self) -> str:
+        """Возвращает название модели LLM."""
+        return self._llm_model
     
     @property
     def bot(self) -> "Bot":

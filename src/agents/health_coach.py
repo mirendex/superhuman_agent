@@ -13,7 +13,7 @@ class HealthCoachAgent:
             base_url="https://openrouter.ai/api/v1",
             default_headers={"HTTP-Referer": "https://github.com/LifeOS", "X-Title": "LifeOS Health"}
         )
-        self.model = "google/gemini-3-flash-preview"
+        self.model = os.getenv("LLM_MODEL_NAME", "google/gemini-3-flash-preview")
         self.memory = AgentMemory()
         self.fit_manager = GoogleFitManager()
         

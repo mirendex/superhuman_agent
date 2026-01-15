@@ -44,8 +44,9 @@ async def evaluate_case(test_case):
     """
     
     try:
+        eval_model = os.getenv("LLM_EVAL_MODEL_NAME", "google/gemini-2.0-flash-001")
         eval_resp = await judge_client.chat.completions.create(
-            model="google/gemini-2.0-flash-001",
+            model=eval_model,
             messages=[{"role": "user", "content": judge_prompt}],
             response_format={"type": "json_object"}
         )

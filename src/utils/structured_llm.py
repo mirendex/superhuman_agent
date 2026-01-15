@@ -29,17 +29,17 @@ class StructuredLLMClient:
         self,
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
-        model: str = "google/gemini-3-flash-preview",
+        model: Optional[str] = None,
         default_headers: Optional[Dict[str, str]] = None
     ):
         """
         Args:
             api_key: API ключ (по умолчанию из OPENROUTER_API_KEY)
             base_url: URL API (по умолчанию OpenRouter)
-            model: Модель по умолчанию
+            model: Модель по умолчанию (из LLM_MODEL_NAME или google/gemini-3-flash-preview)
             default_headers: Дополнительные заголовки
         """
-        self.model = model
+        self.model = model or os.getenv("LLM_MODEL_NAME", "google/gemini-3-flash-preview")
         
         # Создаём базовый AsyncOpenAI клиент
         base_client = AsyncOpenAI(
