@@ -20,6 +20,7 @@ from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from src.infrastructure.container import init_container
 from src.agents.core_agent import LifeOSAgent
 from src.agents.strategist import StrategistAgent
+from src.prompts import get_prompt
 from src.agents.health_coach import HealthCoachAgent
 from src.tools.nutrition_tools import NutritionExpert
 from src.tools.calendar_tools import GoogleCalendarManager, GoogleTasksManager
@@ -228,30 +229,20 @@ async def evening_daily_review():
         
         active_goal = memory.get_active_goals_context()
         
-        # 4. ФОРМИРОВАНИЕ ПРОМПТА (Executive Assistant Mode)
-        prompt = (
-            f"SYSTEM_EVENT: Evening Executive Briefing.\n\n"
-            f"🏥 **ФИЗИОЛОГИЯ СЕГОДНЯ**:\n"
-            f"• Статус системы: {battery_status}\n"
-            f"• Совет алгоритма: {battery_advice}\n"
-            f"• 💤 Сон: {sleep_raw}\n"
-            f"• ❤️ {recovery_text}\n"
-            f"• 🍽 Питание: {nutrition_summary}\n"
-            f"• 👣 Активность: {steps_data}\n\n"
-            f"📋 **ПРОДУКТИВНОСТЬ**:\n"
-            f"• Календарь (прошло): {today_calendar}\n"
-            f"• ⚠️ ЗАДАЧИ (Backlog): \n{pending_tasks}\n\n"
-            f"🔮 **ПЛАН НА ЗАВТРА ({tomorrow_str})**:\n"
-            f"{tomorrow_calendar}\n\n"
-            f"🎯 КОНТЕКСТ ЦЕЛЕЙ: {active_goal}\n\n"
-            f"👑 **ТВОЯ ЗАДАЧА (Executive Assistant)**:\n"
-            f"Подведи итоги и жестко оптимизируй завтрашний день. НЕ ЗАДАВАЙ ВОПРОСОВ.\n"
-            f"Структура ответа:\n"
-            f"1. **Анализ Дня (Кратко)**: Свяжи еду, сон и активность. (Например: 'Мало спал, но хорошо ел' или 'Много шагов, нужен отдых').\n"
-            f"2. **Вердикт по Энергии**: Повтори статус ({battery_status}) и скажи, как это влияет на планы.\n"
-            f"3. **Зачистка Хвостов**: Посмотри на Backlog. Напиши конкретно: 'Задачу X переносим на завтра на утро', 'Задачу Y удаляем/в долгий ящик'.\n"
-            f"4. **Оптимизация Завтра**: Найди конфликты или окна в календаре завтра. Если статус LOW — предложи отменить встречу. Если HIGH — добавь спорт/задачу.\n"
-            f"5. **Логистика**: 1-2 пункта подготовки (собрать сумку, разморозить еду, поставить будильник).\n"
+        # 4. ФОРМИРОВАНИЕ ПРОМПТА (из YAML с hot-reload)
+        prompt = get_prompt(
+            "core_agent.evening_daily_review",
+            battery_status=battery_status,
+            battery_advice=battery_advice,
+            sleep_raw=sleep_raw,
+            recovery_text=recovery_text,
+            nutrition_summary=nutrition_summary,
+            steps_data=steps_data,
+            today_calendar=today_calendar,
+            pending_tasks=pending_tasks,
+            tomorrow_str=tomorrow_str,
+            tomorrow_calendar=tomorrow_calendar,
+            active_goal=active_goal
         )
         
         response = await agent.run(prompt)
@@ -263,7 +254,7 @@ async def evening_daily_review():
 async def weekly_review_job():
     try:
         logger.info("Запуск weekly_review_job...")
-        prompt = "SYSTEM_EVENT: Weekly Review. Вызови perform_weekly_review_tool и подведи итоги."
+        prompt = get_prompt("strategist.weekly_review_system_event")
         response = await agent.run(prompt)
         await bot.send_message(ALLOWED_USER_ID, f"📊 <b>Итоги недели</b>\n\n{response}")
     except Exception as e:

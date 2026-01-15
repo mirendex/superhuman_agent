@@ -92,8 +92,12 @@ tactics_remedy_prompt: |
   
   ЗАДАЧА: Исправь план, устранив риски.
 
-# Ревью недели
+# Ревью недели (базовый)
 weekly_review_prompt: "Ревью недели. ПЛАН: {plan}. ФАКТ: {calendar_facts}."
+
+# Ревью недели (системное событие для scheduled job)
+weekly_review_system_event: |
+  SYSTEM_EVENT: Weekly Review. Вызови perform_weekly_review_tool и подведи итоги.
 
 # Ревью месяца
 monthly_review_prompt: "Ревью месяца. Логи: {logs}. Roadmap: {roadmap}."
