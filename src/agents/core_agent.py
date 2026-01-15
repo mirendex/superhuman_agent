@@ -10,6 +10,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_excep
 
 from src.infrastructure.telemetry import logger, trace_span
 from src.infrastructure.security import SecurityGuardrails
+from src.infrastructure.container import get_container
 from src.agents.health_coach import HealthCoachAgent
 from src.agents.strategist import StrategistAgent
 from src.prompts import get_prompt
@@ -48,7 +49,8 @@ from src.tools.notification_tools import (
     list_scheduled_notifications_tool,
     cancel_notification_tool
 )
-from src.database.memory import AgentMemory
+
+# AgentMemory импортируется лениво в property методах
 
 # ==========================================
 # ОПРЕДЕЛЕНИЕ ИНСТРУМЕНТОВ (TOOLS SCHEMAS)
@@ -484,7 +486,14 @@ class LifeOSAgent:
     RESERVED_TOKENS_FOR_RESPONSE = 4_000  # Резерв для ответа модели
     MAX_HISTORY_MESSAGES = 10  # Жёсткий лимит (было 15)
     
-    def __init__(self):
+    def __init__(self, container=None):
+        """
+        Инициализация агента.
+        
+        Args:
+            container: ServiceContainer с зависимостями. 
+                       Если None, будет использован глобальный контейнер.
+        """
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
         self.model = "google/gemini-3-flash-preview"
         self.client = AsyncOpenAI(
@@ -492,11 +501,69 @@ class LifeOSAgent:
             base_url="https://openrouter.ai/api/v1",
             default_headers={"HTTP-Referer": "https://github.com/LifeOS", "X-Title": "LifeOS Agent"}
         )
-        self.memory = AgentMemory()
+        
+        # Получаем зависимости из контейнера или создаём локально
+        self._container = container
+        
+        # Для обратной совместимости: если контейнер не передан, 
+        # создаём локальные экземпляры (но используем их как fallback)
+        self._local_memory = None
+        self._local_health_coach = None
+        self._local_strategist = None
+        
         self.calendar_manager = GoogleCalendarManager()
-        self.health_coach = HealthCoachAgent()
-        self.strategist = StrategistAgent()
         self.security = SecurityGuardrails()
+    
+    @property
+    def memory(self):
+        """Получает memory из контейнера или создаёт локально."""
+        if self._container:
+            try:
+                return self._container.memory
+            except RuntimeError:
+                pass
+        # Fallback: попробовать глобальный контейнер
+        try:
+            return get_container().memory
+        except RuntimeError:
+            pass
+        # Fallback: создать локальный экземпляр
+        if self._local_memory is None:
+            from src.database.memory import AgentMemory
+            self._local_memory = AgentMemory()
+        return self._local_memory
+    
+    @property
+    def health_coach(self):
+        """Получает health_coach из контейнера или создаёт локально."""
+        if self._container:
+            try:
+                return self._container.health_coach
+            except RuntimeError:
+                pass
+        try:
+            return get_container().health_coach
+        except RuntimeError:
+            pass
+        if self._local_health_coach is None:
+            self._local_health_coach = HealthCoachAgent()
+        return self._local_health_coach
+    
+    @property
+    def strategist(self):
+        """Получает strategist из контейнера или создаёт локально."""
+        if self._container:
+            try:
+                return self._container.strategist
+            except RuntimeError:
+                pass
+        try:
+            return get_container().strategist
+        except RuntimeError:
+            pass
+        if self._local_strategist is None:
+            self._local_strategist = StrategistAgent()
+        return self._local_strategist
 
     @retry(
         retry=retry_if_exception_type((APIConnectionError, RateLimitError)), 

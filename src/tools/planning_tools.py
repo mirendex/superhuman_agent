@@ -2,67 +2,39 @@
 Инструменты для стратегического планирования.
 
 Архитектура:
-- Lazy Loading: агенты и память создаются при первом использовании, а не при импорте модуля
-- Service Locator: функции get_strategist() и get_memory() для получения экземпляров
-- Это избегает побочных эффектов при импорте и упрощает тестирование
+- Dependency Injection: сервисы получаются из ServiceContainer
+- Все зависимости (memory, strategist) регистрируются в main.py
+- Это избегает глобальных переменных и упрощает тестирование
 """
 
 from __future__ import annotations
 
 import json
 import pendulum
-from typing import Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING
 from sqlalchemy import or_
 
-from src.database.memory import AgentMemory, UserFact
+from src.database.memory import UserFact
 from src.tools.calendar_tools import GoogleCalendarManager
+from src.infrastructure.container import get_container
 
 if TYPE_CHECKING:
     from src.agents.strategist import StrategistAgent
-
-
-# --- Lazy Loading через Service Locator ---
-_strategist: Optional["StrategistAgent"] = None
-_memory: Optional[AgentMemory] = None
+    from src.database.memory import AgentMemory
 
 
 def get_strategist() -> "StrategistAgent":
     """
-    Lazy-загрузка StrategistAgent.
-    Агент создаётся только при первом вызове, а не при импорте модуля.
+    Получает StrategistAgent из контейнера зависимостей.
     """
-    global _strategist
-    if _strategist is None:
-        from src.agents.strategist import StrategistAgent
-        _strategist = StrategistAgent()
-    return _strategist
+    return get_container().strategist
 
 
-def get_memory() -> AgentMemory:
+def get_memory() -> "AgentMemory":
     """
-    Lazy-загрузка AgentMemory.
-    Память создаётся только при первом вызове.
+    Получает AgentMemory из контейнера зависимостей.
     """
-    global _memory
-    if _memory is None:
-        _memory = AgentMemory()
-    return _memory
-
-
-def set_strategist(strategist: "StrategistAgent") -> None:
-    """
-    Позволяет внедрить mock-объект для тестирования.
-    """
-    global _strategist
-    _strategist = strategist
-
-
-def set_memory(memory: AgentMemory) -> None:
-    """
-    Позволяет внедрить mock-объект для тестирования.
-    """
-    global _memory
-    _memory = memory
+    return get_container().memory
 
 # --- ВСПОМОГАТЕЛЬНАЯ ФУНКЦИЯ ОЧИСТКИ ---
 def _clean_planning_artifacts() -> int:

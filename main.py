@@ -17,7 +17,10 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 
+from src.infrastructure.container import init_container
 from src.agents.core_agent import LifeOSAgent
+from src.agents.strategist import StrategistAgent
+from src.agents.health_coach import HealthCoachAgent
 from src.tools.nutrition_tools import NutritionExpert
 from src.tools.calendar_tools import GoogleCalendarManager, GoogleTasksManager
 from src.tools.notification_tools import init_notification_system
@@ -43,17 +46,31 @@ dp = Dispatcher()
 dp.message.middleware(AccessControlMiddleware())
 dp.callback_query.middleware(AccessControlMiddleware())
 
-# Инициализация агентов
-agent = LifeOSAgent()
-nutritionist = NutritionExpert(client=agent.client)
-
 # Jobstore
 jobstores = {
     'default': SQLAlchemyJobStore(url='sqlite:///lifeos_jobs.sqlite')
 }
 scheduler = AsyncIOScheduler(timezone=USER_TZ, jobstores=jobstores)
 
+# --- Инициализация Dependency Injection Container ---
+container = init_container()
+
+# Регистрация сервисов в контейнере
 memory = AgentMemory()
+strategist = StrategistAgent()
+health_coach = HealthCoachAgent()
+
+container.register_bot(bot)
+container.register_scheduler(scheduler)
+container.register_memory(memory)
+container.register_strategist(strategist)
+container.register_health_coach(health_coach)
+container.register_user(ALLOWED_USER_ID, USER_TZ)
+
+# Инициализация агентов (теперь используют контейнер)
+agent = LifeOSAgent(container=container)
+nutritionist = NutritionExpert(client=agent.client)
+
 calendar = GoogleCalendarManager()
 fit_manager = GoogleFitManager()
 

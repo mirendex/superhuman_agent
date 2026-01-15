@@ -6,8 +6,7 @@
 
 Архитектура:
 - NotificationService: класс с Dependency Injection для scheduler, bot, user_id
-- get_notification_service(): Service Locator для получения инициализированного сервиса
-- Обёртки-функции для обратной совместимости с существующим кодом
+- ServiceContainer: централизованное хранилище зависимостей
 - _send_notification_job(): Глобальная функция-callback для APScheduler (сериализуемая)
 """
 
@@ -20,31 +19,29 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.date import DateTrigger
 
 from src.infrastructure.telemetry import logger
+from src.infrastructure.container import get_container
 
 if TYPE_CHECKING:
     from aiogram import Bot
-
-
-# --- Глобальные переменные для сериализуемого callback ---
-# APScheduler с SQLAlchemy JobStore требует сериализуемые функции
-_global_bot: Optional["Bot"] = None
-_global_user_id: Optional[str] = None
 
 
 async def _send_notification_job(message: str, job_id: str):
     """
     Глобальная функция для отправки напоминания.
     Используется APScheduler, который не может сериализовать методы класса.
+    Получает bot и user_id из ServiceContainer.
     """
-    global _global_bot, _global_user_id
-    
-    if not _global_bot or not _global_user_id:
-        logger.error(f"Notification callback: bot or user_id not set! job_id={job_id}")
+    try:
+        container = get_container()
+        bot = container.bot
+        user_id = container.user_id
+    except RuntimeError as e:
+        logger.error(f"Notification callback: container not ready! job_id={job_id}, error={e}")
         return
     
     try:
-        await _global_bot.send_message(
-            chat_id=_global_user_id, 
+        await bot.send_message(
+            chat_id=user_id, 
             text=f"🔔 <b>Напоминание</b>\n\n{message}"
         )
         logger.info(f"Notification sent: {message[:50]}...")
@@ -65,16 +62,10 @@ class NotificationService:
         user_id: str,
         user_tz: str = None
     ):
-        global _global_bot, _global_user_id
-        
         self._scheduler = scheduler
         self._bot = bot
         self._user_id = user_id
         self._user_tz = user_tz or os.getenv("USER_TIMEZONE", "Europe/Berlin")
-        
-        # Устанавливаем глобальные переменные для callback
-        _global_bot = bot
-        _global_user_id = user_id
         
         # Логируем восстановленные напоминания из базы
         restored_jobs = [j for j in scheduler.get_jobs() if j.id.startswith("notification_")]
@@ -186,17 +177,15 @@ class NotificationService:
             return f"⚠️ Не удалось отменить: {e}"
 
 
-# --- Service Locator Pattern ---
-_notification_service: Optional[NotificationService] = None
-
+# --- Service Locator через Container ---
 
 def init_notification_system(scheduler: AsyncIOScheduler, bot: "Bot", user_id: str):
     """
-    Инициализация системы уведомлений (для обратной совместимости).
-    Создаёт singleton экземпляр NotificationService.
+    Инициализация системы уведомлений.
+    Создаёт NotificationService и регистрирует его в контейнере.
     """
-    global _notification_service
-    _notification_service = NotificationService(scheduler, bot, user_id)
+    service = NotificationService(scheduler, bot, user_id)
+    get_container().register_notification_service(service)
 
 
 def get_notification_service() -> Optional[NotificationService]:
@@ -204,7 +193,10 @@ def get_notification_service() -> Optional[NotificationService]:
     Получить инициализированный сервис уведомлений.
     Возвращает None, если сервис не был инициализирован.
     """
-    return _notification_service
+    try:
+        return get_container().notification_service
+    except RuntimeError:
+        return None
 
 
 # --- Вспомогательная функция парсинга времени ---
