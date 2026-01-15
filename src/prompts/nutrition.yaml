@@ -17,6 +17,7 @@ food_analysis_prompt: |
   {{
       "dish_name": "Название блюда (например 'Овсянка с ягодами')",
       "summary": "Краткое описание на русском с советом (1-2 предложения)",
+      "meal_type": "breakfast | lunch | dinner | snack (определи по времени и типу блюда: 04:00-11:59 → breakfast, 12:00-16:59 → lunch, 17:00-21:59 → dinner, 22:00-03:59 → snack)",
       "portion_grams": 250,
       "calories": 350,
       "protein": 12,

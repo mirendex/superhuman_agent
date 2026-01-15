@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import pendulum
 from openai import AsyncOpenAI
 from pydantic import BaseModel
 
@@ -20,11 +21,20 @@ class NutritionExpert:
         self.client = client
         self.model = "google/gemini-3-flash-preview" 
 
-    async def analyze_food(self, image_bytes: bytes) -> str:
+    async def analyze_food(self, image_bytes: bytes, user_comment: str = "") -> str:
         base64_image = base64.b64encode(image_bytes).decode('utf-8')
         
         # Загружаем промпт из YAML (поддерживает hot reload)
         prompt = get_prompt("nutrition.food_analysis_prompt")
+        
+        # Добавляем текущее время для определения meal_type
+        user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
+        now = pendulum.now(user_tz)
+        prompt += f"\n\nТЕКУЩЕЕ ВРЕМЯ: {now.format('HH:mm')} (учитывай при определении meal_type)"
+        
+        # Добавляем контекст от пользователя
+        if user_comment:
+            prompt += f"\n\nДОПОЛНИТЕЛЬНЫЙ КОНТЕКСТ ОТ ПОЛЬЗОВАТЕЛЯ: '{user_comment}'. Учти это при расчете."
 
         try:
             response = await self.client.chat.completions.create(

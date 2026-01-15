@@ -261,7 +261,8 @@ async def handle_photo(message: types.Message):
         file_content = await bot.download_file(file.file_path)
         
         # 1. Анализ Vision
-        analysis_json = await nutritionist.analyze_food(file_content.read())
+        user_caption = message.caption or ""
+        analysis_json = await nutritionist.analyze_food(file_content.read(), user_caption)
         analysis = json.loads(analysis_json)
         
         dish_name = analysis.get('dish_name', 'Неизвестное блюдо')
@@ -276,7 +277,8 @@ async def handle_photo(message: types.Message):
             "calories": calories,
             "protein": analysis.get('protein', 0),
             "fat": analysis.get('fat', 0),
-            "carbs": analysis.get('carbs', 0)
+            "carbs": analysis.get('carbs', 0),
+            "meal_type": analysis.get('meal_type', 'unknown')
         }
         PENDING_NUTRITION_LOGS[message.from_user.id] = nutrition_data
         
