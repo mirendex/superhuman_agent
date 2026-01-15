@@ -250,6 +250,29 @@ async def handle_nutrition_callbacks(callback: CallbackQuery):
             await callback.message.edit_reply_markup(reply_markup=None)
             await callback.message.answer(f"✅ Записано: {data['food_item_name']}")
 
+@dp.message(F.document)
+async def handle_token_upload(message: types.Message):
+    """Обработчик загрузки token.json/credentials.json через Telegram."""
+    # Проверка имени файла
+    if message.document.file_name not in ["token.json", "credentials.json"]:
+        await message.answer("⚠️ Я принимаю только файлы 'token.json' или 'credentials.json' для авторизации.")
+        return
+
+    # Скачиваем файл
+    file_id = message.document.file_id
+    file = await bot.get_file(file_id)
+    file_path = file.file_path
+    
+    destination = message.document.file_name  # Сохраняем в корень (token.json)
+    await bot.download_file(file_path, destination)
+    
+    # Сбрасываем кэш авторизации
+    from src.infrastructure.google_auth import GoogleAuthService
+    GoogleAuthService.invalidate_credentials()
+    
+    await message.answer(f"✅ Файл <b>{destination}</b> получен и сохранен! Попробуй выполнить команду, требующую Google API.")
+
+
 @dp.message(F.photo)
 async def handle_photo(message: types.Message):
     msg = await message.answer("📸 <i>Анализирую блюдо...</i>")

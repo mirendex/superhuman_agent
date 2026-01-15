@@ -117,7 +117,12 @@ class GoogleAuthService:
                     cls._remove_token_file()
                     return cls._authenticate(scopes)
             else:
-                # Запускаем OAuth flow для новой авторизации
+                # В продакшене не запускаем браузер — просим загрузить token.json через Telegram
+                if os.getenv("ENV") == "PRODUCTION":
+                    logger.error("❌ Token not found or invalid. Please upload token.json via Telegram bot.")
+                    return None
+                
+                # Локально можно оставить старую логику для удобства разработки
                 creds = cls._run_oauth_flow(scopes)
             
             # Сохраняем обновленный/новый токен
