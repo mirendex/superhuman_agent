@@ -604,16 +604,17 @@ class GoogleFitManager:
         now = pendulum.now(tz=self.user_tz)
         hour = now.hour
         
-        if 5 <= hour < 11:
-            return "breakfast"  # Завтрак: 05:00 - 10:59
-        elif 11 <= hour < 15:
-            return "lunch"      # Обед: 11:00 - 14:59
-        elif 15 <= hour < 18:
-            return "snack"      # Дневной перекус: 15:00 - 17:59
-        elif 18 <= hour < 22:
-            return "dinner"     # Ужин: 18:00 - 21:59
+        # Обновленная логика (расширенный обед)
+        if 4 <= hour < 12:
+            return "breakfast"  # Завтрак: 04:00 - 11:59
+        elif 12 <= hour < 17:
+            return "lunch"      # Обед: 12:00 - 16:59 (Включает 13:00)
+        elif 17 <= hour < 22:
+            return "dinner"     # Ужин: 17:00 - 21:59
+        elif 22 <= hour or hour < 4:
+            return "snack"      # Ночной перекус
         else:
-            return "snack"      # Ночной/вечерний перекус: 22:00 - 04:59
+            return "snack"
 
     def log_nutrition(self, args: dict):
         try:
@@ -631,7 +632,7 @@ class GoogleFitManager:
                 "carbs.total": float(data.carbs)
             }
             
-            # Автоопределение типа приёма пищи, если не указан или unknown
+            # Автоопределение типа приёма пищи
             meal_type = data.meal_type
             if meal_type == "unknown" or not meal_type:
                 meal_type = self._detect_meal_type()
@@ -675,7 +676,7 @@ class GoogleFitManager:
             return (
                 f"✅ <b>Записано в Google Fit</b>\n\n"
                 f"🍽 <b>{data.food_item_name}</b>\n"
-                f"📍 {meal_display}\n\n"
+                f"📍 {meal_display} (Авто: {meal_type})\n\n"
                 f"📊 <b>КБЖУ:</b>\n"
                 f"• 🔥 Калории: <b>{data.calories}</b> ккал\n"
                 f"• 🥩 Белки: <b>{data.protein}</b> г\n"
