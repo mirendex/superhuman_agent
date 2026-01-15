@@ -1,11 +1,37 @@
 import asyncio
 import json
 import os
-from src.agents.core_agent import LifeOSAgent
 from openai import AsyncOpenAI
 
-# Инициализация
-agent = LifeOSAgent()
+# Импортируем классы агента и инфраструктуры
+from src.agents.core_agent import LifeOSAgent
+from src.agents.strategist import StrategistAgent
+from src.agents.health_coach import HealthCoachAgent
+from src.database.memory import AgentMemory
+from src.infrastructure.container import init_container
+
+# --- НАСТРОЙКА ОКРУЖЕНИЯ ---
+
+# 1. Инициализируем глобальный контейнер
+container = init_container()
+
+# 2. Создаем и регистрируем зависимости
+# Используем реальные классы, так как это E2E/Integration тест
+memory = AgentMemory()
+strategist = StrategistAgent()
+health_coach = HealthCoachAgent()
+
+container.register_memory(memory)
+container.register_strategist(strategist)
+container.register_health_coach(health_coach)
+
+# Для тестов можно зарегистрировать фиктивного бота или пропустить, 
+# если инструменты бота не вызываются в тестовом наборе.
+# container.register_user("TEST_USER_ID", "UTC")
+
+# 3. Инициализируем агента с контейнером
+agent = LifeOSAgent(container=container)
+
 judge_client = AsyncOpenAI(
     api_key=os.getenv("OPENROUTER_API_KEY"), 
     base_url="https://openrouter.ai/api/v1"
@@ -14,12 +40,15 @@ judge_client = AsyncOpenAI(
 async def evaluate_case(test_case):
     print(f"Running Test {test_case['id']}...")
     
-    # 1. Запуск агента
+    # Запуск агента
     # Агент выполняет логику, вызывает мок-тулы и возвращает финальный ответ
-    response = await agent.run(test_case['input'])
+    try:
+        response = await agent.run(test_case['input'])
+    except Exception as e:
+        response = f"Agent Error: {str(e)}"
+        print(f"❌ Error in agent execution: {e}")
     
-    # 2. Формирование промпта для Судьи (LLM-as-a-Judge)
-    # ОБНОВЛЕННЫЙ ПРОМПТ: Учим судью понимать контекст действий
+    # Формирование промпта для Судьи (LLM-as-a-Judge)
     judge_prompt = f"""
     You are a QA Engineer evaluating an AI Agent.
     
@@ -57,7 +86,12 @@ async def evaluate_case(test_case):
 
 async def main():
     # Загружаем датасет
-    with open("tests/evaluation/golden_dataset.json", "r", encoding="utf-8") as f:
+    dataset_path = "tests/evaluation/golden_dataset.json"
+    if not os.path.exists(dataset_path):
+        print(f"Dataset not found at {dataset_path}")
+        exit(1)
+
+    with open(dataset_path, "r", encoding="utf-8") as f:
         dataset = json.load(f)
     
     results = []
