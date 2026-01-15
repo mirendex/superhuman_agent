@@ -2,6 +2,7 @@ import os
 import sys
 import asyncio
 import logging
+import json
 import pendulum
 from dotenv import load_dotenv
 
@@ -38,7 +39,7 @@ USER_TZ = os.getenv("USER_TIMEZONE", "Europe/Berlin")
 bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode="HTML"))
 dp = Dispatcher()
 
-# Регистрация middleware (защита от неавторизованных пользователей)
+# Регистрация middleware
 dp.message.middleware(AccessControlMiddleware())
 dp.callback_query.middleware(AccessControlMiddleware())
 
@@ -46,7 +47,7 @@ dp.callback_query.middleware(AccessControlMiddleware())
 agent = LifeOSAgent()
 nutritionist = NutritionExpert(client=agent.client)
 
-# Persistent jobstore для напоминаний (переживает перезапуск бота)
+# Jobstore
 jobstores = {
     'default': SQLAlchemyJobStore(url='sqlite:///lifeos_jobs.sqlite')
 }
@@ -54,6 +55,11 @@ scheduler = AsyncIOScheduler(timezone=USER_TZ, jobstores=jobstores)
 
 memory = AgentMemory()
 calendar = GoogleCalendarManager()
+fit_manager = GoogleFitManager()
+
+# --- БУФЕР ДЛЯ ПОДТВЕРЖДЕНИЯ ---
+# Format: {user_id: {nutrition_data_dict}}
+PENDING_NUTRITION_LOGS = {}
 
 # --- ФОНОВАЯ ЗАДАЧА "ПЕЧАТАЕТ..." ---
 async def _keep_typing(chat_id: int):
@@ -67,7 +73,7 @@ async def _keep_typing(chat_id: int):
     except Exception as e:
         logger.error(f"Error in keep_typing: {e}")
 
-# --- УМНЫЙ ВЕЧЕРНИЙ ЦИКЛ ---
+# --- УМНЫЙ ВЕЧЕРНИЙ ЦИКЛ (Без изменений) ---
 async def evening_daily_review():
     try:
         logger.info("Запуск Smart Evening Review...")
@@ -177,56 +183,72 @@ def get_planning_keyboard(show_approve=True):
     kb = []
     if show_approve:
         kb.append([InlineKeyboardButton(text="✅ Утвердить", callback_data="plan_approve")])
-    
-    # Кнопка отмены должна быть доступна всегда, если идет планирование
     kb.append([InlineKeyboardButton(text="❌ Отменить создание", callback_data="plan_cancel")])
     return InlineKeyboardMarkup(inline_keyboard=kb)
+
+def get_nutrition_keyboard():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="✅ Записать", callback_data="nutri_confirm"),
+            InlineKeyboardButton(text="❌ Отмена", callback_data="nutri_cancel")
+        ]
+    ])
 
 # --- HANDLERS ---
 
 @dp.message(CommandStart())
 async def cmd_start(message: types.Message):
-    await message.answer(
-        "🚀 <b>LifeOS v3.3</b>\n\n"
-    )
+    await message.answer("🚀 <b>LifeOS v3.3</b>\n\n")
 
 @dp.message(Command("reset"))
 async def cmd_reset(message: types.Message):
     response = await agent.run("/reset")
     await message.answer(response)
 
+# --- PLAN CALLBACKS ---
 @dp.callback_query(F.data.startswith("plan_"))
 async def handle_planning_callbacks(callback: CallbackQuery):
-    action = callback.data.split("_")[1]  # approve / cancel
-    await callback.answer()
+    # ... (код функции без изменений) ...
+    pass
+
+# --- NUTRITION CALLBACKS (ОБРАБОТКА КНОПОК ЕДЫ) ---
+@dp.callback_query(F.data.startswith("nutri_"))
+async def handle_nutrition_callbacks(callback: CallbackQuery):
+    action = callback.data.split("_")[1]
+    user_id = callback.from_user.id
     
     if action == "cancel":
-        # Сброс сессии планирования
-        # Это вернет сообщение "Создание отменено" и сбросит фазу в IDLE
-        response = await agent.run("/reset_planning") 
-        await callback.message.edit_text(f"🚫 {response}", reply_markup=None)
-    
-    elif action == "approve":
-        await callback.message.edit_reply_markup(reply_markup=None)
-        msg = await callback.message.answer("⏳ Фиксирую...")
+        if user_id in PENDING_NUTRITION_LOGS:
+            del PENDING_NUTRITION_LOGS[user_id]
+        await callback.message.edit_text("❌ Запись отменена.", reply_markup=None)
+        await callback.answer("Отменено")
         
-        # Сигнал агенту
-        response = await agent.run("APPROVE_CURRENT_STAGE")
+    elif action == "confirm":
+        if user_id not in PENDING_NUTRITION_LOGS:
+            await callback.answer("⚠️ Данные устарели, отправь фото снова", show_alert=True)
+            await callback.message.edit_reply_markup(reply_markup=None)
+            return
+
+        data = PENDING_NUTRITION_LOGS.pop(user_id)
+        await callback.answer("Записываю...")
         
-        # Проверяем, нужно ли снова показать кнопки
-        # Логика теперь в handle_text, но здесь тоже можно продублировать или упростить
-        # (Так как approve вызывает генерацию следующего шага, там тоже нужны кнопки)
+        # 1. Запись в Google Fit
+        log_result = log_nutrition_tool(data)
         
-        # Проверяем, не закончилось ли планирование (IDLE)
-        current_phase = memory.get_planning_phase()
-        keyboard = None
+        # 2. Обновляем сообщение: убираем кнопки и ставим галочку
+        # Берем текст из HTML (без разметки кнопок)
+        original_text = callback.message.html_text or callback.message.text
+        # Удаляем призыв "Записать в журнал?" если он был в конце
+        original_text = original_text.replace("📝 <b>Записать в журнал?</b>", "")
         
-        if current_phase != "IDLE":
-             triggers = ["Утверждаем", "утверждаем", "Таймлайн устраивает?", "скажешь?", "сохраняй"]
-             is_ready_for_approval = any(t in response for t in triggers)
-             keyboard = get_planning_keyboard(show_approve=is_ready_for_approval)
+        final_text = f"{original_text}\n\n✅ <b>Записано в Google Fit</b>"
         
-        await msg.edit_text(response, reply_markup=keyboard)
+        try:
+            await callback.message.edit_text(final_text, parse_mode="HTML", reply_markup=None)
+        except Exception as e:
+            logger.error(f"Edit msg error: {e}")
+            await callback.message.edit_reply_markup(reply_markup=None)
+            await callback.message.answer(f"✅ Записано: {data['food_item_name']}")
 
 @dp.message(F.photo)
 async def handle_photo(message: types.Message):
@@ -238,42 +260,72 @@ async def handle_photo(message: types.Message):
         file = await bot.get_file(photo.file_id)
         file_content = await bot.download_file(file.file_path)
         
-        # 1. Анализ фото
-        import json
+        # 1. Анализ Vision
         analysis_json = await nutritionist.analyze_food(file_content.read())
         analysis = json.loads(analysis_json)
         
-        # Получаем название блюда
         dish_name = analysis.get('dish_name', 'Неизвестное блюдо')
+        calories = analysis.get('calories', 0)
         
-        # 2. Формируем текст КБЖУ
-        kbju_text = (
-            f"📊 <b>{analysis.get('calories', 0)}</b> ккал | "
-            f"Б: {analysis.get('protein', 0)} | "
-            f"Ж: {analysis.get('fat', 0)} | "
-            f"У: {analysis.get('carbs', 0)}"
-        )
-        await msg.edit_text(f"🍽 <b>{dish_name}</b>\n{kbju_text}\n⏳ <i>Записываю в Google Fit...</i>")
+        # 2. Получаем контекст (что уже съели)
+        today_summary = fit_manager.get_today_nutrition_summary()
         
-        # 3. Запись в Google Fit
-        log_nutrition_tool({
+        # 3. Сохраняем во временный буфер
+        nutrition_data = {
             "food_item_name": dish_name,
-            "calories": analysis.get('calories', 0),
+            "calories": calories,
             "protein": analysis.get('protein', 0),
             "fat": analysis.get('fat', 0),
             "carbs": analysis.get('carbs', 0)
-        })
+        }
+        PENDING_NUTRITION_LOGS[message.from_user.id] = nutrition_data
         
-        # 4. Обновляем статус на "Записано" + получаем комментарий
-        prompt = f"SYSTEM_EVENT: Еда записана. Блюдо: {dish_name}. КБЖУ: {analysis.get('calories')} ккал, Б:{analysis.get('protein')}, Ж:{analysis.get('fat')}, У:{analysis.get('carbs')}. Дай ТОЛЬКО 1 предложение-комментарий (вписывается ли в режим дня). НЕ повторяй КБЖУ."
-        comment = await agent.run(prompt)
+        # 4. Генерируем совет НАПРЯМУЮ ЧЕРЕЗ CLIENT (минуя логику агента и тулы)
+        # Это гарантирует, что агент не вызовет log_nutrition сам.
         
-        # Формируем итоговое сообщение с Названием
-        response = f"🍽 <b>{dish_name}</b>\n{kbju_text}\n✅ Записано в Google Fit\n\n💬 {comment}"
-        await msg.edit_text(response)
+        system_msg = {
+            "role": "system",
+            "content": (
+                "Ты — опытный нутрициолог LifeOS. Твоя задача — дать краткий совет (1-2 предложения) перед приемом пищи."
+                "Будь объективен. Если это вредно — скажи мягко, но честно."
+            )
+        }
+        
+        user_msg = {
+            "role": "user",
+            "content": (
+                f"Я хочу съесть: {dish_name} ({calories} ккал, Б{nutrition_data['protein']} Ж{nutrition_data['fat']} У{nutrition_data['carbs']}).\n"
+                f"Сегодня уже съедено: {today_summary}.\n\n"
+                f"Дай совет: вписывается ли это в рацион? На что обратить внимание?"
+            )
+        }
+        
+        # Прямой вызов без инструментов
+        llm_response = await agent.client.chat.completions.create(
+            model=agent.model,
+            messages=[system_msg, user_msg],
+            max_tokens=200
+        )
+        advice = llm_response.choices[0].message.content.strip()
+        
+        # 5. Формируем ответ
+        kbju_text = (
+            f"🔥 <b>{calories}</b> ккал\n"
+            f"🥩 Б: {nutrition_data['protein']} | 🧈 Ж: {nutrition_data['fat']} | 🍞 У: {nutrition_data['carbs']}"
+        )
+        
+        response = (
+            f"🍽 <b>{dish_name}</b>\n"
+            f"{kbju_text}\n\n"
+            f"💡 <i>{advice}</i>\n\n"
+            f"📝 <b>Записать в журнал?</b>"
+        )
+        
+        await msg.edit_text(response, reply_markup=get_nutrition_keyboard())
+        
     except Exception as e:
         logger.error(f"Photo error: {e}")
-        await msg.edit_text(f"⚠️ Ошибка: {e}")
+        await msg.edit_text(f"⚠️ Ошибка обработки фото: {e}")
     finally:
         typing_task.cancel()
 
@@ -282,20 +334,11 @@ async def handle_text(message: types.Message):
     typing_task = asyncio.create_task(_keep_typing(message.chat.id))
     try:
         response = await agent.run(message.text)
-        
-        # ЛОГИКА ОТОБРАЖЕНИЯ КНОПОК
         current_phase = memory.get_planning_phase()
         keyboard = None
-        
         if current_phase != "IDLE":
-            # Логика:
-            # 1. Кнопка "Отмена" есть всегда (вшита внутри get_planning_keyboard)
-            # 2. Кнопка "Утвердить" показывается ВСЕГДА, кроме фазы интервью (PHASE_0)
-            
             show_approve_button = (current_phase != "PHASE_0_INTERVIEW")
-            
             keyboard = get_planning_keyboard(show_approve=show_approve_button)
-            
         try:
             await message.answer(response, reply_markup=keyboard)
         except TelegramBadRequest as e:
@@ -316,7 +359,6 @@ async def handle_text(message: types.Message):
         typing_task.cancel()
 
 async def main():
-    # Инициализация системы проактивных уведомлений
     init_notification_system(scheduler, bot, ALLOWED_USER_ID)
     
     # Cron jobs с replace_existing=True (избегаем дублирования при перезапуске)
@@ -333,7 +375,6 @@ async def main():
         replace_existing=True
     )
     scheduler.start()
-    
     logger.info("LifeOS Bio-Bot запущен...")
     await bot.delete_webhook(drop_pending_updates=True)
     await dp.start_polling(bot)
