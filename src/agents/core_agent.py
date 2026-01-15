@@ -55,8 +55,12 @@ from src.tools.notification_tools import (
 # ==========================================
 # ОПРЕДЕЛЕНИЕ ИНСТРУМЕНТОВ (TOOLS SCHEMAS)
 # ==========================================
+# Инструменты разбиты на категории для динамической подгрузки.
+# Это экономит токены: вместо отправки всех 20+ инструментов,
+# отправляем только релевантные для текущего intent.
 
-IDLE_TOOLS = [
+# --- БАЗОВЫЕ ИНСТРУМЕНТЫ (всегда доступны) ---
+BASE_TOOLS = [
     {
         "type": "function", 
         "function": {
@@ -72,6 +76,37 @@ IDLE_TOOLS = [
             }
         }
     },
+    {
+        "type": "function", 
+        "function": {
+            "name": "save_user_fact", 
+            "description": "Запомнить важный контекст (предпочтения, факты).", 
+            "parameters": {
+                "type": "object", 
+                "properties": {
+                    "fact_text": {"type": "string"}, 
+                    "category": {"type": "string", "enum": ["health", "preferences", "work", "goals", "general"]}
+                }, 
+                "required": ["fact_text", "category"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_knowledge_base",
+            "description": "Посмотреть список всех сохраненных фактов и их ID.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        }
+    },
+]
+
+# --- ИНСТРУМЕНТЫ КАЛЕНДАРЯ ---
+CALENDAR_TOOLS = [
     {
         "type": "function",
         "function": {
@@ -209,63 +244,10 @@ IDLE_TOOLS = [
             }
         }
     },
-    {
-        "type": "function", 
-        "function": {
-            "name": "save_user_fact", 
-            "description": "Запомнить важный контекст (предпочтения, факты).", 
-            "parameters": {
-                "type": "object", 
-                "properties": {
-                    "fact_text": {"type": "string"}, 
-                    "category": {"type": "string", "enum": ["health", "preferences", "work", "goals", "general"]}
-                }, 
-                "required": ["fact_text", "category"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_knowledge_base",
-            "description": "Посмотреть список всех сохраненных фактов и их ID.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": []
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "manage_memory",
-            "description": "Удалить или изменить факт о пользователе.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "enum": ["delete", "edit"]},
-                    "fact_id": {"type": "integer"},
-                    "new_text": {"type": "string", "description": "Только для action='edit'"}
-                },
-                "required": ["action", "fact_id"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "forget_topic",
-            "description": "ПОЛНОЕ УДАЛЕНИЕ знаний о теме (если пользователь передумал заниматься чем-то).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "topic": {"type": "string"}
-                },
-                "required": ["topic"]
-            }
-        }
-    },
+]
+
+# --- ИНСТРУМЕНТЫ ЗДОРОВЬЯ ---
+HEALTH_TOOLS = [
     {
         "type": "function",
         "function": {
@@ -314,35 +296,10 @@ IDLE_TOOLS = [
             }
         }
     },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_current_strategy_json",
-            "description": "Прочитать структуру текущей долгосрочной цели.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": []
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "update_strategy",
-            "description": "Изменить долгосрочный план.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "new_roadmap_json": {"type": "string"}
-                },
-                "required": ["new_roadmap_json"]
-            }
-        }
-    },
-    # ==========================================
-    # GOOGLE TASKS (ЗАДАЧИ)
-    # ==========================================
+]
+
+# --- ИНСТРУМЕНТЫ ЗАДАЧ (Google Tasks) ---
+TASKS_TOOLS = [
     {
         "type": "function",
         "function": {
@@ -424,9 +381,10 @@ IDLE_TOOLS = [
             }
         }
     },
-    # ==========================================
-    # ПРОАКТИВНЫЕ НАПОМИНАНИЯ
-    # ==========================================
+]
+
+# --- ИНСТРУМЕНТЫ НАПОМИНАНИЙ ---
+NOTIFICATIONS_TOOLS = [
     {
         "type": "function",
         "function": {
@@ -470,8 +428,137 @@ IDLE_TOOLS = [
                 "required": ["job_id"]
             }
         }
-    }
+    },
 ]
+
+# --- ИНСТРУМЕНТЫ СТРАТЕГИИ ---
+STRATEGY_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_current_strategy_json",
+            "description": "Прочитать структуру текущей долгосрочной цели.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_strategy",
+            "description": "Изменить долгосрочный план.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "new_roadmap_json": {"type": "string"}
+                },
+                "required": ["new_roadmap_json"]
+            }
+        }
+    },
+]
+
+# --- ИНСТРУМЕНТЫ ПАМЯТИ (расширенные) ---
+MEMORY_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "manage_memory",
+            "description": "Удалить или изменить факт о пользователе.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["delete", "edit"]},
+                    "fact_id": {"type": "integer"},
+                    "new_text": {"type": "string", "description": "Только для action='edit'"}
+                },
+                "required": ["action", "fact_id"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "forget_topic",
+            "description": "ПОЛНОЕ УДАЛЕНИЕ знаний о теме (если пользователь передумал заниматься чем-то).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "topic": {"type": "string"}
+                },
+                "required": ["topic"]
+            }
+        }
+    },
+]
+
+
+def get_tools_for_intent(intent: str) -> list:
+    """
+    Динамически собирает список инструментов на основе intent.
+    
+    Это экономит ~60-70% токенов на описание инструментов:
+    - Вместо ~4000 токенов (все 20+ инструментов)
+    - Отправляем ~1200-1500 токенов (BASE + 1 категория)
+    
+    Args:
+        intent: Классифицированный intent пользователя
+        
+    Returns:
+        Список инструментов для данного intent
+    """
+    # Базовые инструменты всегда доступны
+    tools = BASE_TOOLS.copy()
+    
+    # Добавляем специфические инструменты по intent
+    if intent in ("CALENDAR", "COMMAND"):
+        # Календарь — самый частый кейс, включаем полностью
+        tools.extend(CALENDAR_TOOLS)
+        tools.extend(TASKS_TOOLS)  # Задачи часто связаны с календарём
+        
+    elif intent == "HEALTH":
+        tools.extend(HEALTH_TOOLS)
+        
+    elif intent == "TASKS":
+        tools.extend(TASKS_TOOLS)
+        tools.extend(CALENDAR_TOOLS[:2])  # Только просмотр и поиск слотов
+        
+    elif intent == "NOTIFICATIONS":
+        tools.extend(NOTIFICATIONS_TOOLS)
+        
+    elif intent == "STRATEGY_UPDATE":
+        tools.extend(STRATEGY_TOOLS)
+        tools.extend(CALENDAR_TOOLS[:2])  # Для контекста
+        
+    elif intent == "MEMORY":
+        tools.extend(MEMORY_TOOLS)
+        
+    elif intent == "CHAT":
+        # Для простого чата — минимальный набор
+        # Но добавим возможность сохранить факт (уже в BASE)
+        pass
+        
+    else:
+        # Fallback: COMMAND или неизвестный intent — даём календарь + задачи
+        tools.extend(CALENDAR_TOOLS)
+        tools.extend(TASKS_TOOLS)
+    
+    return tools
+
+
+# Для обратной совместимости (если где-то используется IDLE_TOOLS напрямую)
+IDLE_TOOLS = (
+    BASE_TOOLS + 
+    CALENDAR_TOOLS + 
+    HEALTH_TOOLS + 
+    TASKS_TOOLS + 
+    NOTIFICATIONS_TOOLS + 
+    STRATEGY_TOOLS + 
+    MEMORY_TOOLS
+)
 
 # ==========================================
 # ОСНОВНОЙ АГЕНТ
@@ -695,7 +782,7 @@ class LifeOSAgent:
             
         # 3. Обработка системных событий
         if user_text.startswith("SYSTEM_EVENT:"):
-            return await self._handle_chat_mode(user_text, report_progress)
+            return await self._handle_chat_mode(user_text, report_progress, intent="CALENDAR")
         
         # 4. Классификация намерения и определение фазы
         intent = await self._classify_intent(user_text)
@@ -721,15 +808,23 @@ class LifeOSAgent:
             extra_instruction = "\n\nSYSTEM ENFORCEMENT: Пользователь меняет долгосрочные планы. Вызови update_strategy и почисти память от черновиков."
         
         return self.security.sanitize_output(
-            await self._handle_chat_mode(user_text + extra_instruction, report_progress)
+            await self._handle_chat_mode(user_text + extra_instruction, report_progress, intent=intent)
         )
 
     async def _handle_chat_mode(
         self, 
         user_text: str, 
-        report_progress: Optional[Callable[[str, str], Awaitable[None]]] = None
+        report_progress: Optional[Callable[[str, str], Awaitable[None]]] = None,
+        intent: str = "CALENDAR"
     ) -> str:
-        """Режим 'Умного помощника' с доступом к инструментам."""
+        """
+        Режим 'Умного помощника' с доступом к инструментам.
+        
+        Args:
+            user_text: Текст пользователя
+            report_progress: Callback для прогресса
+            intent: Классифицированный intent для динамической загрузки инструментов
+        """
         context_str = await self._construct_context()
         
         # Загружаем системный промпт из YAML
@@ -738,6 +833,11 @@ class LifeOSAgent:
         messages = [
             {"role": "system", "content": system_prompt},
         ] + await self.memory.get_recent_history(10) + [{"role": "user", "content": user_text}]
+        
+        # 💡 Динамическая загрузка инструментов на основе intent
+        # Экономит ~60-70% токенов на описание инструментов
+        tools = get_tools_for_intent(intent)
+        logger.info(f"Intent: {intent} -> загружено {len(tools)} инструментов (вместо {len(IDLE_TOOLS)})")
 
         turn_count = 0
         max_turns = 10
@@ -745,7 +845,7 @@ class LifeOSAgent:
         while turn_count < max_turns:
             try:
                 response = await self._safe_api_call(
-                    model=self.model, messages=messages, tools=IDLE_TOOLS, tool_choice="auto"
+                    model=self.model, messages=messages, tools=tools, tool_choice="auto"
                 )
             except Exception as e: return f"⚠️ Error: {e}"
 
