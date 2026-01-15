@@ -3,54 +3,25 @@ import json
 import re
 import html
 import pendulum
-from typing import Optional, Callable, Awaitable
+from typing import Optional, Callable, Awaitable, TYPE_CHECKING
 from bs4 import BeautifulSoup, NavigableString
 from openai import AsyncOpenAI, APIConnectionError, RateLimitError
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 
 from src.infrastructure.telemetry import logger, trace_span
 from src.infrastructure.security import SecurityGuardrails
-from src.infrastructure.container import get_container
-from src.agents.health_coach import HealthCoachAgent
-from src.agents.strategist import StrategistAgent
+from src.infrastructure.container import get_container, ServiceContainer
 from src.prompts import get_prompt
-from src.tools.calendar_tools import (
-    list_calendar_events_tool, 
-    create_calendar_event_tool,
-    update_calendar_event_tool,
-    delete_calendar_event_tool,
-    batch_update_schedule_tool,
-    shift_day_schedule_tool,
-    resolve_overlaps_tool, 
-    GoogleCalendarManager,
-    find_calendar_slots_tool,
-    get_calendar_density_tool,
-    # Tasks API
-    list_tasks_tool,
-    create_task_tool,
-    update_task_tool,
-    delete_task_tool,
-    complete_task_tool,
-    list_task_lists_tool
-)
-from src.tools.planning_tools import (
-    get_current_strategy_json_tool,
-    update_strategy_tool
-)
-from src.tools.profile_tools import (
-    save_user_fact_tool,
-    get_knowledge_base_tool,
-    manage_memory_tool,
-    forget_topic_tool
-)
-from src.tools.health_tools import get_health_data_tool, log_nutrition_tool
-from src.tools.notification_tools import (
-    schedule_notification_tool,
-    list_scheduled_notifications_tool,
-    cancel_notification_tool
-)
+from src.tools.calendar_tools import GoogleCalendarManager
+from src.tools.executor import ToolExecutor
 
-# AgentMemory импортируется лениво в property методах
+# Используем Protocol для type hints - избегаем циклических импортов
+if TYPE_CHECKING:
+    from src.protocols import (
+        MemoryProtocol,
+        HealthCoachProtocol,
+        StrategistProtocol,
+    )
 
 # ==========================================
 # ОПРЕДЕЛЕНИЕ ИНСТРУМЕНТОВ (TOOLS SCHEMAS)
@@ -565,6 +536,13 @@ IDLE_TOOLS = (
 # ==========================================
 
 class LifeOSAgent:
+    """
+    Основной агент LifeOS.
+    
+    Принимает зависимости через ServiceContainer. Не создаёт их самостоятельно.
+    Если зависимости не внедрены - падает с понятной ошибкой.
+    """
+    
     # Токен-ориентированное управление историей
     # Агрессивные лимиты для экономии токенов
     CONTEXT_WINDOW_TOKENS = 32_000  # Консервативный лимит для избежания "тупления"
@@ -573,14 +551,23 @@ class LifeOSAgent:
     RESERVED_TOKENS_FOR_RESPONSE = 4_000  # Резерв для ответа модели
     MAX_HISTORY_MESSAGES = 10  # Жёсткий лимит (было 15)
     
-    def __init__(self, container=None):
+    def __init__(self, container: ServiceContainer):
         """
         Инициализация агента.
         
         Args:
-            container: ServiceContainer с зависимостями. 
-                       Если None, будет использован глобальный контейнер.
+            container: ServiceContainer с зависимостями. ОБЯЗАТЕЛЕН.
+            
+        Raises:
+            ValueError: Если container не передан.
         """
+        if container is None:
+            raise ValueError(
+                "LifeOSAgent requires a ServiceContainer. "
+                "Pass container=init_container() from main.py."
+            )
+        
+        self._container = container
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
         self.model = "google/gemini-3-flash-preview"
         self.client = AsyncOpenAI(
@@ -589,68 +576,51 @@ class LifeOSAgent:
             default_headers={"HTTP-Referer": "https://github.com/LifeOS", "X-Title": "LifeOS Agent"}
         )
         
-        # Получаем зависимости из контейнера или создаём локально
-        self._container = container
-        
-        # Для обратной совместимости: если контейнер не передан, 
-        # создаём локальные экземпляры (но используем их как fallback)
-        self._local_memory = None
-        self._local_health_coach = None
-        self._local_strategist = None
-        
         self.calendar_manager = GoogleCalendarManager()
         self.security = SecurityGuardrails()
+        
+        # ToolExecutor для выполнения инструментов
+        # Инициализируется лениво при первом вызове (после полной инициализации контейнера)
+        self._tool_executor: Optional[ToolExecutor] = None
     
     @property
-    def memory(self):
-        """Получает memory из контейнера или создаёт локально."""
-        if self._container:
-            try:
-                return self._container.memory
-            except RuntimeError:
-                pass
-        # Fallback: попробовать глобальный контейнер
-        try:
-            return get_container().memory
-        except RuntimeError:
-            pass
-        # Fallback: создать локальный экземпляр
-        if self._local_memory is None:
-            from src.database.memory import AgentMemory
-            self._local_memory = AgentMemory()
-        return self._local_memory
+    def memory(self) -> "MemoryProtocol":
+        """
+        Возвращает Memory из контейнера.
+        
+        Raises:
+            RuntimeError: Если Memory не зарегистрирован в контейнере.
+        """
+        return self._container.memory
     
     @property
-    def health_coach(self):
-        """Получает health_coach из контейнера или создаёт локально."""
-        if self._container:
-            try:
-                return self._container.health_coach
-            except RuntimeError:
-                pass
-        try:
-            return get_container().health_coach
-        except RuntimeError:
-            pass
-        if self._local_health_coach is None:
-            self._local_health_coach = HealthCoachAgent()
-        return self._local_health_coach
+    def health_coach(self) -> "HealthCoachProtocol":
+        """
+        Возвращает HealthCoach из контейнера.
+        
+        Raises:
+            RuntimeError: Если HealthCoach не зарегистрирован в контейнере.
+        """
+        return self._container.health_coach
     
     @property
-    def strategist(self):
-        """Получает strategist из контейнера или создаёт локально."""
-        if self._container:
-            try:
-                return self._container.strategist
-            except RuntimeError:
-                pass
-        try:
-            return get_container().strategist
-        except RuntimeError:
-            pass
-        if self._local_strategist is None:
-            self._local_strategist = StrategistAgent()
-        return self._local_strategist
+    def strategist(self) -> "StrategistProtocol":
+        """
+        Возвращает Strategist из контейнера.
+        
+        Raises:
+            RuntimeError: Если Strategist не зарегистрирован в контейнере.
+        """
+        return self._container.strategist
+    
+    @property
+    def tool_executor(self) -> ToolExecutor:
+        """
+        Возвращает ToolExecutor (создаётся лениво при первом обращении).
+        """
+        if self._tool_executor is None:
+            self._tool_executor = ToolExecutor(health_coach=self.health_coach)
+        return self._tool_executor
 
     @retry(
         retry=retry_if_exception_type((APIConnectionError, RateLimitError)), 
@@ -872,85 +842,35 @@ class LifeOSAgent:
                     res = "Circuit Breaker Blocked: Too many requests."
                 else:
                     args = json.loads(tool.function.arguments)
-                    logger.info(f"Tool Call: {fn_name}", extra={"props": args})
                     
-                    # 🔄 Прогресс-сообщения для разных инструментов
+                    # 🔄 Прогресс-сообщения через ToolExecutor
                     if report_progress:
-                        tool_messages = {
-                            "list_calendar_events": ("📅 Смотрю календарь...", "🔍"),
-                            "create_calendar_event": ("➕ Создаю событие...", "📝"),
-                            "update_calendar_event": ("✏️ Обновляю событие...", "🔄"),
-                            "delete_calendar_event": ("🗑️ Удаляю событие...", "❌"),
-                            "batch_update_schedule": ("📦 Пакетное обновление...", "⚡"),
-                            "shift_day_schedule": ("⏰ Сдвигаю расписание...", "🕒"),
-                            "find_calendar_slots": ("🔎 Ищу свободное время...", "📅"),
-                            "get_health_data": ("📊 Получаю данные здоровья...", "❤️"),
-                            "log_nutrition": ("🍽️ Записываю питание...", "🍎"),
-                            "save_user_fact": ("🧠 Запоминаю информацию...", "💾"),
-                            "get_knowledge_base": ("📚 Ищу в базе знаний...", "🔍"),
-                            "list_tasks": ("✅ Загружаю задачи...", "📝"),
-                            "create_task": ("➕ Создаю задачу...", "✅"),
-                            "update_task": ("✏️ Обновляю задачу...", "🔄"),
-                            "schedule_notification": ("🔔 Создаю напоминание...", "⏰"),
-                            "consult_health_specialist": ("🧑‍⚕️ Консультируюсь со специалистом...", "🏥"),
-                            "get_current_strategy_json": ("🎯 Загружаю стратегию...", "📊"),
-                            "update_strategy": ("🎯 Обновляю стратегию...", "🚀"),
-                        }
-                        if fn_name in tool_messages:
-                            msg, emoji = tool_messages[fn_name]
+                        progress_msg = self.tool_executor.get_progress_message(fn_name)
+                        if progress_msg:
+                            msg, emoji = progress_msg
                             await report_progress(msg, emoji)
                     
-                    try:
-                        if fn_name == "list_calendar_events": res = await list_calendar_events_tool(args)
-                        elif fn_name == "create_calendar_event": res = str(await create_calendar_event_tool(args))
-                        elif fn_name == "update_calendar_event": res = await update_calendar_event_tool(args)
-                        elif fn_name == "delete_calendar_event": res = await delete_calendar_event_tool(args)
-                        elif fn_name == "batch_update_schedule": res = await batch_update_schedule_tool(args)
-                        elif fn_name == "shift_day_schedule": res = await shift_day_schedule_tool(args)
-                        elif fn_name == "resolve_overlaps": res = await resolve_overlaps_tool(args)
-                        elif fn_name == "find_calendar_slots": res = await find_calendar_slots_tool(args)
-                        elif fn_name == "save_user_fact": res = await save_user_fact_tool(args)
-                        elif fn_name == "get_knowledge_base": res = get_knowledge_base_tool(args)
-                        elif fn_name == "manage_memory": res = await manage_memory_tool(args)
-                        elif fn_name == "forget_topic": res = await forget_topic_tool(args)
-                        elif fn_name == "get_health_data": res = str(await get_health_data_tool(args))
-                        elif fn_name == "log_nutrition": 
-                            nutrition_result = await log_nutrition_tool(args)
-                            res = nutrition_result
-                            # Добавляем инструкцию для краткого комментария
-                            messages.append({"role": "tool", "tool_call_id": tool.id, "name": fn_name, "content": str(res)})
-                            messages.append({
-                                "role": "system", 
-                                "content": "Еда записана. Дай ТОЛЬКО 1 предложение-комментарий (вписывается ли в режим дня). КБЖУ уже показано — НЕ ПОВТОРЯЙ."
-                            })
-                            try:
-                                final_resp = await self._safe_api_call(
-                                    model=self.model, messages=messages, max_tokens=100
-                                )
-                                comment = final_resp.choices[0].message.content.strip()
-                            except:
-                                comment = ""
-                            full_response = f"{nutrition_result}\n\n💬 {comment}" if comment else nutrition_result
-                            await self.memory.add_message({"role": "assistant", "content": full_response})
-                            return self._sanitize_html(full_response)
-                        elif fn_name == "consult_health_specialist": 
-                            res = await self.health_coach.run_consultation(args.get("query"), "")
-                        elif fn_name == "get_current_strategy_json": res = get_current_strategy_json_tool(args)
-                        elif fn_name == "update_strategy": res = update_strategy_tool(args)
-                        # Google Tasks
-                        elif fn_name == "list_tasks": res = await list_tasks_tool(args)
-                        elif fn_name == "create_task": res = await create_task_tool(args)
-                        elif fn_name == "update_task": res = await update_task_tool(args)
-                        elif fn_name == "delete_task": res = await delete_task_tool(args)
-                        elif fn_name == "complete_task": res = await complete_task_tool(args)
-                        # Notifications
-                        elif fn_name == "schedule_notification": res = await schedule_notification_tool(args)
-                        elif fn_name == "list_notifications": res = list_scheduled_notifications_tool(args)
-                        elif fn_name == "cancel_notification": res = cancel_notification_tool(args)
-                        else: res = f"Unknown Tool: {fn_name}"
-                    except Exception as e: 
-                        logger.error(f"Tool Execution Error ({fn_name}): {e}")
-                        res = f"Error executing {fn_name}: {e}"
+                    # ✨ Выполнение через ToolExecutor (вместо громоздкого if/elif)
+                    exec_result = await self.tool_executor.execute(fn_name, args)
+                    res = exec_result.result
+                    
+                    # Специальная обработка для log_nutrition (требует короткий комментарий)
+                    if exec_result.requires_short_response:
+                        messages.append({"role": "tool", "tool_call_id": tool.id, "name": fn_name, "content": str(res)})
+                        messages.append({
+                            "role": "system", 
+                            "content": exec_result.short_response_prompt or ""
+                        })
+                        try:
+                            final_resp = await self._safe_api_call(
+                                model=self.model, messages=messages, max_tokens=100
+                            )
+                            comment = final_resp.choices[0].message.content.strip()
+                        except:
+                            comment = ""
+                        full_response = f"{res}\n\n💬 {comment}" if comment else res
+                        await self.memory.add_message({"role": "assistant", "content": full_response})
+                        return self._sanitize_html(full_response)
                 
                 messages.append({"role": "tool", "tool_call_id": tool.id, "name": fn_name, "content": str(res)})
             
