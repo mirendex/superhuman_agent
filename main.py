@@ -318,7 +318,7 @@ async def main():
     # Cron jobs с replace_existing=True (избегаем дублирования при перезапуске)
     scheduler.add_job(
         evening_daily_review, 
-        CronTrigger(hour=13, minute=56), 
+        CronTrigger(hour=22, minute=30), 
         id="daily_review",
         replace_existing=True
     )
