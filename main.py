@@ -267,6 +267,7 @@ async def handle_photo(message: types.Message):
         
         dish_name = analysis.get('dish_name', 'Неизвестное блюдо')
         calories = analysis.get('calories', 0)
+        portion_grams = analysis.get('portion_grams', 0)
         
         # 2. Получаем контекст (что уже съели)
         today_summary = fit_manager.get_today_nutrition_summary()
@@ -312,8 +313,9 @@ async def handle_photo(message: types.Message):
         
         # 5. Формируем ответ
         kbju_text = (
+            f"⚖️ <b>{portion_grams}</b> г\n"
             f"🔥 <b>{calories}</b> ккал\n"
-            f"🥩 Б: {nutrition_data['protein']} | 🧈 Ж: {nutrition_data['fat']} | 🍞 У: {nutrition_data['carbs']}"
+            f"🥩 Б: {nutrition_data['protein']}г | 🧈 Ж: {nutrition_data['fat']}г | 🍞 У: {nutrition_data['carbs']}г"
         )
         
         response = (
