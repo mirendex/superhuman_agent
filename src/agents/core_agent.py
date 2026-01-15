@@ -2,6 +2,7 @@ import os
 import json
 import re
 import html
+import asyncio
 import pendulum
 from typing import Optional, Callable, Awaitable, TYPE_CHECKING
 from bs4 import BeautifulSoup, NavigableString
@@ -553,6 +554,10 @@ class LifeOSAgent:
     RESERVED_TOKENS_FOR_RESPONSE = 4_000  # Резерв для ответа модели
     MAX_HISTORY_MESSAGES = 10  # Жёсткий лимит (было 15)
     
+    # Фоновое сжатие истории
+    _compression_lock: asyncio.Lock = None  # Инициализируется в __init__
+    _compression_task: Optional[asyncio.Task] = None
+    
     def __init__(self, container: ServiceContainer):
         """
         Инициализация агента.
@@ -584,6 +589,11 @@ class LifeOSAgent:
         # ToolExecutor для выполнения инструментов
         # Инициализируется лениво при первом вызове (после полной инициализации контейнера)
         self._tool_executor: Optional[ToolExecutor] = None
+        
+        # Фоновое сжатие истории (не блокирует ответ пользователю)
+        self._compression_lock = asyncio.Lock()
+        self._compression_task: Optional[asyncio.Task] = None
+        self._compression_needed = False  # Флаг: нужно ли сжатие после ответа
     
     @property
     def memory(self) -> "MemoryProtocol":
@@ -623,6 +633,88 @@ class LifeOSAgent:
         if self._tool_executor is None:
             self._tool_executor = ToolExecutor(health_coach=self.health_coach)
         return self._tool_executor
+
+    # ==========================================
+    # ФОНОВОЕ СЖАТИЕ ИСТОРИИ (Background Compression)
+    # ==========================================
+    
+    async def _check_compression_needed(self) -> None:
+        """
+        Быстрая проверка нужно ли сжатие (не блокирует).
+        Только устанавливает флаг - сжатие запускается отдельно.
+        """
+        try:
+            message_count = await self.memory.get_message_count()
+            if message_count >= self.MAX_HISTORY_MESSAGES:
+                self._compression_needed = True
+                logger.info(f"📊 История: {message_count} сообщений — сжатие запланировано (фоновое)")
+                return
+            
+            # Проверка по токенам (быстрая операция)
+            history_tokens = await self.memory.count_history_tokens()
+            max_history_tokens = int(
+                (self.CONTEXT_WINDOW_TOKENS - self.RESERVED_TOKENS_FOR_RESPONSE) 
+                * self.TOKEN_COMPRESSION_THRESHOLD
+            )
+            
+            if history_tokens >= max_history_tokens:
+                self._compression_needed = True
+                logger.info(f"📊 История: {history_tokens:,} токенов (лимит: {max_history_tokens:,}) — сжатие запланировано (фоновое)")
+        except Exception as e:
+            logger.warning(f"Ошибка проверки сжатия: {e}")
+    
+    async def schedule_background_compression(self) -> None:
+        """
+        Запускает сжатие истории в фоновом режиме.
+        Вызывать ПОСЛЕ отправки ответа пользователю.
+        
+        Особенности:
+        - Не блокирует основной поток
+        - Использует lock для предотвращения параллельных сжатий
+        - Логирует результат
+        """
+        if not self._compression_needed:
+            return
+        
+        # Сбрасываем флаг сразу
+        self._compression_needed = False
+        
+        # Если уже есть активная задача сжатия — не запускаем новую
+        if self._compression_task and not self._compression_task.done():
+            logger.debug("Сжатие уже выполняется, пропускаем")
+            return
+        
+        # Запускаем фоновую задачу
+        self._compression_task = asyncio.create_task(
+            self._do_background_compression(),
+            name="history_compression"
+        )
+    
+    async def _do_background_compression(self) -> None:
+        """
+        Выполняет сжатие истории (внутренний метод).
+        Использует lock для thread-safety.
+        """
+        async with self._compression_lock:
+            try:
+                logger.info("🗜️ Запуск фонового сжатия истории...")
+                start_time = asyncio.get_event_loop().time()
+                
+                success = await self.memory.compress_history(
+                    llm_client=self.client,
+                    model=self.model,
+                    keep_recent=self.HISTORY_KEEP_RECENT
+                )
+                
+                elapsed = asyncio.get_event_loop().time() - start_time
+                
+                if success:
+                    logger.info(f"✅ Фоновое сжатие завершено за {elapsed:.1f}с")
+                else:
+                    logger.debug(f"Сжатие не требуется (мало сообщений)")
+                    
+            except Exception as e:
+                logger.warning(f"❌ Ошибка фонового сжатия: {e}")
 
     @retry(
         retry=retry_if_exception_type((APIConnectionError, RateLimitError)), 
@@ -702,40 +794,9 @@ class LifeOSAgent:
             "timestamp": pendulum.now().to_iso8601_string()
         })
         
-        # 0a. Жёсткий лимит на количество сообщений (для стабильности)
-        message_count = await self.memory.get_message_count()
-        if message_count >= self.MAX_HISTORY_MESSAGES:
-            logger.info(
-                f"📊 Много сообщений ({message_count}). Принудительное сжатие..."
-            )
-            try:
-                await self.memory.compress_history(
-                    llm_client=self.client,
-                    model=self.model,
-                    keep_recent=self.HISTORY_KEEP_RECENT
-                )
-            except Exception as e:
-                logger.warning(f"Сжатие истории не удалось: {e}")
-        
-        # 0b. Автоматическое сжатие истории (по токенам)
-        history_tokens = await self.memory.count_history_tokens()
-        max_history_tokens = int(
-            (self.CONTEXT_WINDOW_TOKENS - self.RESERVED_TOKENS_FOR_RESPONSE) 
-            * self.TOKEN_COMPRESSION_THRESHOLD
-        )
-        
-        if history_tokens >= max_history_tokens:
-            logger.info(
-                f"📊 История: {history_tokens:,} токенов (лимит: {max_history_tokens:,}). Сжимаем..."
-            )
-            try:
-                await self.memory.compress_history(
-                    llm_client=self.client,
-                    model=self.model,
-                    keep_recent=self.HISTORY_KEEP_RECENT
-                )
-            except Exception as e:
-                logger.warning(f"Сжатие истории не удалось: {e}")
+        # 0a. Проверяем нужно ли фоновое сжатие (БЕЗ БЛОКИРОВКИ)
+        # Сжатие будет выполнено ПОСЛЕ ответа пользователю через schedule_background_compression()
+        await self._check_compression_needed()
         
         # 1. Проверка безопасности
         if not self.security.check_input_safety(user_text):

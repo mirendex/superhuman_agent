@@ -590,6 +590,10 @@ async def handle_text(message: types.Message):
                     await message.answer(plain_text, parse_mode=None, reply_markup=keyboard)
                 else:
                     raise
+        
+        # 🔄 Фоновое сжатие истории (ПОСЛЕ ответа пользователю)
+        # Не блокирует UX - выполняется асинхронно
+        asyncio.create_task(agent.schedule_background_compression())
                     
     except Exception as e:
         logger.error(f"Text error: {e}")
