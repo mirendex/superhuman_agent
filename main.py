@@ -18,7 +18,7 @@ from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 
 from src.agents.core_agent import LifeOSAgent
 from src.tools.nutrition_tools import NutritionExpert
-from src.tools.calendar_tools import GoogleCalendarManager
+from src.tools.calendar_tools import GoogleCalendarManager, GoogleTasksManager
 from src.tools.notification_tools import init_notification_system
 from src.database.memory import AgentMemory
 from src.tools.health_tools import get_health_data_tool, GoogleFitManager, log_nutrition_tool
@@ -70,47 +70,91 @@ async def _keep_typing(chat_id: int):
 # --- УМНЫЙ ВЕЧЕРНИЙ ЦИКЛ ---
 async def evening_daily_review():
     try:
-        logger.info("Запуск evening_daily_review...")
+        logger.info("Запуск Smart Evening Review...")
         
         now = pendulum.now(USER_TZ)
         today_str = now.to_date_string()
         tomorrow_str = now.add(days=1).to_date_string()
         
         fit_manager = GoogleFitManager()
+        tasks_manager = GoogleTasksManager()
+        
+        # 1. СБОР ФИЗИОЛОГИИ (5 метрик)
+        # А. Сон (самое важное)
+        sleep_raw = fit_manager.get_last_night_sleep()  # "😴 5ч 30мин..."
+        sleep_hours = 0
+        if "ч" in sleep_raw:
+            try:
+                # Простой парсинг: ищем число перед "ч"
+                parts = sleep_raw.split("ч")
+                # Берем последнее слово в части ПЕРЕД "ч" (это число часов)
+                sleep_hours = int(parts[0].split()[-1])
+            except:
+                sleep_hours = 7  # Fallback если формат странный
+        
+        # Б. Пульс
+        recovery_text = fit_manager.get_recovery_status()
+        
+        # В. Питание (КБЖУ за сегодня)
+        nutrition_summary = fit_manager.get_today_nutrition_summary()
+        
+        # Г. Активность
         steps_data = get_health_data_tool({"metric_type": "steps", "date": "today"})
         
-        now_ts = int(now.timestamp() * 1000)
-        start_day_ts = int(now.start_of('day').timestamp() * 1000)
-        active_cals = fit_manager.get_calories_expended(start_day_ts, now_ts)
+        # 2. РАСЧЕТ "BODY BATTERY" (Приоритет: Сон -> Пульс)
+        battery_status = "🔋 NORMAL"
+        battery_advice = ""
         
-        recovery_raw = fit_manager.get_recovery_status()
-        if "|" in recovery_raw:
-            recovery_text, energy_tag, advice = recovery_raw.split("|")
-        else:
-            recovery_text, energy_tag, advice = recovery_raw, "UNKNOWN", ""
+        if sleep_hours < 5:
+            battery_status = "🪫 CRITICAL LOW"
+            battery_advice = "Критический недосып. Завтра только самое важное. Спать СЕЙЧАС."
+        elif sleep_hours < 6.5:
+            battery_status = "🔋 LOW CHARGE"
+            battery_advice = "Дефицит сна. Снизь когнитивную нагрузку."
+        elif "повышен" in recovery_text:  # Смотрим текст из health_tools
+            battery_status = "⚠️ STRESSED"
+            battery_advice = "Сон в норме, но пульс высокий. Организм борется со стрессом или болезнью."
+        elif "ниже нормы" in recovery_text:
+            battery_status = "⚡ HIGH CHARGE"
+            battery_advice = "Отличное восстановление. Можно брать сложные задачи."
 
+        # 3. СБОР ЗАДАЧ И КАЛЕНДАРЯ
         today_calendar = calendar.list_events(today_str, days=1) 
         tomorrow_calendar = calendar.list_events(tomorrow_str, days=1)
+        
+        # Список незавершенных задач
+        pending_tasks = tasks_manager.list_tasks({"show_completed": False})
+        
         active_goal = memory.get_active_goals_context()
         
+        # 4. ФОРМИРОВАНИЕ ПРОМПТА (Executive Assistant Mode)
         prompt = (
-            f"SYSTEM_EVENT: Evening Bio-Review.\n\n"
-            f"🏥 **БИОМЕТРИЯ (Galaxy Watch)**:\n"
-            f"- {recovery_text}\n"
-            f"- {advice}\n"
-            f"- Активность: {steps_data} ({active_cals} активных ккал)\n\n"
-            f"🎯 ЦЕЛИ ПОЛЬЗОВАТЕЛЯ: {active_goal}\n"
-            f"📅 РАСПИСАНИЕ:\n"
-            f"- Было сегодня: {today_calendar}\n"
-            f"- План на завтра: {tomorrow_calendar}\n\n"
-            f"ТВОЯ ЗАДАЧА (АВТО-КОРРЕКЦИЯ):\n"
-            f"1. **Анализ Энергии:** Если Low Energy -> СНИЖАЙ нагрузку на завтра.\n"
-            f"2. **Долги:** Если в расписании остались невыполненные задачи, предложи перенести.\n"
-            f"3. **Итог:** Подведи итог дня.\n"
+            f"SYSTEM_EVENT: Evening Executive Briefing.\n\n"
+            f"🏥 **ФИЗИОЛОГИЯ СЕГОДНЯ**:\n"
+            f"• Статус системы: {battery_status}\n"
+            f"• Совет алгоритма: {battery_advice}\n"
+            f"• 💤 Сон: {sleep_raw}\n"
+            f"• ❤️ {recovery_text}\n"
+            f"• 🍽 Питание: {nutrition_summary}\n"
+            f"• 👣 Активность: {steps_data}\n\n"
+            f"📋 **ПРОДУКТИВНОСТЬ**:\n"
+            f"• Календарь (прошло): {today_calendar}\n"
+            f"• ⚠️ ЗАДАЧИ (Backlog): \n{pending_tasks}\n\n"
+            f"🔮 **ПЛАН НА ЗАВТРА ({tomorrow_str})**:\n"
+            f"{tomorrow_calendar}\n\n"
+            f"🎯 КОНТЕКСТ ЦЕЛЕЙ: {active_goal}\n\n"
+            f"👑 **ТВОЯ ЗАДАЧА (Executive Assistant)**:\n"
+            f"Подведи итоги и жестко оптимизируй завтрашний день. НЕ ЗАДАВАЙ ВОПРОСОВ.\n"
+            f"Структура ответа:\n"
+            f"1. **Анализ Дня (Кратко)**: Свяжи еду, сон и активность. (Например: 'Мало спал, но хорошо ел' или 'Много шагов, нужен отдых').\n"
+            f"2. **Вердикт по Энергии**: Повтори статус ({battery_status}) и скажи, как это влияет на планы.\n"
+            f"3. **Зачистка Хвостов**: Посмотри на Backlog. Напиши конкретно: 'Задачу X переносим на завтра на утро', 'Задачу Y удаляем/в долгий ящик'.\n"
+            f"4. **Оптимизация Завтра**: Найди конфликты или окна в календаре завтра. Если статус LOW — предложи отменить встречу. Если HIGH — добавь спорт/задачу.\n"
+            f"5. **Логистика**: 1-2 пункта подготовки (собрать сумку, разморозить еду, поставить будильник).\n"
         )
         
         response = await agent.run(prompt)
-        await bot.send_message(ALLOWED_USER_ID, f"🌙 <b>Вечерний Био-Брифинг</b>\n\n{response}")
+        await bot.send_message(ALLOWED_USER_ID, f"🌙 <b>Вечерний Штаб</b>\n\n{response}")
         
     except Exception as e:
         logger.error(f"Ошибка в evening_daily_review: {e}")
@@ -143,9 +187,7 @@ def get_planning_keyboard(show_approve=True):
 @dp.message(CommandStart())
 async def cmd_start(message: types.Message):
     await message.answer(
-        "🚀 <b>LifeOS v3.2 (Strategy Update)</b>\n\n"
-        "• <b>Auto-Health:</b> Сам считаю BMI и выбираю режим (Набор/Сушка/Норма).\n"
-        "• <b>Интерактив:</b> Кнопки подтверждения при планировании."
+        "🚀 <b>LifeOS v3.3</b>\n\n"
     )
 
 @dp.message(Command("reset"))
@@ -276,7 +318,7 @@ async def main():
     # Cron jobs с replace_existing=True (избегаем дублирования при перезапуске)
     scheduler.add_job(
         evening_daily_review, 
-        CronTrigger(hour=22, minute=30), 
+        CronTrigger(hour=13, minute=56), 
         id="daily_review",
         replace_existing=True
     )

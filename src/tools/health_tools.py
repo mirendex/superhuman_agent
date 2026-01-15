@@ -81,8 +81,8 @@ class GoogleFitManager:
 
     def get_recovery_status(self) -> str:
         """
-        Анализирует восстановление на основе ИСТИННОГО Пульса Покоя (RHR).
-        Ищет минимальный средний пульс за часовые отрезки (чтобы исключить тренировки).
+        Возвращает пульс покоя (RHR) и математический тренд.
+        ВЫВОДЫ о состоянии энергии делает Main loop или LLM, сопоставляя это со сном.
         """
         try:
             now = pendulum.now(tz=self.user_tz)
@@ -91,10 +91,10 @@ class GoogleFitManager:
             end_ms = int(now.timestamp() * 1000)
             start_ms = int(now.subtract(hours=24).timestamp() * 1000)
             
-            # 2. Запрашиваем данные по часам (bucketByTime)
+            # 2. Запрашиваем данные
             body = {
                 "aggregateBy": [{"dataTypeName": "com.google.heart_rate.bpm"}],
-                "bucketByTime": {"durationMillis": 3600000}, # Разбивка по 1 часу
+                "bucketByTime": {"durationMillis": 3600000}, 
                 "startTimeMillis": start_ms,
                 "endTimeMillis": end_ms
             }
@@ -105,34 +105,30 @@ class GoogleFitManager:
             for bucket in response.get('bucket', []):
                 for dataset in bucket.get('dataset', []):
                     for point in dataset.get('point', []):
-                        # Берем среднее значение за этот час
                         if 'fpVal' in point['value'][0]:
                             hourly_averages.append(point['value'][0]['fpVal'])
             
             if not hourly_averages:
-                return "Данных о пульсе недостаточно."
+                return "Нет данных о пульсе."
 
-            # 3. Находим МИНИМАЛЬНЫЙ часовой пульс (это и есть наш RHR/Resting HR)
-            # Мы отбрасываем высокие значения (тренировки), оставляем момент покоя
+            # 3. Находим мин. пульс (RHR)
             resting_hr_today = min(hourly_averages)
-            
-            # 4. Сравниваем с "нормой" (жестко зададим 65 или можно вычислить среднее за месяц)
-            # В идеале нужно хранить baseline в памяти, но пока возьмем консервативную оценку 60-70.
             baseline = 65.0 
             
             diff = resting_hr_today - baseline
             
-            status = f"❤️ Пульс покоя (min за 24ч): {int(resting_hr_today)} уд/мин."
+            # Возвращаем нейтральный статус с трендом
+            trend_emoji = "➡️"
+            trend_text = "в норме"
             
-            # Логика оценки стала мягче и точнее
-            if diff > 10: # Если пульс покоя > 75
-                return f"{status}|LOW_ENERGY|⚠️ ПУЛЬС ПОКОЯ ВЫСОКИЙ (+{int(diff)}). Организм не отдыхает."
-            elif diff > 5:
-                return f"{status}|NORMAL_ENERGY|В пределах нормы, но чуть выше обычного."
+            if diff > 5: 
+                trend_emoji = "📈"
+                trend_text = f"повышен на {int(diff)}"
             elif diff < -5:
-                return f"{status}|HIGH_ENERGY|⚡️ Отличная форма! Пульс покоя низкий."
-            else:
-                return f"{status}|NORMAL_ENERGY|✅ Полный порядок."
+                trend_emoji = "📉"
+                trend_text = f"ниже нормы на {int(abs(diff))}"
+                
+            return f"Пульс покоя: {int(resting_hr_today)} ({trend_emoji} {trend_text})"
                 
         except Exception as e:
             return f"Ошибка анализа RHR: {e}"
@@ -324,6 +320,75 @@ class GoogleFitManager:
         except Exception as e:
             logger.error(f"Avg Sleep Error: {e}")
             return "Ошибка расчета сна"
+
+    def get_last_night_sleep(self) -> str:
+        """Получает данные о сне прошлой ночью (для вечернего отчёта)."""
+        try:
+            now = pendulum.now(tz=self.user_tz)
+            
+            # Ищем сон с 18:00 вчера до 14:00 сегодня (покрывает ночной сон)
+            start_search = int(now.subtract(days=1).at(18, 0, 0).timestamp() * 1000)
+            end_search = int(now.at(14, 0, 0).timestamp() * 1000)
+            
+            body = {
+                "aggregateBy": [{"dataTypeName": "com.google.sleep.segment"}],
+                "startTimeMillis": start_search,
+                "endTimeMillis": end_search
+            }
+            
+            response = self.service.users().dataset().aggregate(userId="me", body=body).execute()
+            
+            total_sleep_min = 0
+            deep_sleep_min = 0
+            rem_sleep_min = 0
+            light_sleep_min = 0
+            
+            # Типы сна: 2 (Sleep/Generic), 4 (Light), 5 (Deep), 6 (REM)
+            for bucket in response.get('bucket', []):
+                for dataset in bucket.get('dataset', []):
+                    for point in dataset.get('point', []):
+                        sleep_type = point['value'][0]['intVal']
+                        start_t = int(point['startTimeNanos'])
+                        end_t = int(point['endTimeNanos'])
+                        duration_min = (end_t - start_t) / 1e9 / 60
+                        
+                        if sleep_type == 5:  # Deep
+                            deep_sleep_min += duration_min
+                            total_sleep_min += duration_min
+                        elif sleep_type == 6:  # REM
+                            rem_sleep_min += duration_min
+                            total_sleep_min += duration_min
+                        elif sleep_type == 4:  # Light
+                            light_sleep_min += duration_min
+                            total_sleep_min += duration_min
+                        elif sleep_type == 2:  # Generic sleep
+                            total_sleep_min += duration_min
+            
+            if total_sleep_min < 60:  # Меньше часа — считаем что нет данных
+                return "😴 Нет данных о сне прошлой ночью"
+            
+            hours = int(total_sleep_min // 60)
+            minutes = int(total_sleep_min % 60)
+            
+            # Формируем детальный отчёт если есть фазы
+            if deep_sleep_min > 0 or rem_sleep_min > 0:
+                deep_h = int(deep_sleep_min // 60)
+                deep_m = int(deep_sleep_min % 60)
+                rem_h = int(rem_sleep_min // 60)
+                rem_m = int(rem_sleep_min % 60)
+                
+                quality = "😊 Хорошо" if deep_sleep_min >= 60 else "😐 Мало глубокого сна"
+                
+                return (
+                    f"😴 {hours}ч {minutes}мин "
+                    f"(Глубокий: {deep_h}ч{deep_m}м, REM: {rem_h}ч{rem_m}м) — {quality}"
+                )
+            else:
+                return f"😴 {hours}ч {minutes}мин"
+                
+        except Exception as e:
+            logger.error(f"Last Night Sleep Error: {e}")
+            return "Ошибка получения данных о сне"
 
     # --- INTERNAL HELPERS ---
 
@@ -620,6 +685,64 @@ class GoogleFitManager:
         except Exception as e:
             logger.error(f"Fit Write Error: {e}")
             return f"Ошибка записи еды: {e}"
+
+    def get_today_nutrition_summary(self) -> str:
+        """Суммирует нутриенты за сегодня из Google Fit."""
+        try:
+            now = pendulum.now(tz=self.user_tz)
+            start_ms = int(now.start_of('day').timestamp() * 1000)
+            end_ms = int(now.end_of('day').timestamp() * 1000)
+            
+            body = {
+                "aggregateBy": [{"dataTypeName": "com.google.nutrition"}],
+                "startTimeMillis": start_ms,
+                "endTimeMillis": end_ms
+            }
+            
+            response = self.service.users().dataset().aggregate(userId="me", body=body).execute()
+            
+            # Инициализация счётчиков
+            total_calories = 0.0
+            total_protein = 0.0
+            total_fat = 0.0
+            total_carbs = 0.0
+            meals_count = 0
+            
+            for bucket in response.get('bucket', []):
+                for dataset in bucket.get('dataset', []):
+                    for point in dataset.get('point', []):
+                        meals_count += 1
+                        values = point.get('value', [])
+                        
+                        # Первый value — это mapVal с нутриентами
+                        if values and 'mapVal' in values[0]:
+                            for nutrient in values[0]['mapVal']:
+                                key = nutrient.get('key', '')
+                                fp_val = nutrient.get('value', {}).get('fpVal', 0.0)
+                                
+                                if key == 'calories':
+                                    total_calories += fp_val
+                                elif key == 'protein':
+                                    total_protein += fp_val
+                                elif key == 'fat.total':
+                                    total_fat += fp_val
+                                elif key == 'carbs.total':
+                                    total_carbs += fp_val
+            
+            if meals_count == 0:
+                return "🍽 Нет записей о питании за сегодня."
+            
+            return (
+                f"🍽 Питание ({meals_count} приёмов): "
+                f"🔥 {int(total_calories)} ккал | "
+                f"🥩 Б: {int(total_protein)}г | "
+                f"🧈 Ж: {int(total_fat)}г | "
+                f"🍞 У: {int(total_carbs)}г"
+            )
+            
+        except Exception as e:
+            logger.error(f"Nutrition Summary Error: {e}")
+            return f"Ошибка получения данных питания: {e}"
 
 # --- TOOL WRAPPERS ---
 def get_health_data_tool(args): return GoogleFitManager().get_data(args)

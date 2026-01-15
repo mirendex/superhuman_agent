@@ -33,6 +33,7 @@ class GoogleAuthService:
         'https://www.googleapis.com/auth/calendar.events',
         'https://www.googleapis.com/auth/fitness.activity.read',
         'https://www.googleapis.com/auth/fitness.sleep.read',
+        'https://www.googleapis.com/auth/fitness.nutrition.read',
         'https://www.googleapis.com/auth/fitness.nutrition.write',
         'https://www.googleapis.com/auth/fitness.heart_rate.read',
         'https://www.googleapis.com/auth/fitness.body.read',
