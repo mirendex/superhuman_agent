@@ -116,37 +116,35 @@ async def main():
     finally:
         print("🧹 Cleaning up resources...")
         
-        # 1. Закрываем известные клиенты
-        try:
-            await memory.engine.dispose()
+        # 1. Попытка закрыть соединения
+        try: await memory.engine.dispose()
         except: pass
             
-        try:
-            await agent.client.close()
+        try: await agent.client.close()
         except: pass
             
-        try:
-            await judge_client.close()
+        try: await judge_client.close()
         except: pass
 
-        # Попытка закрыть health_coach если есть доступ к клиенту
         if hasattr(health_coach, 'client'):
-            try:
-                await health_coach.client.close()
+            try: await health_coach.client.close()
             except: pass
 
-        # 2. 🔥 FORCE KILL: Отменяем все оставшиеся задачи asyncio
-        # Это решает проблему зависания, если какой-то пул соединений остался открыт
-        tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
-        for task in tasks:
-            task.cancel()
-        
-        if tasks:
-            # Ждем отмены, игнорируя ошибки
+        # 2. 🔥 FORCE KILL (Ядерная опция)
+        # Отменяем все задачи asyncio
+        try:
+            tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+            for task in tasks:
+                task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+        except:
+            pass
             
         print("Done.")
-        sys.exit(exit_code)
+        sys.stdout.flush() # Сбрасываем буфер вывода
+        
+        # ВАЖНО: os._exit убивает процесс немедленно, не дожидаясь потоков-зомби (ChromaDB и т.д.)
+        os._exit(exit_code)
 
 if __name__ == "__main__":
     if sys.platform == 'win32':
