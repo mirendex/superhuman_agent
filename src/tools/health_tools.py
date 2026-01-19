@@ -773,4 +773,7 @@ class GoogleFitManager:
 
 # --- TOOL WRAPPERS ---
 async def get_health_data_tool(args): return await GoogleFitManager().get_data(args)
-async def log_nutrition_tool(args): return await GoogleFitManager().log_nutrition(args)
+
+async def log_nutrition_tool(args): 
+    """Async wrapper для записи питания в Google Fit."""
+    return await GoogleFitManager().log_nutrition(args)

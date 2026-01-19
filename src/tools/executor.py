@@ -21,7 +21,6 @@ from src.tools.calendar_tools import (
     delete_calendar_event_tool,
     batch_update_schedule_tool,
     shift_day_schedule_tool,
-    resolve_overlaps_tool,
     find_calendar_slots_tool,
     get_calendar_density_tool,
     # Tasks API
@@ -118,7 +117,6 @@ class ToolExecutor:
             "delete_calendar_event": self._wrap_async(delete_calendar_event_tool),
             "batch_update_schedule": self._wrap_async(batch_update_schedule_tool),
             "shift_day_schedule": self._wrap_async(shift_day_schedule_tool),
-            "resolve_overlaps": self._wrap_async(resolve_overlaps_tool),
             "find_calendar_slots": self._wrap_async(find_calendar_slots_tool),
             # Tasks
             "list_tasks": self._wrap_async(list_tasks_tool),

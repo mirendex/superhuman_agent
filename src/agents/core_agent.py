@@ -203,21 +203,6 @@ CALENDAR_TOOLS = [
             }
         }
     },
-    {
-        "type": "function",
-        "function": {
-            "name": "resolve_overlaps",
-            "description": "ПОЧИНИТЬ РАСПИСАНИЕ. Автоматически устраняет накладки.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "date": {"type": "string", "description": "YYYY-MM-DD"},
-                    "buffer_minutes": {"type": "integer", "description": "Желаемый отступ (по умолчанию 10)"}
-                },
-                "required": ["date"]
-            }
-        }
-    },
 ]
 
 # --- ИНСТРУМЕНТЫ ЗДОРОВЬЯ ---

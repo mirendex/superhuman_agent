@@ -524,23 +524,59 @@ class GoogleCalendarManager:
     # --- 4. ПРОЧИЕ ИНСТРУМЕНТЫ (UPDATE, DELETE, DENSITY) ---
 
     async def update_event(self, args: dict):
+        """Обновляет событие, СОХРАНЯЯ длительность при изменении времени."""
         try:
             data = UpdateEventSchema(**args)
+            
+            # 🔥 FIX: Сначала получаем текущее событие, чтобы сохранить длительность
+            get_request = self.service.events().get(calendarId='primary', eventId=data.event_id)
+            current_event = await self._execute_async(get_request)
+            
             patch_body = {}
-            if data.summary: patch_body['summary'] = data.summary
+            if data.summary: 
+                patch_body['summary'] = data.summary
             if data.color_category: 
                 patch_body['colorId'] = COLOR_MAP.get(data.color_category.lower(), "7")
             
             if data.start_time:
                 start_dt = self._parse_user_datetime(data.start_time)
                 patch_body['start'] = {'dateTime': start_dt.isoformat(), 'timeZone': self.user_tz}
+                
+                # Определяем новую длительность
                 if data.duration_minutes:
-                    end_dt = start_dt.add(minutes=data.duration_minutes)
-                    patch_body['end'] = {'dateTime': end_dt.isoformat(), 'timeZone': self.user_tz}
+                    # Явно указана новая длительность
+                    duration = data.duration_minutes
+                else:
+                    # 🔥 FIX: Сохраняем ТЕКУЩУЮ длительность события
+                    if 'dateTime' in current_event['start'] and 'dateTime' in current_event['end']:
+                        old_start = pendulum.parse(current_event['start']['dateTime'])
+                        old_end = pendulum.parse(current_event['end']['dateTime'])
+                        duration = old_end.diff(old_start).in_minutes()
+                    else:
+                        duration = 60  # Fallback: 1 час по умолчанию
+                
+                end_dt = start_dt.add(minutes=duration)
+                patch_body['end'] = {'dateTime': end_dt.isoformat(), 'timeZone': self.user_tz}
+            
+            elif data.duration_minutes:
+                # Только длительность изменилась, пересчитываем end на основе текущего start
+                if 'dateTime' in current_event['start']:
+                    current_start = pendulum.parse(current_event['start']['dateTime']).in_timezone(self.user_tz)
+                    new_end = current_start.add(minutes=data.duration_minutes)
+                    patch_body['end'] = {'dateTime': new_end.isoformat(), 'timeZone': self.user_tz}
             
             request = self.service.events().patch(calendarId='primary', eventId=data.event_id, body=patch_body)
             await self._execute_async(request)
-            return f"✅ Событие обновлено (ID {data.event_id[-4:]})"
+            
+            # Формируем информативный ответ
+            changes = []
+            if data.summary: changes.append(f"название: '{data.summary}'")
+            if data.start_time: changes.append(f"время: {start_dt.format('DD.MM HH:mm')}")
+            if data.duration_minutes: changes.append(f"длит.: {data.duration_minutes} мин")
+            if data.color_category: changes.append(f"категория: {data.color_category}")
+            
+            changes_str = ", ".join(changes) if changes else "параметры"
+            return f"✅ Событие обновлено ({changes_str})"
         except Exception as e:
             return f"Error update: {e}"
 
@@ -804,10 +840,32 @@ class GoogleTasksManager:
             return f"Ошибка получения задач: {e}"
 
     async def create_task(self, args: dict) -> str:
-        """Создает новую задачу."""
+        """Создает новую задачу с проверкой на дубликаты."""
         try:
             data = CreateTaskSchema(**args)
             task_list_id = await self._get_task_list_id(data.task_list_name)
+            
+            # 🔥 FIX: Проверка на дубликаты в списке задач
+            existing_request = self.service.tasks().list(
+                tasklist=task_list_id,
+                showCompleted=False,
+                showHidden=False
+            )
+            existing_result = await self._execute_async(existing_request)
+            existing_tasks = existing_result.get('items', [])
+            
+            # Проверяем похожие задачи (без учёта регистра)
+            new_title_lower = data.title.lower().strip()
+            for task in existing_tasks:
+                existing_title = task.get('title', '').lower().strip()
+                # Точное совпадение или очень похожее (одно содержит другое)
+                if existing_title == new_title_lower:
+                    return f"⚠️ Задача '<b>{task.get('title')}</b>' уже существует в списке. Дубликат не создан."
+                # Проверка на очень похожие (более 80% совпадения)
+                if len(existing_title) > 5 and len(new_title_lower) > 5:
+                    # Простая проверка: одна строка содержится в другой
+                    if existing_title in new_title_lower or new_title_lower in existing_title:
+                        return f"⚠️ Похожая задача '<b>{task.get('title')}</b>' уже есть. Дубликат не создан."
             
             task_body = {
                 'title': data.title,
