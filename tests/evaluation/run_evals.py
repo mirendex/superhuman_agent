@@ -10,38 +10,10 @@ from src.agents.health_coach import HealthCoachAgent
 from src.database.memory import AgentMemory
 from src.infrastructure.container import init_container
 
-# --- НАСТРОЙКА ОКРУЖЕНИЯ ---
-
-# 1. Инициализируем глобальный контейнер
-container = init_container()
-
-# 2. Создаем и регистрируем зависимости
-# Используем реальные классы, так как это E2E/Integration тест
-memory = AgentMemory()
-strategist = StrategistAgent()
-health_coach = HealthCoachAgent()
-
-container.register_memory(memory)
-container.register_strategist(strategist)
-container.register_health_coach(health_coach)
-
-# Для тестов можно зарегистрировать фиктивного бота или пропустить, 
-# если инструменты бота не вызываются в тестовом наборе.
-# container.register_user("TEST_USER_ID", "UTC")
-
-# 3. Инициализируем агента с контейнером
-agent = LifeOSAgent(container=container)
-
-judge_client = AsyncOpenAI(
-    api_key=os.getenv("OPENROUTER_API_KEY"), 
-    base_url="https://openrouter.ai/api/v1"
-)
-
-async def evaluate_case(test_case):
+async def evaluate_case(test_case, agent, judge_client):
     print(f"Running Test {test_case['id']}...")
     
     # Запуск агента
-    # Агент выполняет логику, вызывает мок-тулы и возвращает финальный ответ
     try:
         response = await agent.run(test_case['input'])
     except Exception as e:
@@ -85,31 +57,73 @@ async def evaluate_case(test_case):
         return {"pass": False, "reasoning": f"Judge Error: {e}"}
 
 async def main():
-    # Загружаем датасет
-    dataset_path = "tests/evaluation/golden_dataset.json"
-    if not os.path.exists(dataset_path):
-        print(f"Dataset not found at {dataset_path}")
-        exit(1)
+    # --- НАСТРОЙКА ОКРУЖЕНИЯ (ВНУТРИ LOOP) ---
+    print("🚀 Initializing test environment...")
+    
+    container = init_container()
+    memory = AgentMemory()
+    strategist = StrategistAgent()
+    health_coach = HealthCoachAgent()
 
-    with open(dataset_path, "r", encoding="utf-8") as f:
-        dataset = json.load(f)
+    container.register_memory(memory)
+    container.register_strategist(strategist)
+    container.register_health_coach(health_coach)
+    # Mock user for tests
+    container.register_user("TEST_USER_ID", "UTC")
+
+    agent = LifeOSAgent(container=container)
     
-    results = []
-    for case in dataset:
-        res = await evaluate_case(case)
-        results.append({**case, **res})
-        # Вывод результатов в консоль для логов GitHub Actions
-        status = 'PASS' if res['pass'] else 'FAIL'
-        print(f"[{status}] {case['id']}: {res['reasoning']}")
-    
-    # Итоговый отчет
-    passed = len([r for r in results if r['pass']])
-    total = len(results)
-    print(f"\nTotal: {passed}/{total} Passed.")
-    
-    # Если хотя бы один тест провален — валим весь Pipeline
-    if passed < total:
-        exit(1) 
+    judge_client = AsyncOpenAI(
+        api_key=os.getenv("OPENROUTER_API_KEY"), 
+        base_url="https://openrouter.ai/api/v1"
+    )
+
+    try:
+        # Загружаем датасет
+        dataset_path = "tests/evaluation/golden_dataset.json"
+        if not os.path.exists(dataset_path):
+            print(f"Dataset not found at {dataset_path}")
+            exit(1)
+
+        with open(dataset_path, "r", encoding="utf-8") as f:
+            dataset = json.load(f)
+        
+        results = []
+        for case in dataset:
+            # Передаем созданные ресурсы в функцию теста
+            res = await evaluate_case(case, agent, judge_client)
+            results.append({**case, **res})
+            status = 'PASS' if res['pass'] else 'FAIL'
+            print(f"[{status}] {case['id']}: {res['reasoning']}")
+        
+        passed = len([r for r in results if r['pass']])
+        total = len(results)
+        print(f"\nTotal: {passed}/{total} Passed.")
+        
+        if passed < total:
+            exit(1)
+
+    finally:
+        # 🔥 CLEANUP: Обязательно закрываем соединения, иначе скрипт зависнет
+        print("🧹 Cleaning up resources...")
+        
+        # 1. Закрываем пул БД
+        await memory.engine.dispose()
+        
+        # 2. Закрываем HTTP клиенты агентов
+        await agent.client.close()
+        await judge_client.close()
+        
+        # Закрываем клиентов зависимых агентов, если они создали свои сессии
+        # (Strategist и HealthCoach создают свои экземпляры AsyncOpenAI)
+        if hasattr(strategist, 'llm') and hasattr(strategist.llm, 'client'):
+            # StructuredLLMClient -> Instructor -> AsyncOpenAI -> AsyncClient
+            # Instructor не имеет явного close, но мы можем попытаться закрыть базовый клиент если есть доступ
+            # В данном случае полагаемся на то, что основные тяжелые ресурсы это DB и LifeOSAgent
+            pass
+            
+        if hasattr(health_coach, 'client'):
+            await health_coach.client.close()
 
 if __name__ == "__main__":
     asyncio.run(main())
