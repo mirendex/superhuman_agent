@@ -15,7 +15,7 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQu
 from aiogram.exceptions import TelegramBadRequest
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
-from apscheduler.triggers.date import DateTrigger  # <--- ДОБАВЛЕНО ДЛЯ ДИНАМИЧЕСКИХ ЗАДАЧ
+from apscheduler.triggers.date import DateTrigger
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 
 from src.infrastructure.container import init_container
@@ -552,47 +552,47 @@ async def handle_text(message: types.Message):
     finally:
         typing_task.cancel()
 
+# --- SHUTDOWN HOOK ---
+async def on_shutdown():
+    """
+    Корректное завершение работы при получении сигнала остановки.
+    """
+    logger.info("🛑 Остановка системы...")
+    if scheduler.running:
+        scheduler.shutdown(wait=False)
+    
+    # Закрываем клиенты агентов
+    if hasattr(agent, 'client'):
+        await agent.client.close()
+    
+    logger.info("✅ Services stopped.")
+
 async def main():
     init_notification_system(scheduler, bot, ALLOWED_USER_ID)
     
-    # 1. Вечерний обзор (22:30)
-    scheduler.add_job(
-        evening_daily_review, 
-        CronTrigger(hour=22, minute=30), 
-        id="daily_review",
-        replace_existing=True
-    )
-    # 2. Недельный обзор (Воскресенье 22:00)
-    scheduler.add_job(
-        weekly_review_job, 
-        CronTrigger(day_of_week='sun', hour=22, minute=0),
-        id="weekly_review",
-        replace_existing=True
-    )
-    # 3. 🆕 ПЛАНИРОВЩИК УТРЕННЕГО ПОДЪЕМА (04:00)
-    # Сам проверяет календарь и ставит таймер на нужное время (05:00-08:00)
-    scheduler.add_job(
-        plan_morning_motivation,
-        CronTrigger(hour=4, minute=0),
-        id="planner_morning",
-        replace_existing=True
-    )
+    # Планировщик
+    scheduler.add_job(evening_daily_review, CronTrigger(hour=22, minute=30), id="daily_review", replace_existing=True)
+    scheduler.add_job(weekly_review_job, CronTrigger(day_of_week='sun', hour=22, minute=0), id="weekly_review", replace_existing=True)
+    scheduler.add_job(plan_morning_motivation, CronTrigger(hour=4, minute=0), id="planner_morning", replace_existing=True)
     
     scheduler.start()
     logger.info("LifeOS Bio-Bot запущен...")
     
     await bot.delete_webhook(drop_pending_updates=True)
     
+    # Регистрируем хук (без закрытия сессии бота внутри!)
+    dp.shutdown.register(on_shutdown)
+    
     try:
-        # Запуск поллинга
+        # aiogram сам вызовет on_shutdown при Ctrl+C, но вернет управление сюда
         await dp.start_polling(bot)
+    except Exception as e:
+        logger.error(f"Polling error: {e}")
     finally:
-        # 🔥 FIX: Безопасное завершение ресурсов
-        logger.info("Остановка системы...")
-        if scheduler.running:
-            scheduler.shutdown(wait=False)
+        # Закрываем сессию бота ТОЛЬКО ПОСЛЕ выхода из цикла поллинга
+        logger.info("Closing bot session...")
         await bot.session.close()
-        logger.info("Bot stopped correctly.")
+        logger.info("Bot session closed.")
 
 if __name__ == "__main__":
     if sys.platform == 'win32':

@@ -749,7 +749,7 @@ class LifeOSAgent:
             today_ev = "Нет данных."
         
         return (
-            f"📅 СЕЙЧАС: {time_str} (День недели: {now.day_of_week})\n"
+            f"📅 СЕЙЧАС: {time_str} (День недели: {now.format('dddd', locale='ru')})\n"
             f"TZ: {self.user_tz}\n"
             f"{profile}\n"
             f"{goals}\n"
