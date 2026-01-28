@@ -4,6 +4,7 @@ import asyncio
 import logging
 import json
 import pendulum
+import re
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -29,6 +30,7 @@ from src.tools.notification_tools import init_notification_system
 from src.database.memory import AgentMemory
 from src.tools.health_tools import get_health_data_tool, GoogleFitManager, log_nutrition_tool
 from src.infrastructure.middlewares import AccessControlMiddleware
+from src.tools.executor import ToolExecutionResult
 
 logging.basicConfig(
     level=logging.INFO,
@@ -317,6 +319,15 @@ def get_nutrition_keyboard():
         ]
     ])
 
+def get_confirmation_keyboard(action_id: int):
+    """Клавиатура для подтверждения опасного действия."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"confirm_act_{action_id}"),
+            InlineKeyboardButton(text="❌ Отмена", callback_data=f"cancel_act_{action_id}")
+        ]
+    ])
+
 # --- HANDLERS ---
 
 @dp.message(CommandStart())
@@ -520,21 +531,177 @@ async def handle_photo(message: types.Message):
     finally:
         typing_task.cancel()
 
+# --- ВСПОМОГАТЕЛЬНАЯ ФУНКЦИЯ ДЛЯ РЕДАКТИРОВАНИЯ ---
+async def _continue_in_same_message(message: types.Message, base_text: str, system_prompt: str):
+    """
+    Запускает агента и дописывает его ответ в текущее сообщение.
+    Теперь поддерживает обработку [APPROVAL_REQUIRED] для цепочек действий.
+    """
+    try:
+        # 1. Показываем статус "Думаю..." прямо в сообщении
+        await message.edit_text(
+            f"{base_text}\n\n⏳ <i>Агент анализирует...</i>",
+            parse_mode="HTML",
+            reply_markup=None
+        )
+        
+        # 2. Запускаем агента
+        response = await agent.run(system_prompt)
+        
+        # --- FIX: Обработка тегов подтверждения в цепочке действий ---
+        match = re.search(r'\[APPROVAL_REQUIRED:(\d+)\]', response)
+        keyboard = None
+        
+        if match:
+            action_id = int(match.group(1))
+            keyboard = get_confirmation_keyboard(action_id)
+            # Убираем тег из текста
+            response = response.replace(match.group(0), "").strip()
+            response += "\n\n❓ <b>Требуется подтверждение:</b>"
+        # -------------------------------------------------------------
+
+        # 3. Финальное обновление сообщения
+        final_text = f"{base_text}\n\n{response}"
+        
+        # Используем parse_mode=None если есть ошибки форматирования, 
+        # но стараемся использовать HTML для красоты
+        try:
+            await message.edit_text(final_text, parse_mode="HTML", reply_markup=keyboard)
+        except TelegramBadRequest:
+            # Fallback на plain text если HTML сломался
+            clean_text = LifeOSAgent.strip_html(final_text)
+            await message.edit_text(clean_text, parse_mode=None, reply_markup=keyboard)
+        
+        # Фоновое сжатие
+        asyncio.create_task(agent.schedule_background_compression())
+
+    except Exception as e:
+        logger.error(f"Error continuing dialog: {e}")
+        try:
+            await message.edit_text(f"{base_text}\n\n⚠️ Ошибка агента: {e}", parse_mode="HTML")
+        except:
+            pass
+
+
+# --- ОБНОВЛЕННЫЕ ХЕНДЛЕРЫ ПОДТВЕРЖДЕНИЯ ---
+
+@dp.callback_query(F.data.startswith("confirm_act_"))
+async def handle_action_confirm(callback: CallbackQuery):
+    action_id = int(callback.data.split("_")[2])
+    
+    # 1. Получаем действие из БД
+    action = await memory.get_pending_action(action_id)
+    if not action:
+        await callback.answer("⚠️ Действие устарело", show_alert=True)
+        await callback.message.edit_reply_markup(reply_markup=None)
+        return
+
+    # Убираем кнопки, ставим статус в "тоаст" уведомлении
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.answer("Принято, выполняю...", show_alert=False)
+    
+    try:
+        # 2. Выполняем инструмент
+        args = json.loads(action.tool_args_json)
+        result_obj = await agent.tool_executor.execute(
+            action.tool_name, 
+            args, 
+            bypass_safety=True
+        )
+        
+        # 3. Удаляем черновик из БД
+        await memory.delete_pending_action(action_id)
+        
+        # 4. ФОРМИРОВАНИЕ ОТВЕТА
+        tool_output = result_obj.result
+        
+        # Если результат слишком длинный, берем первую строку (чтобы не забивать экран)
+        # Агент всё равно получит полный результат в контекст
+        if len(tool_output) > 200 and "\n" in tool_output:
+             summary_line = tool_output.split("\n")[0]
+             tool_output = f"{summary_line}..."
+
+        # 🔥 FIX: РАДИКАЛЬНОЕ УПРОЩЕНИЕ
+        # Вместо попыток найти и заменить текст черновика (что часто ломается из-за HTML),
+        # мы просто СБРАСЫВАЕМ текст сообщения и ставим туда результат.
+        # Черновик нам больше не нужен — действие уже выполнено.
+        new_base_text = tool_output
+
+        # 🔥 FIX: ЗАПРЕЩАЕМ ДУБЛИРОВАТЬ ГАЛОЧКИ
+        system_injection = (
+            f"SYSTEM_EVENT: User CONFIRMED action '{action.tool_name}'. "
+            f"The following result is ALREADY displayed to the user: '{tool_output}'. "
+            f"🛑 IMPORTANT: The user already sees the '✅ Success' message. "
+            f"DO NOT start your response with '✅', 'Done', 'OK' or similar confirmations. "
+            f"DO NOT repeat that the event was updated. "
+            f"Start DIRECTLY with the next step, context, or question (e.g. 'Your schedule is now...')."
+        )
+        
+        await _continue_in_same_message(callback.message, new_base_text, system_injection)
+        
+    except Exception as e:
+        logger.error(f"Execution error: {e}")
+        # При ошибке показываем старый текст + ошибку
+        current_html = callback.message.html_text or callback.message.text
+        await callback.message.edit_text(f"{current_html}\n\n❌ <b>Ошибка:</b> {e}")
+
+@dp.callback_query(F.data.startswith("cancel_act_"))
+async def handle_action_cancel(callback: CallbackQuery):
+    action_id = int(callback.data.split("_")[2])
+    
+    action = await memory.get_pending_action(action_id)
+    tool_name = action.tool_name if action else "unknown"
+    preview_text = action.preview_text if action else ""
+    
+    await memory.delete_pending_action(action_id)
+    await callback.answer("Отменено")
+    
+    # Получаем текст
+    current_html = callback.message.html_text or callback.message.text
+    current_html = re.sub(r'\[APPROVAL_REQUIRED:\d+\]', '', current_html)
+    current_html = current_html.replace("\n\n❓ <b>Требуется подтверждение:</b>", "")
+    
+    # Заменяем черновик на статус отмены
+    cancel_message = f"❌ Действие {tool_name} отменено."
+    
+    if preview_text and preview_text in current_html:
+        new_base_text = current_html.replace(preview_text, cancel_message)
+    else:
+        new_base_text = f"{current_html}\n\n{cancel_message}"
+        
+    system_injection = (
+        f"SYSTEM_EVENT: User CANCELLED action '{tool_name}'. "
+        f"Ask user what to do next."
+    )
+    
+    await _continue_in_same_message(callback.message, new_base_text, system_injection)
+
 @dp.message(F.text)
 async def handle_text(message: types.Message):
     typing_task = asyncio.create_task(_keep_typing(message.chat.id))
     progress = ProgressReporter(message.chat.id, bot)
-    
+
     try:
         await progress.init_message("Обрабатываю запрос...", "🔄")
         response = await agent.run(message.text, progress_callback=progress.send_status)
-        
-        current_phase = await memory.get_planning_phase()
+
+        # --- HUMAN-IN-THE-LOOP CHECK ---
+        # Ищем тег [APPROVAL_REQUIRED:123]
+        match = re.search(r'\[APPROVAL_REQUIRED:(\d+)\]', response)
+
         keyboard = None
-        if current_phase != "IDLE":
-            show_approve_button = (current_phase != "PHASE_0_INTERVIEW")
-            keyboard = get_planning_keyboard(show_approve=show_approve_button)
-        
+        if match:
+            action_id = int(match.group(1))
+            keyboard = get_confirmation_keyboard(action_id)
+            # Убираем тег из текста, чтобы пользователь его не видел
+            response = response.replace(match.group(0), "").strip()
+            response += "\n\n❓ <b>Требуется подтверждение:</b>"
+
+        elif await memory.get_planning_phase() != "IDLE":
+            current_phase = await memory.get_planning_phase()
+            show_approve = (current_phase != "PHASE_0_INTERVIEW")
+            keyboard = get_planning_keyboard(show_approve=show_approve)
+
         edited = await progress.finish_with_response(response, reply_markup=keyboard)
         if not edited:
             try:
@@ -542,9 +709,9 @@ async def handle_text(message: types.Message):
             except TelegramBadRequest:
                 plain_text = LifeOSAgent.strip_html(response)
                 await message.answer(plain_text, parse_mode=None, reply_markup=keyboard)
-        
+
         asyncio.create_task(agent.schedule_background_compression())
-                    
+
     except Exception as e:
         logger.error(f"Text error: {e}")
         await progress.cleanup()

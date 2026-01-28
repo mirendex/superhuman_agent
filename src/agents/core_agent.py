@@ -136,7 +136,7 @@ CALENDAR_TOOLS = [
         "type": "function",
         "function": {
             "name": "update_calendar_event",
-            "description": "Изменить событие.",
+            "description": "Изменить или ПЕРЕНЕСТИ событие. ИСПОЛЬЗУЙ ЭТО, когда пользователь просит 'перенести', 'сдвинуть', 'поменять время' или 'переименовать'. НЕ удаляй событие, чтобы создать новое — просто обнови время.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -154,7 +154,7 @@ CALENDAR_TOOLS = [
         "type": "function",
         "function": {
             "name": "delete_calendar_event",
-            "description": "Удалить событие.",
+            "description": "Удалить событие. ИСПОЛЬЗУЙ ТОЛЬКО если пользователь просит 'отменить', 'удалить' или 'убрать'. ЗАПРЕЩЕНО использовать для переноса времени (используй update_calendar_event).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -859,7 +859,7 @@ class LifeOSAgent:
 
         turn_count = 0
         max_turns = 10
-        
+
         while turn_count < max_turns:
             try:
                 response = await self._safe_api_call(
@@ -900,6 +900,18 @@ class LifeOSAgent:
                     
                     # ✨ Выполнение через ToolExecutor (вместо громоздкого if/elif)
                     exec_result = await self.tool_executor.execute(fn_name, args)
+
+                    # --- NEW: HANDLE CONFIRMATION REQUEST ---
+                    if exec_result.requires_approval:
+                        # Прерываем цикл, возвращаем превью и спец. маркер для Main
+                        logger.info("⏸️ Stopping agent loop for user confirmation.")
+
+                        container = get_container()
+                        action = await container.memory.get_pending_action(exec_result.approval_id)
+                        preview = action.preview_text if action else "Draft created."
+
+                        return f"{preview}\n\n[APPROVAL_REQUIRED:{exec_result.approval_id}]"
+
                     res = exec_result.result
                     
                     # Специальная обработка для log_nutrition (требует короткий комментарий)
@@ -923,7 +935,7 @@ class LifeOSAgent:
                 messages.append({"role": "tool", "tool_call_id": tool.id, "name": fn_name, "content": str(res)})
             
             turn_count += 1
-            
+
         return "⚠️ Слишком много шагов."
 
     # Разрешенные HTML-теги для Telegram

@@ -369,26 +369,24 @@ class GoogleCalendarManager:
             result = pendulum.parse(clean_time, tz=self.user_tz)
         return result
 
-    async def create_event(self, args: dict):
+    async def create_event(self, args: dict, dry_run: bool = False):
         try:
             data = CalendarEventSchema(**args)
             start_dt = self._parse_user_datetime(data.start_time)
             duration = data.duration_minutes
-            
-            # --- Внутренняя функция проверки конфликтов ---
+
             async def check_conflict_robust(s_dt, d_min):
                 e_dt = s_dt.add(minutes=d_min)
                 search_start = s_dt.subtract(hours=24)
                 search_end = e_dt.add(hours=24)
                 events = await self._get_raw_events(search_start, search_end)
-                
                 for e in events:
                     if e.get('transparency') == 'transparent': continue
                     if 'date' in e['start']:
                         ev_start_date = pendulum.parse(e['start']['date'])
                         ev_end_date = pendulum.parse(e['end']['date']) 
                         if s_dt < ev_end_date and e_dt > ev_start_date:
-                             return f"Весь день занят: {e.get('summary')}"
+                           return f"Весь день занят: {e.get('summary')}"
                     elif 'dateTime' in e['start']:
                         ev_start = pendulum.parse(e['start']['dateTime']).in_timezone(self.user_tz)
                         ev_end = pendulum.parse(e['end']['dateTime']).in_timezone(self.user_tz)
@@ -406,7 +404,6 @@ class GoogleCalendarManager:
                         "status": "error",
                         "message": f"❌ Конфликт: {conflict_reason}. Используй find_slots."
                     }, ensure_ascii=False)
-                
                 found = False
                 for offset in range(15, 181, 15):
                     test_start = start_dt.add(minutes=offset)
@@ -419,8 +416,18 @@ class GoogleCalendarManager:
                     return f"❌ Не удалось найти место. Причина: {conflict_reason}."
 
             end_dt = actual_start.add(minutes=duration)
-            color_id = COLOR_MAP.get(data.color_category.lower(), "7")
 
+            # --- DRY RUN CHECK ---
+            if dry_run:
+                moved_note = f" (⚠️ Сдвиг на {actual_start.format('HH:mm')})" if moved else ""
+                return (
+                    f"📅 <b>Черновик события</b>\n"
+                    f"📝 <b>{data.summary}</b>\n"
+                    f"🕒 {actual_start.format('DD.MM HH:mm')} - {end_dt.format('HH:mm')} ({duration} мин)\n"
+                    f"🎨 Категория: {data.color_category}{moved_note}"
+                )
+
+            color_id = COLOR_MAP.get(data.color_category.lower(), "7")
             event_body = {
                 'summary': data.summary,
                 'description': "Created by LifeOS AI",
@@ -430,11 +437,11 @@ class GoogleCalendarManager:
             }
             request = self.service.events().insert(calendarId='primary', body=event_body)
             await self._execute_async(request)
-            
+
             msg = f"✅ Записано: {data.summary} на {actual_start.format('DD.MM HH:mm')}"
             if moved:
                 msg += f" (⚠️ Сдвинуто на {actual_start.format('HH:mm')}, т.к. было занято)"
-            
+
             # --- 🚀 PROACTIVE CHECK-IN SYSTEM ---
             # Для важных категорий ставим напоминание-отчет через 5 минут после конца
             HIGH_VALUE_CATEGORIES = ["work", "english", "sport", "college", "chores", "goals"]
@@ -462,20 +469,30 @@ class GoogleCalendarManager:
 
     # --- 4. ПРОЧИЕ ИНСТРУМЕНТЫ (UPDATE, DELETE, DENSITY) ---
 
-    async def update_event(self, args: dict):
+    async def update_event(self, args: dict, dry_run: bool = False):
         try:
             data = UpdateEventSchema(**args)
+            # Получаем текущее событие для показа названия
             get_request = self.service.events().get(calendarId='primary', eventId=data.event_id)
             current_event = await self._execute_async(get_request)
-            
+            event_summary = current_event.get('summary', 'Без названия')
+
+            if dry_run:
+                changes = []
+                if data.summary:
+                    changes.append(f"📝 Название: {event_summary} -> {data.summary}")
+                else:
+                    changes.append(f"📝 Событие: {event_summary}")
+                if data.start_time:
+                    changes.append(f"⏰ Время -> {data.start_time}")
+                return f"✏️ <b>Редактирование события</b>\n" + "\n".join(changes)
+
             patch_body = {}
             if data.summary: patch_body['summary'] = data.summary
             if data.color_category: patch_body['colorId'] = COLOR_MAP.get(data.color_category.lower(), "7")
-            
             if data.start_time:
                 start_dt = self._parse_user_datetime(data.start_time)
                 patch_body['start'] = {'dateTime': start_dt.isoformat(), 'timeZone': self.user_tz}
-                
                 if data.duration_minutes:
                     duration = data.duration_minutes
                 else:
@@ -485,25 +502,41 @@ class GoogleCalendarManager:
                         duration = old_end.diff(old_start).in_minutes()
                     else:
                         duration = 60
-                
                 end_dt = start_dt.add(minutes=duration)
                 patch_body['end'] = {'dateTime': end_dt.isoformat(), 'timeZone': self.user_tz}
-            
             elif data.duration_minutes:
                 if 'dateTime' in current_event['start']:
                     current_start = pendulum.parse(current_event['start']['dateTime']).in_timezone(self.user_tz)
                     new_end = current_start.add(minutes=data.duration_minutes)
                     patch_body['end'] = {'dateTime': new_end.isoformat(), 'timeZone': self.user_tz}
-            
             request = self.service.events().patch(calendarId='primary', eventId=data.event_id, body=patch_body)
             await self._execute_async(request)
-            return f"✅ Событие обновлено"
+            return f"✅ Событие '{event_summary}' обновлено"
         except Exception as e:
             return f"Error update: {e}"
 
-    async def delete_event(self, args: dict):
+    async def delete_event(self, args: dict, dry_run: bool = False):
         try:
             data = DeleteEventSchema(**args)
+            if dry_run:
+                try:
+                    get_request = self.service.events().get(calendarId='primary', eventId=data.event_id)
+                    event = await self._execute_async(get_request)
+                    summary = event.get('summary', 'Без названия')
+                    start = event.get('start', {}).get('dateTime', event.get('start', {}).get('date', '???'))
+                    try:
+                        dt = pendulum.parse(start).in_timezone(self.user_tz)
+                        time_str = dt.format("DD.MM HH:mm")
+                    except:
+                        time_str = start
+                    return (
+                        f"🗑️ <b>Удаление события</b>\n"
+                        f"📌 <b>{summary}</b>\n"
+                        f"📅 {time_str}\n\n"
+                        f"⚠️ Действие необратимо."
+                    )
+                except Exception:
+                    return f"🗑️ <b>Удаление события</b>\nID: {data.event_id}\n⚠️ (Событие не найдено, возможно уже удалено)"
             request = self.service.events().delete(calendarId='primary', eventId=data.event_id)
             await self._execute_async(request)
             return "✅ Событие удалено."
@@ -807,11 +840,11 @@ class GoogleTasksManager:
 
 # --- TOOL WRAPPERS ---
 async def list_calendar_events_tool(args): return await GoogleCalendarManager().list_events(args.get('date'), args.get('days', 7))
-async def create_calendar_event_tool(args): return await GoogleCalendarManager().create_event(args)
+async def create_calendar_event_tool(args, **kwargs): return await GoogleCalendarManager().create_event(args, **kwargs)
 async def find_calendar_slots_tool(args): return await GoogleCalendarManager().find_slots(args)
 async def get_calendar_density_tool(args): return await GoogleCalendarManager().get_week_density(args.get('date'))
-async def update_calendar_event_tool(args): return await GoogleCalendarManager().update_event(args)
-async def delete_calendar_event_tool(args): return await GoogleCalendarManager().delete_event(args)
+async def update_calendar_event_tool(args, **kwargs): return await GoogleCalendarManager().update_event(args, **kwargs)
+async def delete_calendar_event_tool(args, **kwargs): return await GoogleCalendarManager().delete_event(args, **kwargs)
 async def batch_update_schedule_tool(args): return await GoogleCalendarManager().batch_update_events(args)
 async def shift_day_schedule_tool(args): return await GoogleCalendarManager().shift_day_tool(args)
 async def resolve_overlaps_tool(args): return await GoogleCalendarManager().resolve_overlaps(args)

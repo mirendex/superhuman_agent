@@ -105,6 +105,19 @@ class PendingNutritionLog(Base):
     nutrition_data_json = Column(Text)  # JSON с данными о еде
     created_at = Column(DateTime, default=datetime.utcnow)
 
+# === NEW TABLE FOR HUMAN-IN-THE-LOOP ===
+class PendingAction(Base):
+    """
+    Хранит отложенные действия (Drafts), требующие подтверждения пользователя.
+    """
+    __tablename__ = 'pending_actions'
+    id = Column(Integer, primary_key=True)
+    user_id = Column(String) # Telegram ID
+    tool_name = Column(String)
+    tool_args_json = Column(Text)
+    preview_text = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
 # ==========================================
 # АСИНХРОННЫЙ МЕНЕДЖЕР ПАМЯТИ
 # ==========================================
@@ -331,6 +344,35 @@ class AgentMemory:
                 await s.commit()
                 return data
             return None
+
+    # --- PENDING ACTIONS (HUMAN-IN-THE-LOOP) ---
+    async def save_pending_action(self, user_id: str, tool_name: str, args: dict, preview: str) -> int:
+        """Сохраняет действие и возвращает его ID."""
+        await self._ensure_initialized()
+        async with self.async_session() as s:
+            action = PendingAction(
+                user_id=str(user_id),
+                tool_name=tool_name,
+                tool_args_json=json.dumps(args, ensure_ascii=False),
+                preview_text=preview
+            )
+            s.add(action)
+            await s.commit()
+            return action.id
+
+    async def get_pending_action(self, action_id: int) -> Optional[PendingAction]:
+        """Получает действие по ID."""
+        await self._ensure_initialized()
+        async with self.async_session() as s:
+            result = await s.execute(select(PendingAction).filter_by(id=action_id))
+            return result.scalars().first()
+
+    async def delete_pending_action(self, action_id: int):
+        """Удаляет действие после выполнения или отмены."""
+        await self._ensure_initialized()
+        async with self.async_session() as s:
+            await s.execute(delete(PendingAction).filter_by(id=action_id))
+            await s.commit()
 
     # --- HISTORY ---
     async def add_message(self, message: Dict[str, Any]):

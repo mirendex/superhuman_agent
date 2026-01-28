@@ -12,6 +12,7 @@ ToolExecutor - Выполнитель инструментов.
 from typing import Any, Dict, Optional, Callable, Awaitable, TYPE_CHECKING
 
 from src.infrastructure.telemetry import logger
+from src.infrastructure.container import get_container
 
 # Импортируем все tool-функции
 from src.tools.calendar_tools import (
@@ -74,6 +75,15 @@ TOOL_PROGRESS_MESSAGES: Dict[str, tuple[str, str]] = {
     "update_strategy": ("🎯 Обновляю стратегию...", "🚀"),
 }
 
+# Опасные инструменты, требующие подтверждения
+SENSITIVE_TOOLS = {
+    "create_calendar_event",
+    "delete_calendar_event",
+    "update_calendar_event",
+    "batch_update_schedule",
+    "shift_day_schedule",
+    "delete_task"
+}
 
 class ToolExecutionResult:
     """Результат выполнения инструмента."""
@@ -83,11 +93,16 @@ class ToolExecutionResult:
         result: str,
         requires_short_response: bool = False,
         short_response_prompt: Optional[str] = None,
+        # Новые поля для Human-in-the-Loop
+        requires_approval: bool = False,
+        approval_id: Optional[int] = None
     ):
         self.result = result
         self.requires_short_response = requires_short_response
         self.short_response_prompt = short_response_prompt
-    
+        self.requires_approval = requires_approval
+        self.approval_id = approval_id
+
     def __str__(self) -> str:
         return self.result
 
@@ -144,16 +159,14 @@ class ToolExecutor:
         }
     
     @staticmethod
-    def _wrap_async(func: Callable) -> Callable[[Dict[str, Any]], Awaitable[Any]]:
-        """Обертка для async-функций."""
-        async def wrapper(args: Dict[str, Any]) -> Any:
-            return await func(args)
+    def _wrap_async(func: Callable) -> Callable:
+        async def wrapper(args: Dict[str, Any], **kwargs) -> Any:
+            return await func(args, **kwargs)
         return wrapper
-    
+
     @staticmethod
-    def _wrap_sync(func: Callable) -> Callable[[Dict[str, Any]], Awaitable[Any]]:
-        """Обертка для sync-функций, делает их async-совместимыми."""
-        async def wrapper(args: Dict[str, Any]) -> Any:
+    def _wrap_sync(func: Callable) -> Callable:
+        async def wrapper(args: Dict[str, Any], **kwargs) -> Any:
             return func(args)
         return wrapper
     
@@ -197,6 +210,7 @@ class ToolExecutor:
         self,
         tool_name: str,
         args: Dict[str, Any],
+        bypass_safety: bool = False # Флаг для выполнения подтвержденных действий
     ) -> ToolExecutionResult:
         """
         Выполняет инструмент по имени.
@@ -214,19 +228,44 @@ class ToolExecutor:
         if tool_name not in self._tools:
             logger.warning(f"Unknown tool requested: {tool_name}")
             return ToolExecutionResult(result=f"Unknown Tool: {tool_name}")
-        
-        logger.info(f"Tool Execution: {tool_name}", extra={"props": args})
-        
+
+        # --- HUMAN-IN-THE-LOOP INTERCEPTION ---
+        if tool_name in SENSITIVE_TOOLS and not bypass_safety:
+            logger.info(f"🛡️ Intercepting sensitive tool: {tool_name}")
+            try:
+                # 1. Запускаем инструмент в режиме Dry Run (получаем превью)
+                preview_text = await self._tools[tool_name](args, dry_run=True)
+
+                # 2. Сохраняем в БД через Container -> Memory
+                container = get_container()
+                action_id = await container.memory.save_pending_action(
+                    user_id=container.user_id,
+                    tool_name=tool_name,
+                    args=args,
+                    preview=str(preview_text)
+                )
+
+                # 3. Возвращаем результат, требующий подтверждения
+                return ToolExecutionResult(
+                    result=f"Action Drafted. ID: {action_id}",
+                    requires_approval=True,
+                    approval_id=action_id
+                )
+            except Exception as e:
+                logger.error(f"Error drafting action: {e}")
+                return ToolExecutionResult(result=f"Error creating draft: {e}")
+
+        # --- NORMAL EXECUTION ---
+        logger.info(f"Tool Execution: {tool_name} (Bypass: {bypass_safety})", extra={"props": args})
+
         try:
             result = await self._tools[tool_name](args)
-            
-            # Если результат уже ToolExecutionResult, возвращаем как есть
+
             if isinstance(result, ToolExecutionResult):
                 return result
-            
-            # Иначе оборачиваем в ToolExecutionResult
+
             return ToolExecutionResult(result=str(result))
-            
+
         except Exception as e:
             logger.error(f"Tool Execution Error ({tool_name}): {e}")
             return ToolExecutionResult(result=f"Error executing {tool_name}: {e}")
