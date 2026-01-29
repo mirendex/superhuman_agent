@@ -73,6 +73,8 @@ container.register_user(ALLOWED_USER_ID, USER_TZ)
 
 # Инициализация агентов (теперь используют контейнер)
 agent = LifeOSAgent(container=container)
+container.register_core_agent(agent)  # <--- Регистрация агента в контейнере
+
 nutritionist = NutritionExpert(client=agent.client)
 
 calendar = GoogleCalendarManager()

@@ -442,26 +442,6 @@ class GoogleCalendarManager:
             if moved:
                 msg += f" (⚠️ Сдвинуто на {actual_start.format('HH:mm')}, т.к. было занято)"
 
-            # --- 🚀 PROACTIVE CHECK-IN SYSTEM ---
-            # Для важных категорий ставим напоминание-отчет через 5 минут после конца
-            HIGH_VALUE_CATEGORIES = ["work", "english", "sport", "college", "chores", "goals"]
-            
-            if data.color_category.lower() in HIGH_VALUE_CATEGORIES:
-                service = get_notification_service()
-                if service:
-                    # Напоминание через 5 минут после завершения
-                    check_in_time = end_dt.add(minutes=5)
-                    
-                    # Если событие заканчивается сегодня/в будущем (а не в прошлом)
-                    if check_in_time > pendulum.now(self.user_tz):
-                        prompt_msg = f"🏁 Событие '{data.summary}' закончилось. Какие итоги? Есть новые задачи?"
-                        
-                        await service.schedule_notification(
-                            prompt_msg,
-                            check_in_time.isoformat()
-                        )
-                        msg += f"\n🔔 <i>Включил авто-отчет на {check_in_time.format('HH:mm')}</i>"
-            
             return msg
 
         except Exception as e:

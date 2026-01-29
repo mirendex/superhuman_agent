@@ -47,6 +47,7 @@ from src.tools.notification_tools import (
     schedule_notification_tool,
     list_scheduled_notifications_tool,
     cancel_notification_tool,
+    schedule_checkin_tool,  # <--- Добавлено
 )
 
 if TYPE_CHECKING:
@@ -154,6 +155,7 @@ class ToolExecutor:
             "schedule_notification": self._wrap_async(schedule_notification_tool),
             "list_notifications": self._wrap_sync(list_scheduled_notifications_tool),
             "cancel_notification": self._wrap_sync(cancel_notification_tool),
+            "schedule_checkin": self._wrap_async(schedule_checkin_tool),  # <--- Добавлено
             # Health Specialist
             "consult_health_specialist": self._consult_health_specialist,
         }

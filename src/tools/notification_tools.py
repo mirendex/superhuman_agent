@@ -49,6 +49,38 @@ async def _send_notification_job(message: str, job_id: str):
         logger.error(f"Failed to send notification: {e}")
 
 
+async def _agent_wakeup_job(context: str, job_id: str):
+    """
+    Колбэк, который БУДИТ агента.
+    Вместо отправки текста, он запускает мыслительный процесс агента.
+    """
+    try:
+        container = get_container()
+        agent = container.core_agent
+        user_id = container.user_id
+        bot = container.bot
+        
+        # 1. Показываем юзеру, что агент "печатает" (проснулся)
+        await bot.send_chat_action(chat_id=user_id, action="typing")
+        
+        # 2. Формируем "Промпт из прошлого"
+        # SYSTEM_WAKEUP - это триггер, который агент не показывает юзеру, но обрабатывает
+        wakeup_prompt = f"SYSTEM_WAKEUP: {context}"
+        
+        # 3. Запускаем агента
+        # Он сгенерирует ответ и сам отправит его пользователю через стандартный механизм
+        response = await agent.run(wakeup_prompt)
+        
+        # 4. Отправляем ответ (если agent.run сам не отправляет, зависит от реализации)
+        # В вашей архитектуре agent.run возвращает строку, отправляем её:
+        await bot.send_message(chat_id=user_id, text=response)
+        
+        logger.info(f"⏰ Agent woke up for: {context}")
+        
+    except Exception as e:
+        logger.error(f"Failed to wake up agent: {e}")
+
+
 class NotificationService:
     """
     Сервис уведомлений с Dependency Injection.
@@ -117,7 +149,7 @@ class NotificationService:
             else:
                 run_time = pendulum.parse(time_str, tz=self._user_tz)
         except Exception as e:
-            return f"⚠️ Неверный формат времени: {e}. Используй ISO (2026-01-11T14:30:00) или относительное (+2h, +30m)."
+            return f"⚠️ Неверный формат времени: {e}. Используй ISO (2026-01-11T14:30:00) или относительное (+2h, +30m, +1d)."
         
         if run_time <= now:
             return "⚠️ Время напоминания должно быть в будущем."
@@ -145,6 +177,57 @@ class NotificationService:
         logger.info(f"Scheduled notification: '{message[:30]}...' at {run_time}")
         
         return f"✅ Напоминание запланировано на {formatted_time} ({delta_str}):\n\n📌 {message}"
+
+    async def schedule_agent_wakeup(self, context: str, time_str: str) -> str:
+        """
+        Планирует пробуждение самого агента.
+        context: То, что агент должен 'вспомнить' при пробуждении.
+        """
+        context = context.strip()
+        time_str = time_str.strip()
+        
+        if not context:
+            return "⚠️ Нужно указать контекст для пробуждения (context)."
+        if not time_str:
+            return "⚠️ Нужно указать время (time)."
+        
+        now = pendulum.now(tz=self._user_tz)
+        
+        # Парсим время
+        try:
+            if time_str.startswith("+"):
+                run_time = _parse_relative_time(now, time_str)
+            else:
+                run_time = pendulum.parse(time_str, tz=self._user_tz)
+        except Exception as e:
+            return f"⚠️ Неверный формат времени: {e}. Используй ISO (2026-01-11T14:30:00) или относительное (+2h, +30m, +1d)."
+        
+        if run_time <= now:
+            return "⚠️ Время напоминания должно быть в будущем."
+        
+        job_id = f"wakeup_{now.timestamp()}_{hash(context) % 10000}"
+        
+        # Используем глобальную функцию _agent_wakeup_job вместо метода класса
+        # Это необходимо для сериализации в SQLAlchemy JobStore
+        self._scheduler.add_job(
+            _agent_wakeup_job,
+            trigger=DateTrigger(run_date=run_time.in_tz(self._user_tz)),
+            args=[context, job_id],
+            id=job_id,
+            replace_existing=True
+        )
+        
+        formatted_time = run_time.format("D MMMM YYYY, HH:mm", locale="ru")
+        delta = run_time.diff(now)
+        
+        if delta.in_hours() >= 1:
+            delta_str = f"через {delta.in_hours()} ч"
+        else:
+            delta_str = f"через {delta.in_minutes()} мин"
+        
+        logger.info(f"Scheduled agent wakeup: '{context[:30]}...' at {run_time}")
+        
+        return f"⏰ Я поставил себе внутренний будильник на {formatted_time} ({delta_str}):\n\n📌 {context}"
 
     def list_scheduled_notifications(self) -> str:
         """Показать список запланированных напоминаний."""
@@ -275,3 +358,20 @@ def cancel_notification_tool(args: dict) -> str:
     
     job_id = args.get("job_id", "")
     return service.cancel_notification(job_id)
+
+
+async def schedule_checkin_tool(args: dict) -> str:
+    """
+    Инструмент для планирования чек-ина агента.
+    
+    Параметры:
+    - context: Контекст для пробуждения (напоминание агенту)
+    - time: Время в формате ISO (YYYY-MM-DDTHH:MM:SS) или относительное (+2h, +30m, +1d)
+    """
+    service = get_notification_service()
+    if not service:
+        return "⚠️ Система уведомлений не инициализирована."
+    
+    context = args.get("context", "")
+    time_str = args.get("time", "")
+    return await service.schedule_agent_wakeup(context, time_str)

@@ -388,6 +388,21 @@ NOTIFICATIONS_TOOLS = [
             }
         }
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "schedule_checkin",
+            "description": "ВАЖНО: Используй ЭТО вместо schedule_notification, когда ты обещаешь сам проверить что-то ('Я спрошу в 15:00', 'Напишу вечером'). Это ставит ТЕБЕ задачу проснуться и начать диалог.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "context": {"type": "string", "description": "Твоя мысль-напоминание. Например: 'Спроси, как прошла учеба и готов ли он к коду'."},
+                    "time": {"type": "string", "description": "Время (ISO или +2h)"}
+                },
+                "required": ["context", "time"]
+            }
+        }
+    },
 ]
 
 # --- ИНСТРУМЕНТЫ СТРАТЕГИИ ---
@@ -799,7 +814,7 @@ class LifeOSAgent:
             return "🧹 Чат очищен."
             
         # 3. Обработка системных событий
-        if user_text.startswith("SYSTEM_EVENT:"):
+        if user_text.startswith("SYSTEM_EVENT:") or user_text.startswith("SYSTEM_WAKEUP:"):  # <--- Добавлено SYSTEM_WAKEUP
             return await self._handle_chat_mode(user_text, report_progress, intent="CALENDAR")
         
         # 4. Классификация намерения и определение фазы

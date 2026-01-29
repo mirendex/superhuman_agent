@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from src.agents.strategist import StrategistAgent
     from src.agents.health_coach import HealthCoachAgent
     from src.tools.notification_tools import NotificationService
+    from src.agents.core_agent import LifeOSAgent  # <--- Добавлено для CoreAgent
 
 
 # Константа по умолчанию для модели LLM
@@ -45,6 +46,7 @@ class ServiceContainer:
     - strategist: StrategistAgent
     - health_coach: HealthCoachAgent
     - notification_service: NotificationService
+    - core_agent: LifeOSAgent  # <--- Добавлено
     - user_id: ID разрешенного пользователя
     - user_tz: Таймзона пользователя
     - llm_model: Название модели LLM
@@ -57,6 +59,7 @@ class ServiceContainer:
         self._strategist: Optional["StrategistAgent"] = None
         self._health_coach: Optional["HealthCoachAgent"] = None
         self._notification_service: Optional["NotificationService"] = None
+        self._core_agent: Optional["LifeOSAgent"] = None  # <--- Добавлено поле для агента
         self._user_id: Optional[str] = None
         self._user_tz: str = "Europe/Berlin"
         self._llm_model: str = os.getenv("LLM_MODEL_NAME", DEFAULT_LLM_MODEL)
@@ -91,6 +94,11 @@ class ServiceContainer:
     def register_notification_service(self, service: "NotificationService") -> "ServiceContainer":
         """Регистрирует NotificationService."""
         self._notification_service = service
+        return self
+    
+    def register_core_agent(self, agent: "LifeOSAgent") -> "ServiceContainer":
+        """Регистрирует основной LifeOSAgent."""
+        self._core_agent = agent
         return self
     
     def register_user(self, user_id: str, user_tz: str = "Europe/Berlin") -> "ServiceContainer":
@@ -147,6 +155,13 @@ class ServiceContainer:
         if self._notification_service is None:
             raise RuntimeError("NotificationService not registered. Call container.register_notification_service() first.")
         return self._notification_service
+    
+    @property
+    def core_agent(self) -> "LifeOSAgent":
+        """Возвращает CoreAgent. Бросает ошибку если не зарегистрирован."""
+        if self._core_agent is None:
+            raise RuntimeError("CoreAgent not registered. Call container.register_core_agent() first.")
+        return self._core_agent
     
     @property
     def user_id(self) -> str:
