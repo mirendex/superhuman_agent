@@ -416,7 +416,50 @@ async def cmd_authstatus(message: types.Message):
 
 @dp.callback_query(F.data.startswith("plan_"))
 async def handle_planning_callbacks(callback: CallbackQuery):
-    pass
+    action = callback.data.split("_")[1]  # 'approve' или 'cancel'
+    
+    # 1. Убираем клавиатуру у старого сообщения, чтобы не кликнули дважды
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+
+    if action == "cancel":
+        await callback.answer("Отменяю...")
+        # Отправляем команду сброса агенту
+        response = await agent.run("/reset_planning")
+        await callback.message.answer(response)
+
+    elif action == "approve":
+        await callback.answer("Принято! Генерирую следующий этап...", show_alert=False)
+        
+        # Используем ProgressReporter для отображения статуса (как в handle_text)
+        progress = ProgressReporter(callback.message.chat.id, bot)
+        await progress.init_message("Анализирую утвержденный план...", "🤔")
+        
+        try:
+            # 2. Отправляем агенту специальную фразу-триггер
+            # StrategistAgent внутри run_conversation ждет именно "APPROVE_CURRENT_STAGE"
+            response = await agent.run("APPROVE_CURRENT_STAGE", progress_callback=progress.send_status)
+            
+            # 3. Проверяем, нужна ли клавиатура для следующего этапа
+            current_phase = await memory.get_planning_phase()
+            
+            # Кнопки показываем, если планирование продолжается (не IDLE)
+            keyboard = None
+            if current_phase != "IDLE":
+                keyboard = get_planning_keyboard(show_approve=True)
+            
+            # 4. Выводим ответ
+            await progress.finish_with_response(response, reply_markup=keyboard)
+            
+            # Фоновое сжатие истории (опционально)
+            asyncio.create_task(agent.schedule_background_compression())
+            
+        except Exception as e:
+            logger.error(f"Planning callback error: {e}")
+            await progress.cleanup()
+            await callback.message.answer(f"⚠️ Ошибка: {e}")
 
 @dp.callback_query(F.data.startswith("nutri_"))
 async def handle_nutrition_callbacks(callback: CallbackQuery):
