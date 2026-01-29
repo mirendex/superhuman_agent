@@ -8,6 +8,7 @@ import os
 import asyncio
 import numpy as np
 from datetime import datetime
+import re  # <--- Не забудьте добавить import re в начало файла
 
 from src.utils.logger import logger
 from typing import List, Optional, Dict, Any
@@ -574,11 +575,37 @@ class AgentMemory:
         if "устал" in lower or "энерги" in lower: tags.append("#state")
         return text + " " + " ".join(tags) if tags else text
 
+    # --- ДОБАВИТЬ ЭТОТ МЕТОД ---
+    async def _sync_profile_from_text(self, text: str):
+        """Пытается извлечь рост/вес из текста факта и обновить профиль."""
+        try:
+            updates = {}
+            
+            # Поиск роста (например: "Рост 183", "height 183cm")
+            height_match = re.search(r'(?:рост|height)[\s:-]*(\d{2,3})', text, re.IGNORECASE)
+            if height_match:
+                updates['height'] = int(height_match.group(1))
+
+            # Поиск веса (например: "Вес 66", "weight 66.5 kg")
+            weight_match = re.search(r'(?:вес|weight)[\s:-]*(\d{2,3}(?:[.,]\d)?)', text, re.IGNORECASE)
+            if weight_match:
+                updates['weight'] = float(weight_match.group(1).replace(',', '.'))
+
+            if updates:
+                await self.update_profile(updates)
+                logger.info(f"🔄 Auto-synced profile from fact: {updates}")
+                
+        except Exception as e:
+            logger.warning(f"Failed to sync profile from text: {e}")
+
     async def save_fact(self, text: str, category: str = "general"):
         """Сохраняет факт о пользователе."""
         await self._ensure_initialized()
         if not text: return
         
+        # 1. Пытаемся синхронизировать профиль, если факт содержит биометрию
+        await self._sync_profile_from_text(text)  # <--- ВСТАВИТЬ ВЫЗОВ ЗДЕСЬ
+
         if category in ["planning_temp", "strategy_tactics", "planning_context"]:
             enriched_text = text
         else:

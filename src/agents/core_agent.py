@@ -440,6 +440,24 @@ MEMORY_TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "update_user_profile",
+            "description": "Обновить жесткие параметры профиля: рост, вес, оборудование. Для обычных фактов используй save_user_fact.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "height": {"type": "integer", "description": "Рост в см"},
+                    "weight": {"type": "number", "description": "Вес в кг"},
+                    "equipment": {"type": "string", "description": "Список оборудования (гантели, коврик и т.д.)"},
+                    "preference_key": {"type": "string", "description": "Ключ настройки (например 'wake_up_time')"},
+                    "preference_val": {"type": "string", "description": "Значение настройки"}
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "manage_memory",
             "description": "Удалить или изменить факт о пользователе.",
             "parameters": {
@@ -495,6 +513,7 @@ def get_tools_for_intent(intent: str) -> list:
         
     elif intent == "HEALTH":
         tools.extend(HEALTH_TOOLS)
+        tools.extend(MEMORY_TOOLS)  # <--- Теперь агент сможет вызывать update_user_profile
         
     elif intent == "TASKS":
         tools.extend(TASKS_TOOLS)

@@ -37,6 +37,7 @@ from src.tools.planning_tools import (
     update_strategy_tool,
 )
 from src.tools.profile_tools import (
+    update_user_profile_tool,  # <--- Добавить это
     save_user_fact_tool,
     get_knowledge_base_tool,
     manage_memory_tool,
@@ -141,8 +142,9 @@ class ToolExecutor:
             "delete_task": self._wrap_async(delete_task_tool),
             "complete_task": self._wrap_async(complete_task_tool),
             # Profile & Memory
+            "update_user_profile": self._wrap_async(update_user_profile_tool), # <--- Добавить это
             "save_user_fact": self._wrap_async(save_user_fact_tool),
-            "get_knowledge_base": self._wrap_sync(get_knowledge_base_tool),
+            "get_knowledge_base": self._wrap_async(get_knowledge_base_tool),
             "manage_memory": self._wrap_async(manage_memory_tool),
             "forget_topic": self._wrap_async(forget_topic_tool),
             # Health
