@@ -773,11 +773,14 @@ class GoogleTasksManager:
                     dt = pendulum.parse(data.due_datetime, tz=self.user_tz)
                     due_info = f"\n⏰ Время: {dt.format('DD.MM HH:mm')}"
                 
+                # FIX: Выносим переменную с \n наружу, чтобы избежать SyntaxError в f-string
+                notes_info = f"\n💬 {data.notes}" if data.notes else ""
+                
                 return (
                     f"📝 <b>Черновик задачи</b>\n"
                     f"📌 <b>{data.title}</b>"
                     f"{due_info}"
-                    f"{f'\n💬 {data.notes}' if data.notes else ''}"
+                    f"{notes_info}"
                 )
             
             # --- REAL EXECUTION ---
