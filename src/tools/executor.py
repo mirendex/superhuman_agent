@@ -84,7 +84,9 @@ SENSITIVE_TOOLS = {
     "update_calendar_event",
     "batch_update_schedule",
     "shift_day_schedule",
-    "delete_task"
+    "delete_task",
+    "create_task",
+    "update_task"
 }
 
 class ToolExecutionResult:

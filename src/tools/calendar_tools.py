@@ -97,14 +97,16 @@ class OptimizeScheduleSchema(BaseModel):
 class CreateTaskSchema(BaseModel):
     title: str = Field(..., description="Название задачи")
     notes: Optional[str] = Field(None, description="Описание/заметки")
-    due_date: Optional[str] = Field(None, description="Дедлайн (YYYY-MM-DD)")
+    # ИЗМЕНЕНО: Теперь требуем полный ISO формат с временем
+    due_datetime: Optional[str] = Field(None, description="Дедлайн с временем (ISO: YYYY-MM-DDTHH:MM:SS)")
     task_list_name: Optional[str] = Field(None, description="Имя списка задач (по умолчанию: основной)")
 
 class UpdateTaskSchema(BaseModel):
     task_id: str = Field(..., description="ID задачи")
     title: Optional[str] = Field(None, description="Новое название")
     notes: Optional[str] = Field(None, description="Новое описание")
-    due_date: Optional[str] = Field(None, description="Новый дедлайн (YYYY-MM-DD)")
+    # ИЗМЕНЕНО: Теперь требуем полный ISO формат с временем
+    due_datetime: Optional[str] = Field(None, description="Новый дедлайн с временем (ISO: YYYY-MM-DDTHH:MM:SS)")
     completed: Optional[bool] = Field(None, description="Отметить завершенной")
     task_list_name: Optional[str] = Field(None, description="Имя списка задач")
 
@@ -320,7 +322,7 @@ class GoogleCalendarManager:
                 
                 if 'date' in event['start']:
                     ev_s = pendulum.parse(event['start']['date'])
-                    ev_e = pendulum.parse(event['end']['date'])
+                    ev_e = pendulum.parse(event['end']['date']) 
                     if ev_s <= day_end and ev_e > day_start:
                         return f"❌ Весь день {data.date} занят событием: '{event.get('summary')}'"
                 
@@ -682,6 +684,18 @@ class GoogleTasksManager:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, request.execute)
 
+    def _parse_datetime(self, time_str: str) -> str:
+        """Парсит строку времени в RFC3339 формат с учетом таймзоны пользователя."""
+        try:
+            # Пытаемся распарсить как ISO
+            dt = pendulum.parse(time_str, tz=self.user_tz)
+            # Google Tasks API требует формат RFC3339 (2024-01-30T15:00:00Z)
+            return dt.to_rfc3339_string()
+        except Exception:
+            # Fallback: если пришла только дата, ставим 12:00
+            dt = pendulum.parse(time_str, tz=self.user_tz).start_of('day').add(hours=12)
+            return dt.to_rfc3339_string()
+
     async def _get_task_list_id(self, list_name: Optional[str] = None) -> str:
         if not list_name: return "@default"
         try:
@@ -748,11 +762,28 @@ class GoogleTasksManager:
         except Exception as e:
             return f"Ошибка получения задач: {e}"
 
-    async def create_task(self, args: dict) -> str:
+    async def create_task(self, args: dict, dry_run: bool = False) -> str:
         try:
             data = CreateTaskSchema(**args)
+            
+            # --- DRY RUN (ПРЕВЬЮ) ---
+            if dry_run:
+                due_info = ""
+                if data.due_datetime:
+                    dt = pendulum.parse(data.due_datetime, tz=self.user_tz)
+                    due_info = f"\n⏰ Время: {dt.format('DD.MM HH:mm')}"
+                
+                return (
+                    f"📝 <b>Черновик задачи</b>\n"
+                    f"📌 <b>{data.title}</b>"
+                    f"{due_info}"
+                    f"{f'\n💬 {data.notes}' if data.notes else ''}"
+                )
+            
+            # --- REAL EXECUTION ---
             task_list_id = await self._get_task_list_id(data.task_list_name)
             
+            # Проверка дублей (оставляем старую логику)
             existing_request = self.service.tasks().list(tasklist=task_list_id, showCompleted=False, showHidden=False)
             existing_result = await self._execute_async(existing_request)
             existing_tasks = existing_result.get('items', [])
@@ -765,41 +796,65 @@ class GoogleTasksManager:
             
             task_body = {'title': data.title}
             if data.notes: task_body['notes'] = data.notes
-            if data.due_date:
-                due_dt = pendulum.parse(data.due_date, tz=self.user_tz).start_of('day')
-                task_body['due'] = f"{due_dt.format('YYYY-MM-DD')}T12:00:00.000Z"
+            
+            # ИЗМЕНЕНО: Обработка точного времени
+            if data.due_datetime:
+                task_body['due'] = self._parse_datetime(data.due_datetime)
             
             request = self.service.tasks().insert(tasklist=task_list_id, body=task_body)
             await self._execute_async(request)
             
-            due_info = f" (До {data.due_date})" if data.due_date else ""
-            return f"✅ <b>Задача создана:</b> {data.title}{due_info}"
+            due_str = ""
+            if data.due_datetime:
+                dt = pendulum.parse(data.due_datetime, tz=self.user_tz)
+                due_str = f" (⏰ {dt.format('DD.MM HH:mm')})"
+                
+            return f"✅ <b>Задача создана:</b> {data.title}{due_str}"
         except Exception as e:
             return f"Ошибка создания задачи: {e}"
 
-    async def update_task(self, args: dict) -> str:
+    async def update_task(self, args: dict, dry_run: bool = False) -> str:
         try:
             data = UpdateTaskSchema(**args)
             task_list_id = await self._get_task_list_id(data.task_list_name)
             
+            # Получаем текущую задачу
             get_request = self.service.tasks().get(tasklist=task_list_id, task=data.task_id)
-            task = await self._execute_async(get_request)
+            current_task = await self._execute_async(get_request)
+            old_title = current_task.get('title', 'Без названия')
+
+            # --- DRY RUN (ПРЕВЬЮ) ---
+            if dry_run:
+                changes = []
+                changes.append(f"📌 Задача: {old_title}")
+                if data.title: changes.append(f"✏️ Название -> {data.title}")
+                if data.notes: changes.append(f"📝 Описание обновлено")
+                if data.due_datetime:
+                     dt = pendulum.parse(data.due_datetime, tz=self.user_tz)
+                     changes.append(f"⏰ Время -> {dt.format('DD.MM HH:mm')}")
+                if data.completed is not None:
+                    changes.append("✅ Статус: Выполнено" if data.completed else "⬜ Статус: В работе")
+                
+                return f"✏️ <b>Обновление задачи</b>\n" + "\n".join(changes)
+
+            # --- REAL EXECUTION ---
+            if data.title: current_task['title'] = data.title
+            if data.notes is not None: current_task['notes'] = data.notes
             
-            if data.title: task['title'] = data.title
-            if data.notes is not None: task['notes'] = data.notes
-            if data.due_date:
-                due_dt = pendulum.parse(data.due_date, tz=self.user_tz).start_of('day')
-                task['due'] = f"{due_dt.format('YYYY-MM-DD')}T12:00:00.000Z"
+            # ИЗМЕНЕНО: Обработка точного времени
+            if data.due_datetime:
+                current_task['due'] = self._parse_datetime(data.due_datetime)
+                
             if data.completed is not None:
-                task['status'] = 'completed' if data.completed else 'needsAction'
-                if data.completed: task['completed'] = pendulum.now().to_rfc3339_string()
-                else: task.pop('completed', None)
+                current_task['status'] = 'completed' if data.completed else 'needsAction'
+                if data.completed: current_task['completed'] = pendulum.now().to_rfc3339_string()
+                else: current_task.pop('completed', None)
             
-            update_request = self.service.tasks().update(tasklist=task_list_id, task=data.task_id, body=task)
+            update_request = self.service.tasks().update(tasklist=task_list_id, task=data.task_id, body=current_task)
             await self._execute_async(update_request)
             
-            if data.completed: return f"✅ Задача отмечена выполненной!"
-            return f"✅ Задача обновлена."
+            if data.completed: return f"✅ Задача '{old_title}' отмечена выполненной!"
+            return f"✅ Задача '{old_title}' обновлена."
         except Exception as e:
             return f"Ошибка обновления задачи: {e}"
 
@@ -816,9 +871,7 @@ class GoogleTasksManager:
     async def complete_task(self, args: dict) -> str:
         args['completed'] = True
         return await self.update_task(args)
-
-
-# --- TOOL WRAPPERS ---
+    # --- TOOL WRAPPERS ---
 async def list_calendar_events_tool(args): return await GoogleCalendarManager().list_events(args.get('date'), args.get('days', 7))
 async def create_calendar_event_tool(args, **kwargs): return await GoogleCalendarManager().create_event(args, **kwargs)
 async def find_calendar_slots_tool(args): return await GoogleCalendarManager().find_slots(args)
@@ -830,8 +883,11 @@ async def shift_day_schedule_tool(args): return await GoogleCalendarManager().sh
 async def resolve_overlaps_tool(args): return await GoogleCalendarManager().resolve_overlaps(args)
 
 async def list_tasks_tool(args): return await GoogleTasksManager().list_tasks(args)
-async def create_task_tool(args): return await GoogleTasksManager().create_task(args)
-async def update_task_tool(args): return await GoogleTasksManager().update_task(args)
-async def delete_task_tool(args): return await GoogleTasksManager().delete_task(args)
+
+# 👇 ИСПРАВЛЕНО: Добавлены **kwargs для поддержки dry_run
+async def create_task_tool(args, **kwargs): return await GoogleTasksManager().create_task(args, **kwargs)
+async def update_task_tool(args, **kwargs): return await GoogleTasksManager().update_task(args, **kwargs)
+async def delete_task_tool(args, **kwargs): return await GoogleTasksManager().delete_task(args, **kwargs)
+
 async def complete_task_tool(args): return await GoogleTasksManager().complete_task(args)
 async def list_task_lists_tool(args): return await GoogleTasksManager().list_task_lists()
