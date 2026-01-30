@@ -49,6 +49,30 @@ BASE_TOOLS = [
         }
     },
     {
+        "type": "function",
+        "function": {
+            "name": "update_user_profile",
+            "description": "Обновить параметры профиля или НАСТРОЙКИ СИСТЕМЫ (время отчетов).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "height": {"type": "integer", "description": "Рост в см"},
+                    "weight": {"type": "number", "description": "Вес в кг"},
+                    "equipment": {"type": "string", "description": "Список оборудования"},
+                    "preference_key": {
+                        "type": "string", 
+                        "description": "Ключ настройки. Для изменения времени вечернего отчета используй 'evening_review_time'."
+                    },
+                    "preference_val": {
+                        "type": "string", 
+                        "description": "Значение. Для времени используй формат 'HH:MM' (например '21:00')."
+                    }
+                },
+                "required": []
+            }
+        }
+    },
+    {
         "type": "function", 
         "function": {
             "name": "save_user_fact", 
@@ -437,24 +461,6 @@ STRATEGY_TOOLS = [
 
 # --- ИНСТРУМЕНТЫ ПАМЯТИ (расширенные) ---
 MEMORY_TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "update_user_profile",
-            "description": "Обновить жесткие параметры профиля: рост, вес, оборудование. Для обычных фактов используй save_user_fact.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "height": {"type": "integer", "description": "Рост в см"},
-                    "weight": {"type": "number", "description": "Вес в кг"},
-                    "equipment": {"type": "string", "description": "Список оборудования (гантели, коврик и т.д.)"},
-                    "preference_key": {"type": "string", "description": "Ключ настройки (например 'wake_up_time')"},
-                    "preference_val": {"type": "string", "description": "Значение настройки"}
-                },
-                "required": []
-            }
-        }
-    },
     {
         "type": "function",
         "function": {

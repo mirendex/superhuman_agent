@@ -788,11 +788,33 @@ class AgentMemory:
                 p.weight = updates['weight']
             if 'equipment' in updates:
                 p.equipment = updates['equipment']
-            current_prefs = json.loads(p.preferences)
+            
+            # Логика обновления JSON preferences
+            current_prefs = json.loads(p.preferences) if p.preferences else {}
+            
             if 'preference_key' in updates:
-                current_prefs[updates['preference_key']] = updates['preference_val']
-            p.preferences = json.dumps(current_prefs)
+                key = updates['preference_key']
+                val = updates['preference_val']
+                current_prefs[key] = val
+                p.preferences = json.dumps(current_prefs, ensure_ascii=False)
+            
             await s.commit()
+
+    # --- ДОБАВИТЬ ЭТОТ МЕТОД ---
+    async def get_preference(self, key: str, default: Any = None) -> Any:
+        """Получает значение конкретной настройки из профиля."""
+        await self._ensure_initialized()
+        async with self.async_session() as s:
+            result = await s.execute(select(UserProfile))
+            p = result.scalars().first()
+            if not p or not p.preferences:
+                return default
+            
+            try:
+                prefs = json.loads(p.preferences)
+                return prefs.get(key, default)
+            except:
+                return default
 
     async def get_all_facts_with_ids(self, limit=50) -> str:
         """Получает все факты с ID."""

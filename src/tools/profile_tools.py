@@ -1,8 +1,12 @@
+import pendulum
+from apscheduler.triggers.cron import CronTrigger
 from src.infrastructure.container import get_container
+from src.utils.logger import logger
 
 async def update_user_profile_tool(args: dict):
     """Инструмент для обновления структурированных данных профиля"""
-    memory = get_container().memory  # Используем общий контейнер
+    container = get_container()
+    memory = container.memory
     
     updates = []
     if 'height' in args: updates.append(f"Рост: {args['height']}")
@@ -10,8 +14,32 @@ async def update_user_profile_tool(args: dict):
     if 'equipment' in args: updates.append(f"Оборудование: {args['equipment']}")
     
     # Обработка вложенных настроек
-    if 'preference_key' in args:
-        updates.append(f"Настройка {args['preference_key']}={args.get('preference_val')}")
+    pref_key = args.get('preference_key')
+    pref_val = args.get('preference_val')
+    
+    if pref_key:
+        updates.append(f"Настройка {pref_key}={pref_val}")
+        
+        # --- СПЕЦИАЛЬНАЯ ЛОГИКА ДЛЯ ВРЕМЕНИ БРИФА ---
+        if pref_key == 'evening_review_time':
+            try:
+                # Ожидаем формат HH:MM
+                dt = pendulum.parse(pref_val)
+                hour, minute = dt.hour, dt.minute
+                
+                # Получаем scheduler из контейнера и перепланируем задачу
+                scheduler = container.scheduler
+                if scheduler.get_job("daily_review"):
+                    scheduler.reschedule_job(
+                        "daily_review",
+                        trigger=CronTrigger(hour=hour, minute=minute, timezone=container.user_tz)
+                    )
+                    updates.append(f"⏰ Задача daily_review перенесена на {hour:02d}:{minute:02d}")
+                else:
+                    updates.append("⚠️ Задача daily_review не найдена в планировщике (будет применено при перезапуске)")
+            except Exception as e:
+                logger.error(f"Failed to reschedule daily review: {e}")
+                return f"⚠️ Ошибка формата времени: {e}. Используй HH:MM."
     
     await memory.update_profile(args)
     return f"✅ Профиль обновлен: {', '.join(updates)}"

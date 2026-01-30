@@ -782,8 +782,25 @@ async def on_shutdown():
 async def main():
     init_notification_system(scheduler, bot, ALLOWED_USER_ID)
     
+    # 1. Получаем время вечернего ревью из базы (или дефолт 22:30)
+    # Используем memory из глобальной области или контейнера
+    review_time_str = await memory.get_preference("evening_review_time", "22:30")
+    try:
+        r_time = pendulum.parse(review_time_str)
+        r_hour, r_minute = r_time.hour, r_time.minute
+    except:
+        r_hour, r_minute = 22, 30
+        logger.warning(f"Invalid review time in DB: {review_time_str}, using default 22:30")
+
     # Планировщик
-    scheduler.add_job(evening_daily_review, CronTrigger(hour=22, minute=30), id="daily_review", replace_existing=True)
+    scheduler.add_job(
+        evening_daily_review, 
+        CronTrigger(hour=r_hour, minute=r_minute), 
+        id="daily_review", 
+        replace_existing=True
+    )
+    logger.info(f"📅 Вечерний бриф запланирован на {r_hour:02d}:{r_minute:02d}")
+
     scheduler.add_job(weekly_review_job, CronTrigger(day_of_week='sun', hour=22, minute=0), id="weekly_review", replace_existing=True)
     scheduler.add_job(plan_morning_motivation, CronTrigger(hour=4, minute=0), id="planner_morning", replace_existing=True)
     
