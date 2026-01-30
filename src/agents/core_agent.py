@@ -765,10 +765,16 @@ class LifeOSAgent:
             return data.get("intent", "CHAT")
         except: return "CHAT"
 
+    # --- ОБНОВЛЕННЫЙ МЕТОД В КЛАССЕ LifeOSAgent ---
     async def _construct_context(self) -> str:
         now = pendulum.now(self.user_tz)
-        profile = await self.memory.get_profile_str()
-        goals = await self.memory.get_active_goals_context()
+        
+        # 1. Загружаем данные параллельно
+        profile_task = self.memory.get_profile_str()
+        goals_task = self.memory.get_active_goals_context()
+        summary_task = self.memory.get_last_conversation_summary() # <--- Читаем сводку
+        
+        profile, goals, summary = await asyncio.gather(profile_task, goals_task, summary_task)
         
         if 0 <= now.hour < 5: part_of_day = "ГЛУБОКАЯ НОЧЬ"
         elif 5 <= now.hour < 12: part_of_day = "УТРО"
@@ -779,7 +785,6 @@ class LifeOSAgent:
         time_str = f"{now.to_datetime_string()} | {now.format('h:mm A')} | {part_of_day}"
 
         try:
-            # 💡 Используем компактный формат для экономии токенов
             today_ev = await self.calendar_manager.get_compact_events(
                 now.to_date_string(), 
                 days=2, 
@@ -788,13 +793,17 @@ class LifeOSAgent:
         except: 
             today_ev = "Нет данных."
         
-        return (
-            f"📅 СЕЙЧАС: {time_str} (День недели: {now.format('dddd', locale='ru')})\n"
-            f"TZ: {self.user_tz}\n"
-            f"{profile}\n"
-            f"{goals}\n"
+        # 2. Собираем контекст. Сводку ставим высоко, чтобы задать предысторию.
+        context_parts = [
+            f"📅 СЕЙЧАС: {time_str} (День недели: {now.format('dddd', locale='ru')})",
+            f"TZ: {self.user_tz}",
+            summary,      # <--- Вставляем "РАНЕЕ В ДИАЛОГЕ"
+            profile,
+            goals,
             f"📆 КАЛЕНДАРЬ (Ближайшие 48ч):{today_ev}"
-        )
+        ]
+        
+        return "\n".join([p for p in context_parts if p])
 
     @trace_span("agent_run")
     async def run(self, user_text: str, progress_callback: Optional[Callable[[str, str], Awaitable[None]]] = None):

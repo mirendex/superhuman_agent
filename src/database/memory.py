@@ -484,11 +484,14 @@ class AgentMemory:
             return result.scalar() or 0
 
     async def compress_history(self, llm_client, model: str, keep_recent: int = 4) -> bool:
-        """Сжимает историю диалога."""
+        """
+        Сжимает историю по принципу Rolling Summary (Скользящая сводка).
+        Берет Старую Сводку + Новые Сообщения -> Генерирует Новую Сводку.
+        """
         await self._ensure_initialized()
-        tokens_before = await self.count_history_tokens()
         
         async with self.async_session() as s:
+            # 1. Проверяем количество сообщений
             from sqlalchemy import func
             count_result = await s.execute(select(func.count()).select_from(ChatMessage))
             total_msgs = count_result.scalar() or 0
@@ -496,14 +499,16 @@ class AgentMemory:
             if total_msgs <= keep_recent + 2:
                 return False
             
+            # 2. Выбираем сообщения для сжатия (все, кроме последних keep_recent)
             stmt = select(ChatMessage).order_by(ChatMessage.id.asc())
             result = await s.execute(stmt)
             all_msgs = result.scalars().all()
             to_compress = all_msgs[:-keep_recent] if keep_recent > 0 else all_msgs
             
-            if len(to_compress) < 3:
+            if len(to_compress) < 2:
                 return False
             
+            # 3. Формируем текст новых сообщений
             conversation_text = ""
             ids_to_delete = []
             for msg in to_compress:
@@ -511,58 +516,90 @@ class AgentMemory:
                 try:
                     data = json.loads(msg.content_json)
                     role = data.get('role', 'unknown')
-                    content = data.get('content', '')[:500]
+                    content = data.get('content', '')[:2000] # Ограничиваем длину одного сообщения
                     conversation_text += f"{role}: {content}\n"
                 except:
                     pass
             
-            if len(conversation_text) > 4000:
-                conversation_text = conversation_text[:4000] + "\n...[обрезано]..."
-        
+            # Обрезаем, если слишком много текста
+            if len(conversation_text) > 6000:
+                conversation_text = conversation_text[:6000] + "\n...[обрезано]..."
+    
+            # 4. Получаем ПРЕДЫДУЩУЮ сводку (UserFact)
+            fact_stmt = (
+                select(UserFact)
+                .filter_by(category="conversation_summary")
+                .order_by(UserFact.id.desc())
+                .limit(1)
+            )
+            fact_result = await s.execute(fact_stmt)
+            old_summary_fact = fact_result.scalars().first()
+            
+            old_summary_text = old_summary_fact.fact_text if old_summary_fact else "Нет предыдущей истории."
+            old_summary_id = old_summary_fact.id if old_summary_fact else None
+    
+        # 5. Генерируем новую сводку через LLM (вне транзакции БД)
         try:
+            prompt = (
+                f"Ты — менеджер памяти AI. Твоя задача — обновить сводку диалога.\n\n"
+                f"📜 СТАРАЯ СВОДКА:\n{old_summary_text}\n\n"
+                f"💬 НОВЫЕ СООБЩЕНИЯ (которые сейчас будут удалены из чата):\n{conversation_text}\n\n"
+                f"ЗАДАЧА: Напиши НОВУЮ единую сводку (от 3-го лица). "
+                f"Объедини старые знания и новые события. "
+                f"Сохрани ключевые факты, даты и договоренности. Убери воду."
+            )
+    
             resp = await llm_client.chat.completions.create(
                 model=model,
                 messages=[
-                    {
-                        "role": "system",
-                        "content": (
-                            "Ты — ассистент для сжатия диалогов. "
-                            "Создай КРАТКОЕ резюме (2-4 предложения). "
-                            "Фокусируйся на: договоренностях, датах, решениях. "
-                            "Пиши от третьего лица."
-                        )
-                    },
-                    {"role": "user", "content": f"Сожми этот диалог:\n\n{conversation_text}"}
+                    {"role": "system", "content": "Ты обновляешь долгосрочную память о диалоге."},
+                    {"role": "user", "content": prompt}
                 ],
-                max_tokens=300
+                max_tokens=600
             )
-            summary = resp.choices[0].message.content.strip()
+            new_summary = resp.choices[0].message.content.strip()
+    
         except Exception as e:
-            logger.warning("Ошибка сжатия истории через LLM", error=str(e))
+            logger.warning("Ошибка LLM при сжатии истории", error=str(e))
             return False
         
-        import pendulum
-        timestamp = pendulum.now().to_datetime_string()
-        await self.save_fact(
-            f"[Сводка диалога {timestamp}]: {summary}", 
-            category="conversation_summary"
-        )
-        
+        # 6. Обновляем БД: Удаляем старую сводку и старые сообщения
         async with self.async_session() as s:
+            # Удаляем старый факт-сводку, чтобы не копились дубли
+            if old_summary_id:
+                await s.execute(delete(UserFact).where(UserFact.id == old_summary_id))
+            
+            # Удаляем сжатые сообщения
             await s.execute(delete(ChatMessage).where(ChatMessage.id.in_(ids_to_delete)))
             await s.commit()
         
-        tokens_after = await self.count_history_tokens()
-        tokens_saved = tokens_before - tokens_after
+        # 7. Сохраняем НОВУЮ сводку как факт
+        await self.save_fact(new_summary, category="conversation_summary")
         
         logger.info(
-            "История сжата",
-            messages_compressed=len(to_compress),
-            tokens_before=tokens_before,
-            tokens_after=tokens_after,
-            tokens_saved=tokens_saved
+            "История сжата (Rolling Update)",
+            msgs_deleted=len(to_compress),
+            old_len=len(old_summary_text),
+            new_len=len(new_summary)
         )
         return True
+
+    # --- ВСТАВИТЬ ЭТОТ МЕТОД В КЛАСС AgentMemory (например, перед get_profile_str) ---
+    async def get_last_conversation_summary(self) -> str:
+        """Получает последнее сжатое резюме диалога."""
+        await self._ensure_initialized()
+        async with self.async_session() as s:
+            stmt = (
+                select(UserFact)
+                .filter_by(category="conversation_summary")
+                .order_by(UserFact.id.desc())
+                .limit(1)
+            )
+            result = await s.execute(stmt)
+            fact = result.scalars().first()
+            if fact:
+                return f"🗂 **РАНЕЕ В ДИАЛОГЕ**:\n{fact.fact_text}"
+            return ""
 
     # --- FACTS ---
     def _extract_tags(self, text: str) -> str:
