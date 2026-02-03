@@ -21,7 +21,7 @@ from src.tools.notification_tools import init_notification_system
 
 # Импорт хендлеров и задач
 from src.handlers import commands, callbacks, media, messages
-from src.jobs import evening_daily_review, weekly_review_job, plan_morning_motivation
+from src.jobs import evening_daily_review, weekly_review_job, monthly_review_job, plan_morning_motivation
 
 load_dotenv()
 
@@ -108,6 +108,12 @@ async def main():
     logger.info(f"📅 Вечерний бриф запланирован на {r_hour:02d}:{r_minute:02d}")
 
     scheduler.add_job(weekly_review_job, CronTrigger(day_of_week='sun', hour=22, minute=0), id="weekly_review", replace_existing=True)
+    scheduler.add_job(
+        monthly_review_job,
+        CronTrigger(day=1, hour=10, minute=0),
+        id="monthly_review",
+        replace_existing=True
+    )
     scheduler.add_job(plan_morning_motivation, CronTrigger(hour=4, minute=0), id="planner_morning", replace_existing=True)
     
     scheduler.start()

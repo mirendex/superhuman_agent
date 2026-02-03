@@ -1,3 +1,4 @@
+import json
 import pendulum
 from loguru import logger
 from apscheduler.triggers.date import DateTrigger
@@ -6,6 +7,7 @@ from src.infrastructure.container import get_container
 from src.tools.health_tools import GoogleFitManager, get_health_data_tool
 from src.tools.calendar_tools import GoogleCalendarManager, GoogleTasksManager
 from src.prompts import get_prompt
+from src.utils.formatting import safe_send_message
 
 async def evening_daily_review():
     """Умный вечерний цикл."""
@@ -82,7 +84,7 @@ async def evening_daily_review():
         )
         
         response = await agent.run(prompt)
-        await bot.send_message(user_id, f"🌙 <b>Вечерний Штаб</b>\n\n{response}")
+        await safe_send_message(bot, user_id, f"🌙 <b>Вечерний Штаб</b>\n\n{response}")
         
     except Exception as e:
         logger.error(f"Ошибка в evening_daily_review: {e}")
@@ -98,9 +100,87 @@ async def weekly_review_job():
 
         prompt = get_prompt("strategist.weekly_review_system_event")
         response = await agent.run(prompt)
-        await bot.send_message(user_id, f"📊 <b>Итоги недели</b>\n\n{response}")
+        await safe_send_message(bot, user_id, f"📊 <b>Итоги недели</b>\n\n{response}")
     except Exception as e:
         logger.error(f"Ошибка в weekly_review_job: {e}")
+
+async def monthly_review_job():
+    """Ежемесячное стратегическое ревью."""
+    try:
+        logger.info("Запуск Monthly Review...")
+        container = get_container()
+        agent = container.strategist
+        bot = container.bot
+        user_id = container.user_id
+
+        # 1. Определяем временные рамки (прошлый месяц)
+        now = pendulum.now(container.user_tz)
+        start_of_last_month = now.subtract(months=1).start_of('month')
+        end_of_last_month = now.subtract(months=1).end_of('month')
+        days_in_month = start_of_last_month.days_in_month
+
+        # 2. Инициализируем инструменты
+        calendar = GoogleCalendarManager()
+        tasks_manager = GoogleTasksManager()
+        fit_manager = GoogleFitManager()
+
+        # 3. СБОР ФАКТОВ (Context Injection)
+        events = await calendar.list_events(
+            start_of_last_month.to_date_string(),
+            days=days_in_month
+        )
+
+        all_tasks = await tasks_manager.list_tasks({"show_completed": True})
+
+        avg_sleep = await fit_manager.get_avg_sleep(days=days_in_month)
+        avg_steps = await fit_manager.get_avg_steps(days=days_in_month)
+        health_stats = (
+            f"Средний сон: {avg_sleep}\n"
+            f"Средние шаги: {avg_steps}"
+        )
+
+        current_goals = await container.memory.get_active_goals_context()
+        roadmap_json = await container.memory.get_active_goal_json()
+        roadmap_str = (
+            json.dumps(roadmap_json, ensure_ascii=False, indent=2)
+            if roadmap_json else "Нет активной дорожной карты."
+        )
+
+        # 4. Формирование "толстого" контекста
+        prompt_context = f"""
+ОТЧЕТНЫЙ ПЕРИОД: {start_of_last_month.to_date_string()} — {end_of_last_month.to_date_string()}
+
+1. СТРАТЕГИЧЕСКИЕ ЦЕЛИ (Что планировали):
+{current_goals}
+
+2. ДОРОЖНАЯ КАРТА (План):
+{roadmap_str}
+
+3. КАЛЕНДАРЬ (Куда ушло время):
+{events}
+
+4. ВЫПОЛНЕННЫЕ ЗАДАЧИ (Результат):
+{all_tasks}
+
+5. ЗДОРОВЬЕ:
+{health_stats}
+"""
+
+        # 5. Запуск мыслительного процесса
+        system_prompt = get_prompt("strategist.monthly_review_system_event")
+        response = await agent._ask_llm_text(
+            system_prompt,
+            f"КОНТЕКСТ ДАННЫХ:\n{prompt_context}"
+        )
+
+        await safe_send_message(
+            bot,
+            user_id,
+            f"🗓 <b>Стратегический отчет за месяц</b>\n\n{response}"
+        )
+
+    except Exception as e:
+        logger.error(f"Monthly review failed: {e}")
 
 async def send_motivation_now(event_name: str):
     """

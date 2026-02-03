@@ -3,12 +3,10 @@ import asyncio
 from loguru import logger
 from aiogram import Router, F
 from aiogram.types import Message
-from aiogram.exceptions import TelegramBadRequest
-
 from src.infrastructure.container import get_container
 from src.utils.ux import ProgressReporter, keep_typing
+from src.utils.formatting import safe_reply
 from src.keyboards import get_planning_keyboard, get_confirmation_keyboard
-from src.agents.core_agent import LifeOSAgent
 
 router = Router()
 
@@ -45,11 +43,7 @@ async def handle_text(message: Message):
 
         edited = await progress.finish_with_response(response, reply_markup=keyboard)
         if not edited:
-            try:
-                await message.answer(response, reply_markup=keyboard)
-            except TelegramBadRequest:
-                plain_text = LifeOSAgent.strip_html(response)
-                await message.answer(plain_text, parse_mode=None, reply_markup=keyboard)
+            await safe_reply(message, response, reply_markup=keyboard)
 
         asyncio.create_task(agent.schedule_background_compression())
 
