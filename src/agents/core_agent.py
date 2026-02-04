@@ -920,6 +920,12 @@ class LifeOSAgent:
             
             if not ai_msg.tool_calls:
                 content = ai_msg.content or "Готово."
+                content, inline_checkins = self._extract_inline_checkins(content)
+                for checkin in inline_checkins:
+                    try:
+                        await self.tool_executor.execute("schedule_checkin", checkin)
+                    except Exception as e:
+                        logger.warning(f"Inline check-in scheduling failed: {e}")
                 await self.memory.add_message({"role": "assistant", "content": content})
                 return self._sanitize_html(content)
 
@@ -1021,6 +1027,35 @@ class LifeOSAgent:
         text = self._fix_html_tags(text)
         
         return text.strip()
+
+    def _extract_inline_checkins(self, text: str) -> tuple[str, list[dict]]:
+        """
+        Извлекает inline-теги чек-инов из текста и возвращает очищенный текст.
+        Формат тега: [schedule_checkin(YYYY-MM-DD HH:MM, "контекст")]
+        или [scheduled_checkin(...)].
+        """
+        if not text:
+            return text, []
+
+        pattern = re.compile(r"\[(?:schedule|scheduled)_checkin\((.*?)\)\]", re.DOTALL)
+        matches = pattern.findall(text)
+        if not matches:
+            return text, []
+
+        checkins: list[dict] = []
+        for inner in matches:
+            inner = inner.strip()
+            if "," not in inner:
+                continue
+            time_part, context_part = inner.split(",", 1)
+            time_str = time_part.strip().strip("\"").strip("'")
+            context_str = context_part.strip().strip("\"").strip("'")
+            if time_str and context_str:
+                checkins.append({"time": time_str, "context": context_str})
+
+        cleaned_text = pattern.sub("", text)
+        cleaned_text = re.sub(r"\n{3,}", "\n\n", cleaned_text).strip()
+        return cleaned_text, checkins
     
     def _fix_html_tags(self, text: str) -> str:
         """
