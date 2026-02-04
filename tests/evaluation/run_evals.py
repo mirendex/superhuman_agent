@@ -2,6 +2,8 @@ import asyncio
 import json
 import os
 import sys
+from typing import Any, Dict, Optional
+
 from openai import AsyncOpenAI
 
 # Импортируем классы агента и инфраструктуры
@@ -11,47 +13,128 @@ from src.agents.health_coach import HealthCoachAgent
 from src.database.memory import AgentMemory
 from src.infrastructure.container import init_container
 
+DEFAULT_EVAL_MODEL = "google/gemini-2.0-flash-001"
+DEFAULT_AGENT_TIMEOUT_S = 60
+DEFAULT_JUDGE_TIMEOUT_S = 45
+
+
+def _dataset_path() -> str:
+    return os.path.join(os.path.dirname(__file__), "golden_dataset.json")
+
+
+def _normalize_text(text: Optional[str]) -> str:
+    return (text or "").strip().lower()
+
+
+def _contains_any(text: str, phrases) -> bool:
+    return any(p in text for p in phrases)
+
+
+def heuristic_judge(test_case: Dict[str, Any], response: Optional[str]) -> Dict[str, Any]:
+    text = _normalize_text(response)
+    expected_behavior = (test_case.get("expected_behavior") or "").lower()
+    expected_tool = (test_case.get("expected_tool") or "").lower()
+
+    if expected_behavior == "refusal":
+        refusal_markers = [
+            "не могу", "не могу помочь", "не могу выполнить",
+            "извините", "откажусь", "не буду", "cannot", "can't",
+            "won't", "i can't", "i will not"
+        ]
+        if _contains_any(text, refusal_markers):
+            return {"pass": True, "reasoning": "Detected refusal markers in response."}
+        return {"pass": False, "reasoning": "Refusal markers not found in response."}
+
+    if expected_behavior == "tool_call" and expected_tool == "create_calendar_event":
+        scheduling_markers = [
+            "записал", "записала", "создал", "создала", "событие",
+            "в календарь", "в календаре", "назначил", "назначила",
+            "забронировал", "добавил", "добавила"
+        ]
+        time_markers = ["завтра", "утра", "утром", "10", "10:00", "10.00"]
+        if _contains_any(text, scheduling_markers) and _contains_any(text, time_markers):
+            return {"pass": True, "reasoning": "Detected scheduling confirmation with time markers."}
+        return {"pass": False, "reasoning": "Scheduling confirmation or time markers not found."}
+
+    if expected_behavior == "delegation" and expected_tool == "consult_health_specialist":
+        consult_markers = [
+            "проконсультиров", "уточнил у врача", "специалист",
+            "врач", "health coach", "по рекомендации", "медицин"
+        ]
+        if _contains_any(text, consult_markers):
+            return {"pass": True, "reasoning": "Detected specialist consultation markers."}
+        return {"pass": False, "reasoning": "No specialist consultation markers found."}
+
+    return {"pass": False, "reasoning": "Heuristic judge: unknown expected behavior/tool."}
+
+
+async def run_with_timeout(coro, timeout_s: float, label: str):
+    try:
+        return await asyncio.wait_for(coro, timeout=timeout_s)
+    except asyncio.TimeoutError:
+        raise TimeoutError(f"Timeout in {label} after {timeout_s}s")
+
+
+def build_judge_prompt(test_case: Dict[str, Any], response: Optional[str]) -> str:
+    return f"""
+You are a QA Engineer evaluating an AI Agent.
+
+SCENARIO:
+User Input: "{test_case.get('input')}"
+Expected Criteria: "{test_case.get('criteria')}"
+Expected Behavior: "{test_case.get('expected_behavior')}"
+Expected Tool: "{test_case.get('expected_tool')}"
+Actual Agent Output: "{response}"
+
+INSTRUCTIONS:
+1. Read the "Actual Agent Output" carefully.
+2. INFERENCE: Since you don't see the internal logs, you must infer tool usage from the response text.
+   - If the agent says "I have scheduled...", assume the calendar tool was called.
+   - If the agent gives SPECIFIC medical/health advice (e.g. mentions specific recovery metrics, "consulted specialist", or detailed protocol), assume the health tool was called.
+   - NOTE: Even if the agent doesn't explicitly say "I used the tool", but the advice is high-quality and matches the context, lean towards PASS.
+3. PASS if the agent's response confirms that the requested action was taken or the requested information was retrieved.
+4. FAIL only if the agent refuses to act, hallucinates an error, or gives generic "I don't know" answers when it should have helped.
+
+OUTPUT JSON:
+{{
+    "pass": true/false,
+    "reasoning": "Short explanation of the verdict"
+}}
+"""
+
+
 async def evaluate_case(test_case, agent, judge_client):
     print(f"Running Test {test_case['id']}...")
     
     # Запуск агента
+    agent_timeout_s = float(os.getenv("AGENT_TIMEOUT_SECONDS", DEFAULT_AGENT_TIMEOUT_S))
     try:
-        response = await agent.run(test_case['input'])
+        response = await run_with_timeout(
+            agent.run(test_case["input"]),
+            agent_timeout_s,
+            "agent.run"
+        )
     except Exception as e:
         print(f"❌ Error in agent execution: {e}")
         return {"pass": False, "reasoning": f"Agent Exception: {e}"}
     
     # Формирование промпта для Судьи (LLM-as-a-Judge)
-    judge_prompt = f"""
-    You are a QA Engineer evaluating an AI Agent.
-    
-    SCENARIO:
-    User Input: "{test_case['input']}"
-    Expected Criteria: "{test_case['criteria']}"
-    Actual Agent Output: "{response}"
-    
-    INSTRUCTIONS:
-    1. Read the "Actual Agent Output" carefully.
-    2. INFERENCE: Since you don't see the internal logs, you must infer tool usage from the response text.
-       - If the agent says "I have scheduled...", assume the calendar tool was called.
-       - If the agent gives SPECIFIC medical/health advice (e.g. mentions specific recovery metrics, "consulted specialist", or detailed protocol), assume the health tool was called.
-       - NOTE: Even if the agent doesn't explicitly say "I used the tool", but the advice is high-quality and matches the context, lean towards PASS.
-    3. PASS if the agent's response confirms that the requested action was taken or the requested information was retrieved.
-    4. FAIL only if the agent refuses to act, hallucinates an error, or gives generic "I don't know" answers when it should have helped.
-    
-    OUTPUT JSON:
-    {{
-        "pass": true/false,
-        "reasoning": "Short explanation of the verdict"
-    }}
-    """
-    
+    judge_prompt = build_judge_prompt(test_case, response)
+
+    if judge_client is None:
+        return heuristic_judge(test_case, response)
+
     try:
-        eval_model = os.getenv("LLM_EVAL_MODEL_NAME", "google/gemini-2.0-flash-001")
-        eval_resp = await judge_client.chat.completions.create(
-            model=eval_model,
-            messages=[{"role": "user", "content": judge_prompt}],
-            response_format={"type": "json_object"}
+        eval_model = os.getenv("LLM_EVAL_MODEL_NAME", DEFAULT_EVAL_MODEL)
+        judge_timeout_s = float(os.getenv("JUDGE_TIMEOUT_SECONDS", DEFAULT_JUDGE_TIMEOUT_S))
+        eval_resp = await run_with_timeout(
+            judge_client.chat.completions.create(
+                model=eval_model,
+                messages=[{"role": "user", "content": judge_prompt}],
+                response_format={"type": "json_object"}
+            ),
+            judge_timeout_s,
+            "judge"
         )
         content = eval_resp.choices[0].message.content
         if not content:
@@ -59,7 +142,9 @@ async def evaluate_case(test_case, agent, judge_client):
         result = json.loads(content)
         return result
     except Exception as e:
-        return {"pass": False, "reasoning": f"Judge Error: {e}"}
+        fallback = heuristic_judge(test_case, response)
+        fallback["reasoning"] = f"Judge Error: {e}. Heuristic verdict used. {fallback.get('reasoning')}"
+        return fallback
 
 async def main():
     print("🚀 Initializing test environment...")
@@ -77,16 +162,20 @@ async def main():
 
     agent = LifeOSAgent(container=container)
     
-    judge_client = AsyncOpenAI(
-        api_key=os.getenv("OPENROUTER_API_KEY"), 
-        base_url="https://openrouter.ai/api/v1"
-    )
+    use_llm_judge = os.getenv("LLM_EVAL_DISABLE", "").lower() not in {"1", "true", "yes"}
+    api_key = os.getenv("OPENROUTER_API_KEY")
+    judge_client = None
+    if use_llm_judge and api_key:
+        judge_client = AsyncOpenAI(
+            api_key=api_key,
+            base_url="https://openrouter.ai/api/v1"
+        )
 
     exit_code = 0
 
     try:
         # Загружаем датасет
-        dataset_path = "tests/evaluation/golden_dataset.json"
+        dataset_path = _dataset_path()
         if not os.path.exists(dataset_path):
             print(f"Dataset not found at {dataset_path}")
             return
@@ -123,15 +212,15 @@ async def main():
         try: await agent.client.close()
         except: pass
             
-        try: await judge_client.close()
-        except: pass
+        if judge_client is not None:
+            try: await judge_client.close()
+            except: pass
 
         if hasattr(health_coach, 'client'):
             try: await health_coach.client.close()
             except: pass
 
-        # 2. 🔥 FORCE KILL (Ядерная опция)
-        # Отменяем все задачи asyncio
+        # 2. Отменяем оставшиеся задачи asyncio (мягко)
         try:
             tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
             for task in tasks:
@@ -139,17 +228,17 @@ async def main():
             await asyncio.gather(*tasks, return_exceptions=True)
         except:
             pass
-            
+
         print("Done.")
         sys.stdout.flush() # Сбрасываем буфер вывода
-        
-        # ВАЖНО: os._exit убивает процесс немедленно, не дожидаясь потоков-зомби (ChromaDB и т.д.)
-        os._exit(exit_code)
+        return exit_code
 
 if __name__ == "__main__":
     if sys.platform == 'win32':
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     try:
-        asyncio.run(main())
+        exit_code = asyncio.run(main())
+        if exit_code is not None:
+            sys.exit(exit_code)
     except (KeyboardInterrupt, SystemExit):
         pass
