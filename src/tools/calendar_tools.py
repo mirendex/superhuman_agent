@@ -466,7 +466,20 @@ class GoogleCalendarManager:
                 else:
                     changes.append(f"📝 Событие: {event_summary}")
                 if data.start_time:
-                    changes.append(f"⏰ Время -> {data.start_time}")
+                    old_start_raw = current_event.get('start', {}).get('dateTime', current_event.get('start', {}).get('date', '???'))
+                    try:
+                        old_start_dt = pendulum.parse(old_start_raw).in_timezone(self.user_tz)
+                        old_start_str = old_start_dt.format("DD.MM HH:mm")
+                    except Exception:
+                        old_start_str = str(old_start_raw)
+
+                    try:
+                        new_start_dt = self._parse_user_datetime(data.start_time)
+                        new_start_str = new_start_dt.format("DD.MM HH:mm")
+                    except Exception:
+                        new_start_str = data.start_time
+
+                    changes.append(f"⏰ Время: {old_start_str} -> {new_start_str}")
                 return f"✏️ <b>Редактирование события</b>\n" + "\n".join(changes)
 
             patch_body = {}
