@@ -182,7 +182,7 @@ async def handle_action_cancel(callback: CallbackQuery):
         
     system_injection = (
         f"SYSTEM_EVENT: User CANCELLED action '{tool_name}'. "
-        f"Ask user what to do next."
+        f"Resume the previous task (e.g. report generation) taking into account that the action was cancelled."
     )
     
     await continue_in_same_message(callback.message, new_base_text, system_injection)

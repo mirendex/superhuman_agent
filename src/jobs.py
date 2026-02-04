@@ -1,4 +1,5 @@
 import json
+import re
 import pendulum
 from loguru import logger
 from apscheduler.triggers.date import DateTrigger
@@ -8,6 +9,19 @@ from src.tools.health_tools import GoogleFitManager, get_health_data_tool
 from src.tools.calendar_tools import GoogleCalendarManager, GoogleTasksManager
 from src.prompts import get_prompt
 from src.utils.formatting import safe_send_message
+from src.keyboards import get_confirmation_keyboard
+
+def _extract_approval(text: str):
+    """Возвращает (text_without_tag, keyboard_or_none) при наличии тега подтверждения."""
+    match = re.search(r'\[APPROVAL_REQUIRED:(\d+)\]', text)
+    if not match:
+        return text, None
+
+    action_id = int(match.group(1))
+    keyboard = get_confirmation_keyboard(action_id)
+    clean_text = text.replace(match.group(0), "").strip()
+    clean_text += "\n\n❓ <b>Требуется подтверждение:</b>"
+    return clean_text, keyboard
 
 async def evening_daily_review():
     """Умный вечерний цикл."""
@@ -84,7 +98,10 @@ async def evening_daily_review():
         )
         
         response = await agent.run(prompt)
-        await safe_send_message(bot, user_id, f"🌙 <b>Вечерний Штаб</b>\n\n{response}")
+        final_text, keyboard = _extract_approval(
+            f"🌙 <b>Вечерний Штаб</b>\n\n{response}"
+        )
+        await safe_send_message(bot, user_id, final_text, reply_markup=keyboard)
         
     except Exception as e:
         logger.error(f"Ошибка в evening_daily_review: {e}")
@@ -100,7 +117,10 @@ async def weekly_review_job():
 
         prompt = get_prompt("strategist.weekly_review_system_event")
         response = await agent.run(prompt)
-        await safe_send_message(bot, user_id, f"📊 <b>Итоги недели</b>\n\n{response}")
+        final_text, keyboard = _extract_approval(
+            f"📊 <b>Итоги недели</b>\n\n{response}"
+        )
+        await safe_send_message(bot, user_id, final_text, reply_markup=keyboard)
     except Exception as e:
         logger.error(f"Ошибка в weekly_review_job: {e}")
 
@@ -173,10 +193,14 @@ async def monthly_review_job():
             f"КОНТЕКСТ ДАННЫХ:\n{prompt_context}"
         )
 
+        final_text, keyboard = _extract_approval(
+            f"🗓 <b>Стратегический отчет за месяц</b>\n\n{response}"
+        )
         await safe_send_message(
             bot,
             user_id,
-            f"🗓 <b>Стратегический отчет за месяц</b>\n\n{response}"
+            final_text,
+            reply_markup=keyboard
         )
 
     except Exception as e:
