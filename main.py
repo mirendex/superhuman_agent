@@ -4,6 +4,7 @@ import asyncio
 import logging
 import pendulum
 from dotenv import load_dotenv
+from datetime import datetime, timedelta
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties 
@@ -110,13 +111,18 @@ async def main():
     scheduler.add_job(weekly_review_job, CronTrigger(day_of_week='sun', hour=22, minute=0), id="weekly_review", replace_existing=True)
     scheduler.add_job(
         monthly_review_job,
-        CronTrigger(day=1, hour=10, minute=0),
+        trigger="cron",
+        day=1,
+        hour=10,
+        minute=0,
         id="monthly_review",
-        replace_existing=True
+        replace_existing=True,
+        timezone=container.user_tz
     )
     scheduler.add_job(plan_morning_motivation, CronTrigger(hour=4, minute=0), id="planner_morning", replace_existing=True)
     
     scheduler.start()
+    logger.info("📅 Планировщик задач запущен (Monthly Review: 1-е число, 09:00)")
     logger.info("LifeOS Bio-Bot запущен...")
     
     await bot.delete_webhook(drop_pending_updates=True)
