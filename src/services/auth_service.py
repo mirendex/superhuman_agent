@@ -1,0 +1,20 @@
+from src.infrastructure.google_auth import GoogleAuthService
+
+
+class AuthService:
+    """Сервис авторизации. Изолирует провайдера OAuth от хендлеров."""
+
+    def needs_authorization(self) -> bool:
+        return GoogleAuthService.needs_authorization()
+
+    def has_pending_auth(self) -> bool:
+        return GoogleAuthService.has_pending_auth()
+
+    def generate_auth_url(self) -> str | None:
+        return GoogleAuthService.generate_auth_url()
+
+    def exchange_auth_code(self, auth_code: str) -> bool:
+        return GoogleAuthService.exchange_auth_code(auth_code)
+
+    def invalidate_credentials(self) -> None:
+        GoogleAuthService.invalidate_credentials()

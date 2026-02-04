@@ -18,10 +18,11 @@ from src.database.memory import AgentMemory
 from src.agents.core_agent import LifeOSAgent
 from src.agents.strategist import StrategistAgent
 from src.agents.health_coach import HealthCoachAgent
+from src.services.auth_service import AuthService
 from src.tools.notification_tools import init_notification_system
 
 # Импорт хендлеров и задач
-from src.handlers import commands, callbacks, media, messages
+from src.handlers import commands, callbacks, media, messages, planning_callbacks, action_callbacks
 from src.jobs import evening_daily_review, weekly_review_job, monthly_review_job, plan_morning_motivation
 
 load_dotenv()
@@ -77,6 +78,9 @@ async def main():
     container.register_strategist(strategist)
     container.register_health_coach(health_coach)
     container.register_user(ALLOWED_USER_ID, USER_TZ)
+
+    auth_service = AuthService()
+    container.register_auth_service(auth_service)
     
     # Агент (важно: регистрируем ПОСЛЕ создания контейнера, так как он его использует)
     agent = LifeOSAgent(container=container)
@@ -88,6 +92,8 @@ async def main():
     # 3. Регистрация роутеров (хендлеров)
     dp.include_router(commands.router)
     dp.include_router(callbacks.router)
+    dp.include_router(planning_callbacks.router)
+    dp.include_router(action_callbacks.router)
     dp.include_router(media.router)
     dp.include_router(messages.router) # Должен быть последним, т.к. ловит весь текст
     

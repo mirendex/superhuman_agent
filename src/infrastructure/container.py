@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from src.agents.health_coach import HealthCoachAgent
     from src.tools.notification_tools import NotificationService
     from src.agents.core_agent import LifeOSAgent  # <--- Добавлено для CoreAgent
+    from src.services.auth_service import AuthService
 
 
 # Константа по умолчанию для модели LLM
@@ -47,6 +48,7 @@ class ServiceContainer:
     - health_coach: HealthCoachAgent
     - notification_service: NotificationService
     - core_agent: LifeOSAgent  # <--- Добавлено
+    - auth_service: AuthService
     - user_id: ID разрешенного пользователя
     - user_tz: Таймзона пользователя
     - llm_model: Название модели LLM
@@ -60,6 +62,7 @@ class ServiceContainer:
         self._health_coach: Optional["HealthCoachAgent"] = None
         self._notification_service: Optional["NotificationService"] = None
         self._core_agent: Optional["LifeOSAgent"] = None  # <--- Добавлено поле для агента
+        self._auth_service: Optional["AuthService"] = None
         self._user_id: Optional[str] = None
         self._user_tz: str = "Europe/Berlin"
         self._llm_model: str = os.getenv("LLM_MODEL_NAME", DEFAULT_LLM_MODEL)
@@ -99,6 +102,11 @@ class ServiceContainer:
     def register_core_agent(self, agent: "LifeOSAgent") -> "ServiceContainer":
         """Регистрирует основной LifeOSAgent."""
         self._core_agent = agent
+        return self
+
+    def register_auth_service(self, service: "AuthService") -> "ServiceContainer":
+        """Регистрирует AuthService."""
+        self._auth_service = service
         return self
     
     def register_user(self, user_id: str, user_tz: str = "Europe/Berlin") -> "ServiceContainer":
@@ -162,6 +170,13 @@ class ServiceContainer:
         if self._core_agent is None:
             raise RuntimeError("CoreAgent not registered. Call container.register_core_agent() first.")
         return self._core_agent
+
+    @property
+    def auth_service(self) -> "AuthService":
+        """Возвращает AuthService. Бросает ошибку если не зарегистрирован."""
+        if self._auth_service is None:
+            raise RuntimeError("AuthService not registered. Call container.register_auth_service() first.")
+        return self._auth_service
     
     @property
     def user_id(self) -> str:
@@ -191,6 +206,9 @@ class ServiceContainer:
     
     def has_notification_service(self) -> bool:
         return self._notification_service is not None
+
+    def has_auth_service(self) -> bool:
+        return self._auth_service is not None
 
 
 # --- Глобальный экземпляр контейнера (Singleton) ---

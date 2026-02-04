@@ -1,5 +1,4 @@
 import asyncio
-import re
 from loguru import logger
 from aiogram import Bot
 from aiogram.types import Message
@@ -8,6 +7,7 @@ from aiogram.exceptions import TelegramBadRequest
 from src.infrastructure.container import get_container
 from src.keyboards import get_confirmation_keyboard
 from src.agents.core_agent import LifeOSAgent
+from src.services.agent_response_processor import AgentResponseProcessor
 
 async def keep_typing(chat_id: int, bot: Bot):
     """Показывает статус 'typing' пока агент думает."""
@@ -95,15 +95,12 @@ async def continue_in_same_message(message: Message, base_text: str, system_prom
         response = await agent.run(system_prompt)
         
         # Обработка тегов подтверждения в цепочке действий
-        match = re.search(r'\[APPROVAL_REQUIRED:(\d+)\]', response)
+        parsed = AgentResponseProcessor.parse_approval_tag(response)
         keyboard = None
-        
-        if match:
-            action_id = int(match.group(1))
-            keyboard = get_confirmation_keyboard(action_id)
-            # Убираем тег из текста
-            response = response.replace(match.group(0), "").strip()
-            response += "\n\n❓ <b>Требуется подтверждение:</b>"
+
+        if parsed.approval_action_id is not None:
+            keyboard = get_confirmation_keyboard(parsed.approval_action_id)
+            response = parsed.response
 
         # 3. Финальное обновление сообщения
         final_text = f"{base_text}\n\n{response}"

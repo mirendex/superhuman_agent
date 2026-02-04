@@ -3,13 +3,13 @@ from aiogram.filters import Command, CommandStart
 from aiogram.types import Message
 
 from src.infrastructure.container import get_container
-from src.infrastructure.google_auth import GoogleAuthService
 
 router = Router()
 
 @router.message(CommandStart())
 async def cmd_start(message: Message):
-    auth_status = "🟢 Подключен" if not GoogleAuthService.needs_authorization() else "🔴 Требуется /auth"
+    auth_service = get_container().auth_service
+    auth_status = "🟢 Подключен" if not auth_service.needs_authorization() else "🔴 Требуется /auth"
     await message.answer(
         "🚀 <b>LifeOS v3.3</b>\n\n"
         f"<b>Google:</b> {auth_status}\n\n"
@@ -29,10 +29,11 @@ async def cmd_reset(message: Message):
 
 @router.message(Command("auth"))
 async def cmd_auth(message: Message):
-    if not GoogleAuthService.needs_authorization():
+    auth_service = get_container().auth_service
+    if not auth_service.needs_authorization():
         await message.answer("✅ Google авторизация уже активна! Всё работает.")
         return
-    auth_url = GoogleAuthService.generate_auth_url()
+    auth_url = auth_service.generate_auth_url()
     if not auth_url:
         await message.answer("❌ Не удалось сгенерировать ссылку. Проверь credentials.json.")
         return
@@ -50,7 +51,8 @@ async def cmd_auth(message: Message):
 
 @router.message(Command("authcode"))
 async def cmd_authcode(message: Message):
-    if not GoogleAuthService.has_pending_auth():
+    auth_service = get_container().auth_service
+    if not auth_service.has_pending_auth():
         await message.answer("⚠️ Нет активного запроса. Сначала выполни /auth")
         return
     parts = message.text.split(maxsplit=1)
@@ -59,7 +61,7 @@ async def cmd_authcode(message: Message):
         return
     auth_code = parts[1].strip()
     status_msg = await message.answer("⏳ Проверяю код...")
-    success = GoogleAuthService.exchange_auth_code(auth_code)
+    success = auth_service.exchange_auth_code(auth_code)
     if success:
         await status_msg.edit_text(
             "✅ <b>Авторизация успешна!</b>\n\n"
@@ -80,8 +82,9 @@ async def cmd_authcode(message: Message):
 
 @router.message(Command("authstatus"))
 async def cmd_authstatus(message: Message):
-    if GoogleAuthService.needs_authorization():
-        pending = " (ожидается код)" if GoogleAuthService.has_pending_auth() else ""
+    auth_service = get_container().auth_service
+    if auth_service.needs_authorization():
+        pending = " (ожидается код)" if auth_service.has_pending_auth() else ""
         await message.answer(f"🔴 <b>Не авторизован</b>{pending}")
     else:
         await message.answer("🟢 <b>Авторизация активна</b>")
