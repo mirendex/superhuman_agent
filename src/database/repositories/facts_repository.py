@@ -1,18 +1,35 @@
 from __future__ import annotations
 
 import json
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, Callable, Any
 
 from sqlalchemy import select, delete
 
 from src.database.models import UserFact
-from src.infrastructure.vector_store import VectorStoreProtocol
+from src.infrastructure.vector_store import VectorStoreProtocol, build_vector_store
 
 
 class FactsRepository:
     def __init__(self, session_maker, vector_store: VectorStoreProtocol) -> None:
         self._session_maker = session_maker
         self._vector_store = vector_store
+
+    @classmethod
+    async def create(
+        cls,
+        session_maker,
+        *,
+        db_path: str,
+        use_chroma: bool = True,
+        vector_store: Optional[VectorStoreProtocol] = None,
+        vector_store_factory: Optional[Callable[[str, Any, bool], VectorStoreProtocol]] = None,
+    ) -> "FactsRepository":
+        if vector_store is None:
+            factory = vector_store_factory or build_vector_store
+            vector_store = factory(db_path, session_maker, use_chroma)
+
+        await vector_store.initialize()
+        return cls(session_maker, vector_store)
 
     async def save_fact(self, text: str, category: str, embedding: Optional[List[float]]) -> Optional[int]:
         async with self._session_maker() as s:

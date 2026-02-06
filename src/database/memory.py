@@ -10,7 +10,6 @@ import re
 
 from src.utils.logger import logger
 from typing import List, Optional, Dict, Any, Callable
-from functools import lru_cache
 from sqlalchemy import select, delete
 from openai import AsyncOpenAI
 
@@ -23,7 +22,7 @@ from src.database.models import (
     SystemState,
     PendingAction,
 )
-from src.infrastructure.vector_store import VectorStoreProtocol, build_vector_store
+from src.infrastructure.vector_store import VectorStoreProtocol
 from src.database.repositories import (
     MessagesRepository,
     FactsRepository,
@@ -31,22 +30,7 @@ from src.database.repositories import (
     NutritionRepository,
 )
 from src.services.profile_service import extract_profile_updates_from_text
-
-# Подсчёт токенов для управления контекстом
-try:
-    import tiktoken
-    TIKTOKEN_AVAILABLE = True
-except ImportError:
-    TIKTOKEN_AVAILABLE = False
-    logger.info("tiktoken не установлен, используется приблизительный подсчёт токенов")
-
-
-@lru_cache(maxsize=1)
-def _get_tiktoken_encoder():
-    """Возвращает кэшированный tiktoken encoder."""
-    if TIKTOKEN_AVAILABLE:
-        return tiktoken.get_encoding("cl100k_base")
-    return None
+from src.services.token_service import TokenService
 
 
 # ==========================================
@@ -77,6 +61,7 @@ class AgentMemory:
         use_chroma: bool = True,
         vector_store: Optional[VectorStoreProtocol] = None,
         vector_store_factory: Optional[Callable[[str, Any, bool], VectorStoreProtocol]] = None,
+        token_service: Optional[TokenService] = None,
     ):
         self.engine, self.async_session = create_engine_and_session(db_path)
         self._use_chroma = use_chroma
@@ -87,8 +72,9 @@ class AgentMemory:
             base_url="https://openrouter.ai/api/v1"
         )
         
-        self.vector_store: Optional[VectorStoreProtocol] = vector_store
+        self._vector_store: Optional[VectorStoreProtocol] = vector_store
         self._vector_store_factory = vector_store_factory
+        self.token_service = token_service or TokenService()
 
         self.messages_repo = MessagesRepository(self.async_session)
         self.profile_repo = UserProfileRepository(self.async_session)
@@ -114,13 +100,13 @@ class AgentMemory:
         await init_db(self.engine)
         await self._init_defaults()
         
-        if self.vector_store is None:
-            factory = self._vector_store_factory or build_vector_store
-            self.vector_store = factory(self._db_path, self.async_session, self._use_chroma)
-
-        self.facts_repo = FactsRepository(self.async_session, self.vector_store)
-
-        await self.vector_store.initialize()
+        self.facts_repo = await FactsRepository.create(
+            self.async_session,
+            db_path=self._db_path,
+            use_chroma=self._use_chroma,
+            vector_store=self._vector_store,
+            vector_store_factory=self._vector_store_factory,
+        )
 
     async def _init_defaults(self):
         """Инициализация значений по умолчанию."""
@@ -258,17 +244,12 @@ class AgentMemory:
     
     def count_tokens(self, text: str) -> int:
         """Подсчитывает количество токенов в тексте."""
-        if not text:
-            return 0
-        encoder = _get_tiktoken_encoder()
-        if encoder:
-            return len(encoder.encode(text))
-        return len(text) // 3
+        return self.token_service.count_tokens(text)
     
     async def count_history_tokens(self) -> int:
         """Подсчитывает токены во всей истории."""
         await self._ensure_initialized()
-        return await self.messages_repo.count_history_tokens(self.count_tokens)
+        return await self.messages_repo.count_history_tokens(self.token_service.count_tokens)
 
     async def clear_history(self):
         """Очищает историю сообщений."""
