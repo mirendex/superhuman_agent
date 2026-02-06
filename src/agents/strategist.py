@@ -8,6 +8,7 @@ from tenacity import retry, stop_after_attempt, retry_if_exception_type
 from openai import APIConnectionError, RateLimitError
 
 from src.database.memory import AgentMemory, UserFact
+from src.infrastructure.vector_store import build_vector_store
 from src.agents.health_coach import HealthCoachAgent
 from src.tools.calendar_tools import get_calendar_density_tool
 from src.utils.structured_llm import StructuredLLMClient
@@ -73,7 +74,7 @@ class StrategistAgent:
             model=self.model,
             default_headers={"HTTP-Referer": "https://github.com/LifeOS", "X-Title": "LifeOS Strategist"}
         )
-        self.memory = AgentMemory()
+        self.memory = AgentMemory(vector_store_factory=build_vector_store)
         self.health_critic = HealthCoachAgent()
 
     # --- ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ ---

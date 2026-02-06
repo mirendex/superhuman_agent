@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 load_dotenv()
 
 from src.database.memory import AgentMemory, UserFact
+from src.infrastructure.vector_store import build_vector_store
 from src.agents.core_agent import LifeOSAgent
 from src.infrastructure.container import ServiceContainer  # <--- NEW IMPORT
 
@@ -26,7 +27,7 @@ async def inspect_what_agent_sees():
     print(f"{BOLD}🕵️‍♂️  AGENT CONTEXT INSPECTION (FULL DEBUG){RESET}\n")
     
     # 1. Initialize Memory
-    memory = AgentMemory()
+    memory = AgentMemory(vector_store_factory=build_vector_store)
     
     # 2. Initialize Container (Required for Dependency Injection)
     container = ServiceContainer()

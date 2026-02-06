@@ -167,6 +167,7 @@ CALENDAR_TOOLS = [
                     "event_id": {"type": "string", "description": "ID события (возьми из list_calendar_events)"},
                     "summary": {"type": "string", "description": "Новое название (опционально)"},
                     "start_time": {"type": "string", "description": "Новое время ISO (опционально)"},
+                    "end_time": {"type": "string", "description": "Новое время окончания ISO (опционально)"},
                     "duration_minutes": {"type": "integer", "description": "Новая длительность (опционально)"},
                     "color_category": {"type": "string", "enum": ["work", "english", "college", "rest", "chores", "banana", "sleep", "transport", "nutrition", "sport"]}
                 },

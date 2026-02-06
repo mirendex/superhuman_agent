@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import Column, Integer, String, Text, DateTime, Float
 from sqlalchemy.orm import declarative_base
@@ -21,7 +21,7 @@ class UserFact(Base):
     category = Column(String)
     fact_text = Column(String)
     embedding_json = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
 class StrategicGoal(Base):
@@ -30,7 +30,7 @@ class StrategicGoal(Base):
     goal_name = Column(String)
     status = Column(String, default="active")
     roadmap_json = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
 class WeeklyReviewLog(Base):
@@ -43,7 +43,7 @@ class WeeklyReviewLog(Base):
     summary_text = Column(Text)
     key_wins = Column(Text)
     blockers = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
 class ChatMessage(Base):
@@ -51,7 +51,7 @@ class ChatMessage(Base):
     id = Column(Integer, primary_key=True)
     role = Column(String)
     content_json = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
 class SystemState(Base):
@@ -66,7 +66,7 @@ class PendingNutritionLog(Base):
     __tablename__ = "pending_nutrition_logs"
     user_id = Column(Integer, primary_key=True)
     nutrition_data_json = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
 class PendingAction(Base):
@@ -78,4 +78,4 @@ class PendingAction(Base):
     tool_name = Column(String)
     tool_args_json = Column(Text)
     preview_text = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))

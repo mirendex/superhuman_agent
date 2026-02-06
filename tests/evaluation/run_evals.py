@@ -11,6 +11,7 @@ from src.agents.core_agent import LifeOSAgent
 from src.agents.strategist import StrategistAgent
 from src.agents.health_coach import HealthCoachAgent
 from src.database.memory import AgentMemory
+from src.infrastructure.vector_store import build_vector_store
 from src.infrastructure.container import init_container
 
 DEFAULT_EVAL_MODEL = "google/gemini-2.0-flash-001"
@@ -151,7 +152,7 @@ async def main():
     
     # Инициализация контейнера и зависимостей
     container = init_container()
-    memory = AgentMemory()
+    memory = AgentMemory(vector_store_factory=build_vector_store)
     strategist = StrategistAgent()
     health_coach = HealthCoachAgent()
 

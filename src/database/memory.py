@@ -6,11 +6,10 @@
 import json
 import os
 import asyncio
-from datetime import datetime
-import re  # <--- Не забудьте добавить import re в начало файла
+import re
 
 from src.utils.logger import logger
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Callable
 from functools import lru_cache
 from sqlalchemy import select, delete
 from openai import AsyncOpenAI
@@ -21,18 +20,17 @@ from src.database.models import (
     UserFact,
     StrategicGoal,
     WeeklyReviewLog,
-    ChatMessage,
     SystemState,
-    PendingNutritionLog,
     PendingAction,
 )
-from src.infrastructure.vector_store import (
-    CHROMADB_AVAILABLE,
-    ChromaVectorStore,
-    NumpyVectorStore,
-    VectorStoreProtocol,
-    batch_cosine_similarity,
+from src.infrastructure.vector_store import VectorStoreProtocol, build_vector_store
+from src.database.repositories import (
+    MessagesRepository,
+    FactsRepository,
+    UserProfileRepository,
+    NutritionRepository,
 )
+from src.services.profile_service import extract_profile_updates_from_text
 
 # Подсчёт токенов для управления контекстом
 try:
@@ -50,9 +48,6 @@ def _get_tiktoken_encoder():
         return tiktoken.get_encoding("cl100k_base")
     return None
 
-
-if not CHROMADB_AVAILABLE:
-    logger.info("ChromaDB не установлен, используется SQLite + numpy для векторного поиска")
 
 # ==========================================
 # АСИНХРОННЫЙ МЕНЕДЖЕР ПАМЯТИ
@@ -76,7 +71,13 @@ class AgentMemory:
     _init_lock = asyncio.Lock()
     _initialized = False
     
-    def __init__(self, db_path="lifeos.db", use_chroma: bool = True):
+    def __init__(
+        self,
+        db_path: str = "lifeos.db",
+        use_chroma: bool = True,
+        vector_store: Optional[VectorStoreProtocol] = None,
+        vector_store_factory: Optional[Callable[[str, Any, bool], VectorStoreProtocol]] = None,
+    ):
         self.engine, self.async_session = create_engine_and_session(db_path)
         self._use_chroma = use_chroma
         self._db_path = db_path
@@ -86,7 +87,13 @@ class AgentMemory:
             base_url="https://openrouter.ai/api/v1"
         )
         
-        self.vector_store: Optional[VectorStoreProtocol] = None
+        self.vector_store: Optional[VectorStoreProtocol] = vector_store
+        self._vector_store_factory = vector_store_factory
+
+        self.messages_repo = MessagesRepository(self.async_session)
+        self.profile_repo = UserProfileRepository(self.async_session)
+        self.nutrition_repo = NutritionRepository(self.async_session)
+        self.facts_repo: Optional[FactsRepository] = None
         
         self._embedding_cache: Dict[str, List[float]] = {}
         self._cache_max_size = 100
@@ -107,10 +114,11 @@ class AgentMemory:
         await init_db(self.engine)
         await self._init_defaults()
         
-        if self._use_chroma and CHROMADB_AVAILABLE:
-            self.vector_store = ChromaVectorStore(self._db_path)
-        else:
-            self.vector_store = NumpyVectorStore(self.async_session)
+        if self.vector_store is None:
+            factory = self._vector_store_factory or build_vector_store
+            self.vector_store = factory(self._db_path, self.async_session, self._use_chroma)
+
+        self.facts_repo = FactsRepository(self.async_session, self.vector_store)
 
         await self.vector_store.initialize()
 
@@ -182,34 +190,12 @@ class AgentMemory:
         Перезаписывает предыдущие данные для того же пользователя.
         """
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            result = await s.execute(
-                select(PendingNutritionLog).filter_by(user_id=user_id)
-            )
-            existing = result.scalars().first()
-            
-            if existing:
-                existing.nutrition_data_json = json.dumps(nutrition_data, ensure_ascii=False)
-                existing.created_at = datetime.utcnow()
-            else:
-                s.add(PendingNutritionLog(
-                    user_id=user_id,
-                    nutrition_data_json=json.dumps(nutrition_data, ensure_ascii=False)
-                ))
-            await s.commit()
+        await self.nutrition_repo.save_pending_nutrition(user_id, nutrition_data)
 
     async def get_pending_nutrition(self, user_id: int) -> Optional[Dict[str, Any]]:
         """Получает сохранённые данные о еде для пользователя."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            result = await s.execute(
-                select(PendingNutritionLog).filter_by(user_id=user_id)
-            )
-            pending = result.scalars().first()
-            
-            if pending:
-                return json.loads(pending.nutrition_data_json)
-            return None
+        return await self.nutrition_repo.get_pending_nutrition(user_id)
 
     async def delete_pending_nutrition(self, user_id: int) -> bool:
         """
@@ -217,10 +203,7 @@ class AgentMemory:
         Возвращает True если запись была удалена.
         """
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            result = await s.execute(delete(PendingNutritionLog).filter_by(user_id=user_id))
-            await s.commit()
-            return result.rowcount > 0
+        return await self.nutrition_repo.delete_pending_nutrition(user_id)
 
     async def pop_pending_nutrition(self, user_id: int) -> Optional[Dict[str, Any]]:
         """
@@ -228,18 +211,7 @@ class AgentMemory:
         Атомарная операция для безопасного извлечения.
         """
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            result = await s.execute(
-                select(PendingNutritionLog).filter_by(user_id=user_id)
-            )
-            pending = result.scalars().first()
-            
-            if pending:
-                data = json.loads(pending.nutrition_data_json)
-                await s.execute(delete(PendingNutritionLog).filter_by(user_id=user_id))
-                await s.commit()
-                return data
-            return None
+        return await self.nutrition_repo.pop_pending_nutrition(user_id)
 
     # --- PENDING ACTIONS (HUMAN-IN-THE-LOOP) ---
     async def save_pending_action(self, user_id: str, tool_name: str, args: dict, preview: str) -> int:
@@ -277,54 +249,12 @@ class AgentMemory:
         if 'timestamp' not in message:
             import pendulum
             message['timestamp'] = pendulum.now().to_iso8601_string()
-        
-        async with self.async_session() as s:
-            s.add(ChatMessage(role=message.get("role"), content_json=json.dumps(message, ensure_ascii=False)))
-            await s.commit()
+        await self.messages_repo.add_message(message)
         
     async def get_recent_history(self, limit=20) -> List[Dict]:
         """Возвращает историю с временными метками."""
         await self._ensure_initialized()
-        import pendulum
-        
-        async with self.async_session() as s:
-            stmt = select(ChatMessage).order_by(ChatMessage.id.desc()).limit(limit)
-            result = await s.execute(stmt)
-            msgs = result.scalars().all()
-            
-            result_data = []
-            for m in reversed(msgs):
-                try:
-                    data = json.loads(m.content_json)
-                    
-                    if 'timestamp' in data:
-                        try:
-                            dt = pendulum.parse(data['timestamp'])
-                            now = pendulum.now()
-                            if dt.is_same_day(now):
-                                time_label = f"[Сегодня {dt.format('HH:mm')}]"
-                            elif dt.is_same_day(now.subtract(days=1)):
-                                time_label = f"[Вчера {dt.format('HH:mm')}]"
-                            else:
-                                time_label = f"[{dt.format('DD.MM HH:mm')}]"
-                            
-                            role = data.get('role')
-                            content = data.get('content')
-                            
-                            if role and content:
-                                # Добавляем время ТОЛЬКО к сообщениям пользователя
-                                if role == 'user':
-                                    data['content'] = f"{time_label} {content}"
-                                # Сообщения ассистента оставляем как есть (clean raw output)
-                        except:
-                            pass
-                    
-                    data.pop('timestamp', None)
-                    result_data.append(data)
-                except:
-                    result_data.append(json.loads(m.content_json))
-            
-            return result_data
+        return await self.messages_repo.get_recent_history(limit)
     
     def count_tokens(self, text: str) -> int:
         """Подсчитывает количество токенов в тексте."""
@@ -338,45 +268,17 @@ class AgentMemory:
     async def count_history_tokens(self) -> int:
         """Подсчитывает токены во всей истории."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            result = await s.execute(select(ChatMessage))
-            messages = result.scalars().all()
-            
-            if not messages:
-                return 0
-            
-            total_tokens = 0
-            for msg in messages:
-                try:
-                    data = json.loads(msg.content_json)
-                    role = data.get('role', '')
-                    content = data.get('content', '')
-                    total_tokens += 4
-                    total_tokens += self.count_tokens(role)
-                    total_tokens += self.count_tokens(content)
-                except:
-                    total_tokens += self.count_tokens(msg.content_json or "")
-            
-            return total_tokens
+        return await self.messages_repo.count_history_tokens(self.count_tokens)
 
     async def clear_history(self):
         """Очищает историю сообщений."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            await s.execute(delete(ChatMessage))
-            result = await s.execute(select(SystemState).filter_by(key="planning_phase"))
-            state = result.scalars().first()
-            if state:
-                state.value = "IDLE"
-            await s.commit()
+        await self.messages_repo.clear_history()
 
     async def get_message_count(self) -> int:
         """Возвращает количество сообщений."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            from sqlalchemy import func
-            result = await s.execute(select(func.count()).select_from(ChatMessage))
-            return result.scalar() or 0
+        return await self.messages_repo.get_message_count()
 
     async def compress_history(self, llm_client, model: str, keep_recent: int = 4) -> bool:
         """
@@ -384,117 +286,32 @@ class AgentMemory:
         Берет Старую Сводку + Новые Сообщения -> Генерирует Новую Сводку.
         """
         await self._ensure_initialized()
-        
-        async with self.async_session() as s:
-            # 1. Проверяем количество сообщений
-            from sqlalchemy import func
-            count_result = await s.execute(select(func.count()).select_from(ChatMessage))
-            total_msgs = count_result.scalar() or 0
-            
-            if total_msgs <= keep_recent + 2:
-                return False
-            
-            # 2. Выбираем сообщения для сжатия (все, кроме последних keep_recent)
-            stmt = select(ChatMessage).order_by(ChatMessage.id.asc())
-            result = await s.execute(stmt)
-            all_msgs = result.scalars().all()
-            to_compress = all_msgs[:-keep_recent] if keep_recent > 0 else all_msgs
-            
-            if len(to_compress) < 2:
-                return False
-            
-            # 3. Формируем текст новых сообщений
-            conversation_text = ""
-            ids_to_delete = []
-            for msg in to_compress:
-                ids_to_delete.append(msg.id)
-                try:
-                    data = json.loads(msg.content_json)
-                    role = data.get('role', 'unknown')
-                    content = data.get('content', '')[:2000] # Ограничиваем длину одного сообщения
-                    conversation_text += f"{role}: {content}\n"
-                except:
-                    pass
-            
-            # Обрезаем, если слишком много текста
-            if len(conversation_text) > 6000:
-                conversation_text = conversation_text[:6000] + "\n...[обрезано]..."
-    
-            # 4. Получаем ПРЕДЫДУЩУЮ сводку (UserFact)
-            fact_stmt = (
-                select(UserFact)
-                .filter_by(category="conversation_summary")
-                .order_by(UserFact.id.desc())
-                .limit(1)
-            )
-            fact_result = await s.execute(fact_stmt)
-            old_summary_fact = fact_result.scalars().first()
-            
-            old_summary_text = old_summary_fact.fact_text if old_summary_fact else "Нет предыдущей истории."
-            old_summary_id = old_summary_fact.id if old_summary_fact else None
-    
-        # 5. Генерируем новую сводку через LLM (вне транзакции БД)
-        try:
-            prompt = (
-                f"Ты — менеджер памяти AI. Твоя задача — обновить сводку диалога.\n\n"
-                f"📜 СТАРАЯ СВОДКА:\n{old_summary_text}\n\n"
-                f"💬 НОВЫЕ СООБЩЕНИЯ (которые сейчас будут удалены из чата):\n{conversation_text}\n\n"
-                f"ЗАДАЧА: Напиши НОВУЮ единую сводку (от 3-го лица). "
-                f"Объедини старые знания и новые события. "
-                f"Сохрани ключевые факты, даты и договоренности. Убери воду."
-            )
-    
-            resp = await llm_client.chat.completions.create(
-                model=model,
-                messages=[
-                    {"role": "system", "content": "Ты обновляешь долгосрочную память о диалоге."},
-                    {"role": "user", "content": prompt}
-                ],
-                max_tokens=600
-            )
-            new_summary = resp.choices[0].message.content.strip()
-    
-        except Exception as e:
-            logger.warning("Ошибка LLM при сжатии истории", error=str(e))
+        if not self.facts_repo:
             return False
-        
-        # 6. Обновляем БД: Удаляем старую сводку и старые сообщения
-        async with self.async_session() as s:
-            # Удаляем старый факт-сводку, чтобы не копились дубли
-            if old_summary_id:
-                await s.execute(delete(UserFact).where(UserFact.id == old_summary_id))
-            
-            # Удаляем сжатые сообщения
-            await s.execute(delete(ChatMessage).where(ChatMessage.id.in_(ids_to_delete)))
-            await s.commit()
-        
-        # 7. Сохраняем НОВУЮ сводку как факт
-        await self.save_fact(new_summary, category="conversation_summary")
-        
-        logger.info(
-            "История сжата (Rolling Update)",
-            msgs_deleted=len(to_compress),
-            old_len=len(old_summary_text),
-            new_len=len(new_summary)
-        )
-        return True
 
-    # --- ВСТАВИТЬ ЭТОТ МЕТОД В КЛАСС AgentMemory (например, перед get_profile_str) ---
+        return await self.messages_repo.compress_history(
+            llm_client=llm_client,
+            model=model,
+            keep_recent=keep_recent,
+            get_last_summary_fact=self.facts_repo.get_last_conversation_summary_fact,
+            save_summary_fact=lambda summary: self.save_fact(summary, category="conversation_summary"),
+            delete_summary_fact=lambda fact_id: self._delete_summary_fact(fact_id),
+        )
+
     async def get_last_conversation_summary(self) -> str:
         """Получает последнее сжатое резюме диалога."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            stmt = (
-                select(UserFact)
-                .filter_by(category="conversation_summary")
-                .order_by(UserFact.id.desc())
-                .limit(1)
-            )
-            result = await s.execute(stmt)
-            fact = result.scalars().first()
-            if fact:
-                return f"🗂 **РАНЕЕ В ДИАЛОГЕ**:\n{fact.fact_text}"
+        if not self.facts_repo:
             return ""
+        fact = await self.facts_repo.get_last_conversation_summary_fact()
+        if fact:
+            return f"🗂 **РАНЕЕ В ДИАЛОГЕ**:\n{fact[1]}"
+        return ""
+
+    async def _delete_summary_fact(self, fact_id: int) -> None:
+        if not self.facts_repo:
+            return
+        await self.facts_repo.delete_fact(fact_id)
 
     # --- FACTS ---
     def _extract_tags(self, text: str) -> str:
@@ -511,18 +328,7 @@ class AgentMemory:
     async def _sync_profile_from_text(self, text: str):
         """Пытается извлечь рост/вес из текста факта и обновить профиль."""
         try:
-            updates = {}
-            
-            # Поиск роста (например: "Рост 183", "height 183cm")
-            height_match = re.search(r'(?:рост|height)[\s:-]*(\d{2,3})', text, re.IGNORECASE)
-            if height_match:
-                updates['height'] = int(height_match.group(1))
-
-            # Поиск веса (например: "Вес 66", "weight 66.5 kg")
-            weight_match = re.search(r'(?:вес|weight)[\s:-]*(\d{2,3}(?:[.,]\d)?)', text, re.IGNORECASE)
-            if weight_match:
-                updates['weight'] = float(weight_match.group(1).replace(',', '.'))
-
+            updates = extract_profile_updates_from_text(text)
             if updates:
                 await self.update_profile(updates)
                 logger.info(f"🔄 Auto-synced profile from fact: {updates}")
@@ -534,6 +340,8 @@ class AgentMemory:
         """Сохраняет факт о пользователе."""
         await self._ensure_initialized()
         if not text: return
+        if not self.facts_repo:
+            return
         
         # 1. Пытаемся синхронизировать профиль, если факт содержит биометрию
         await self._sync_profile_from_text(text)  # <--- ВСТАВИТЬ ВЫЗОВ ЗДЕСЬ
@@ -544,63 +352,33 @@ class AgentMemory:
             enriched_text = self._extract_tags(text)
             
         vec = await self._get_embedding(enriched_text)
-        
-        async with self.async_session() as s:
-            stmt = select(UserFact).filter(UserFact.fact_text == enriched_text)
-            result = await s.execute(stmt)
-            
-            if not result.scalars().first():
-                new_fact = UserFact(
-                    fact_text=enriched_text, 
-                    category=category, 
-                    embedding_json=json.dumps(vec) if vec else None
-                )
-                s.add(new_fact)
-                await s.flush()
-
-                await s.commit()
-
-                if self.vector_store and vec:
-                    await self.vector_store.add_fact(new_fact.id, vec, enriched_text, category)
+        await self.facts_repo.save_fact(enriched_text, category, vec)
 
     # --- ПРОФИЛЬ ---
     async def get_profile_data(self) -> dict:
         """Получает данные профиля."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            result = await s.execute(select(UserProfile))
-            p = result.scalars().first()
-            return {"height": p.height, "weight": p.weight} if p else {"height": 0, "weight": 0}
+        return await self.profile_repo.get_profile_data()
 
     async def get_profile_str(self) -> str:
         """Получает строковое представление профиля."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            result = await s.execute(select(UserProfile))
-            p = result.scalars().first()
-            
-            if not p:
-                return "👤 **Профиль** (не заполнен)"
-            
-            stmt = select(UserFact).filter(
-                UserFact.fact_text.like("%#health_issue%"),
-                UserFact.category.notin_(['planning_temp', 'strategy_tactics', 'planning_context', 'conversation_summary'])
-            ).order_by(UserFact.id.desc()).limit(2)
-            result = await s.execute(stmt)
-            health_issues = result.scalars().all()
-            
-            stmt = select(UserFact).filter(
-                UserFact.category.notin_(['planning_temp', 'strategy_tactics', 'planning_context', 'conversation_summary'])
-            ).order_by(UserFact.id.desc()).limit(5)
-            result = await s.execute(stmt)
-            recent_facts = result.scalars().all()
-            
-            issues_str = ""
-            if health_issues:
-                issues_str = "\n🚑 **АКТИВНЫЕ ПРОБЛЕМЫ**:\n" + "\n".join([f"- {f.fact_text}" for f in health_issues])
+        profile = await self.profile_repo.get_profile_data()
+        if not profile:
+            return "👤 **Профиль** (не заполнен)"
 
-            fact_list = [f"- {f.fact_text}" for f in recent_facts]
-            return f"👤 **Профиль** (Рост {p.height} см, Вес {p.weight} кг){issues_str}\n🧠 **Последние факты**:\n" + "\n".join(fact_list)
+        if not self.facts_repo:
+            return f"👤 **Профиль** (Рост {profile['height']} см, Вес {profile['weight']} кг)"
+
+        health_issues = await self.facts_repo.get_recent_health_issues(limit=2)
+        recent_facts = await self.facts_repo.get_recent_facts(limit=5)
+
+        issues_str = ""
+        if health_issues:
+            issues_str = "\n🚑 **АКТИВНЫЕ ПРОБЛЕМЫ**:\n" + "\n".join([f"- {f.fact_text}" for f in health_issues])
+
+        fact_list = [f"- {f.fact_text}" for f in recent_facts]
+        return f"👤 **Профиль** (Рост {profile['height']} см, Вес {profile['weight']} кг){issues_str}\n🧠 **Последние факты**:\n" + "\n".join(fact_list)
 
     async def search_relevant_facts(
         self, 
@@ -615,10 +393,10 @@ class AgentMemory:
         if not query_vec: 
             return ""
 
-        if not self.vector_store:
+        if not self.facts_repo:
             return ""
 
-        facts = await self.vector_store.search(query_vec, limit, category_filter, min_score)
+        facts = await self.facts_repo.search_relevant_facts(query_vec, limit, category_filter, min_score)
         if not facts:
             return "Нет релевантных фактов."
 
@@ -627,106 +405,50 @@ class AgentMemory:
     async def update_profile(self, updates: dict):
         """Обновляет профиль пользователя."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            result = await s.execute(select(UserProfile))
-            p = result.scalars().first()
-            if not p:
-                return
-            
-            if 'height' in updates:
-                p.height = updates['height']
-            if 'weight' in updates:
-                p.weight = updates['weight']
-            if 'equipment' in updates:
-                p.equipment = updates['equipment']
-            
-            # Логика обновления JSON preferences
-            current_prefs = json.loads(p.preferences) if p.preferences else {}
-            
-            if 'preference_key' in updates:
-                key = updates['preference_key']
-                val = updates['preference_val']
-                current_prefs[key] = val
-                p.preferences = json.dumps(current_prefs, ensure_ascii=False)
-            
-            await s.commit()
+        await self.profile_repo.update_profile_fields(updates)
 
     # --- ДОБАВИТЬ ЭТОТ МЕТОД ---
     async def get_preference(self, key: str, default: Any = None) -> Any:
         """Получает значение конкретной настройки из профиля."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            result = await s.execute(select(UserProfile))
-            p = result.scalars().first()
-            if not p or not p.preferences:
-                return default
-            
-            try:
-                prefs = json.loads(p.preferences)
-                return prefs.get(key, default)
-            except:
-                return default
+        return await self.profile_repo.get_preference(key, default)
 
     async def get_all_facts_with_ids(self, limit=50) -> str:
         """Получает все факты с ID."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            stmt = select(UserFact).order_by(UserFact.id.desc()).limit(limit)
-            result = await s.execute(stmt)
-            facts = result.scalars().all()
-            
-            if not facts:
-                return "📭 База фактов пуста."
-            report = "🧠 **Сохраненные факты**:\n"
-            for f in facts:
-                report += f"[ID: {f.id}] ({f.category}) {f.fact_text}\n"
-            return report
+        if not self.facts_repo:
+            return "📭 База фактов пуста."
+
+        facts = await self.facts_repo.get_all_facts_with_ids(limit=limit)
+        if not facts:
+            return "📭 База фактов пуста."
+        report = "🧠 **Сохраненные факты**:\n"
+        for f in facts:
+            report += f"[ID: {f.id}] ({f.category}) {f.fact_text}\n"
+        return report
 
     async def delete_fact(self, fact_id: int) -> str:
         """Удаляет факт по ID."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            result = await s.execute(select(UserFact).filter_by(id=fact_id))
-            fact = result.scalars().first()
-            if fact:
-                deleted_text = fact.fact_text
-                await s.delete(fact)
-                await s.flush()
+        if not self.facts_repo:
+            return f"⚠️ Факт с ID {fact_id} не найден."
 
-                await s.commit()
-
-                if self.vector_store:
-                    await self.vector_store.delete_fact(fact_id)
-                return f"🗑 Факт удален: '{deleted_text}'"
-            else:
-                return f"⚠️ Факт с ID {fact_id} не найден."
+        deleted_text = await self.facts_repo.delete_fact(fact_id)
+        if deleted_text:
+            return f"🗑 Факт удален: '{deleted_text}'"
+        return f"⚠️ Факт с ID {fact_id} не найден."
 
     async def edit_fact(self, fact_id: int, new_text: str) -> str:
         """Редактирует факт."""
         await self._ensure_initialized()
+        if not self.facts_repo:
+            return f"⚠️ Факт с ID {fact_id} не найден."
+
         vec = await self._get_embedding(new_text)
-        
-        async with self.async_session() as s:
-            result = await s.execute(select(UserFact).filter_by(id=fact_id))
-            fact = result.scalars().first()
-            if fact:
-                old_text = fact.fact_text
-                fact.fact_text = new_text
-                fact.embedding_json = json.dumps(vec) if vec else None
-                await s.flush()
-
-                await s.commit()
-
-                if self.vector_store and vec:
-                    await self.vector_store.update_fact(
-                        fact_id,
-                        vec,
-                        new_text,
-                        fact.category or "general",
-                    )
-                return f"✏️ Факт обновлен.\nБыло: {old_text}\nСтало: {new_text}"
-            else:
-                return f"⚠️ Факт с ID {fact_id} не найден."
+        old_text = await self.facts_repo.edit_fact(fact_id, new_text, vec)
+        if old_text:
+            return f"✏️ Факт обновлен.\nБыло: {old_text}\nСтало: {new_text}"
+        return f"⚠️ Факт с ID {fact_id} не найден."
 
     async def delete_facts_by_topic(self, topic: str, threshold: float = 0.85) -> str:
         """Удаляет факты по теме."""
@@ -734,40 +456,17 @@ class AgentMemory:
         query_vec = await self._get_embedding(topic)
         if not query_vec: 
             return "⚠️ Ошибка генерации вектора."
-        
-        async with self.async_session() as s:
-            stmt = select(UserFact).filter(
-                UserFact.embedding_json.isnot(None),
-                UserFact.category != 'planning_temp'
-            )
-            result = await s.execute(stmt)
-            all_facts = result.scalars().all()
-            
-            if not all_facts:
-                return f"🤷‍♂️ Фактов по теме '{topic}' не найдено."
-            
-            vectors = [json.loads(f.embedding_json) for f in all_facts]
-            similarities = batch_cosine_similarity(query_vec, vectors)
-            
-            deleted_ids: List[int] = []
-            deleted_count = 0
-            
-            for i, score in enumerate(similarities):
-                if score > threshold:
-                    deleted_ids.append(all_facts[i].id)
-                    await s.delete(all_facts[i])
-                    deleted_count += 1
-            
-            await s.flush()
+        if not self.facts_repo:
+            return f"🤷‍♂️ Фактов по теме '{topic}' не найдено."
 
-            await s.commit()
+        fact_ids = await self.facts_repo.search_fact_ids(query_vec, min_score=threshold)
+        if not fact_ids:
+            return f"🤷‍♂️ Фактов по теме '{topic}' не найдено."
 
-            if self.vector_store and deleted_ids:
-                await self.vector_store.delete_facts(deleted_ids)
-            
-            if deleted_count == 0: 
-                return f"🤷‍♂️ Фактов по теме '{topic}' не найдено."
-            return f"🗑 Удалено {deleted_count} фактов по теме '{topic}'."
+        deleted_count = await self.facts_repo.delete_facts_by_ids(fact_ids)
+        if deleted_count == 0:
+            return f"🤷‍♂️ Фактов по теме '{topic}' не найдено."
+        return f"🗑 Удалено {deleted_count} фактов по теме '{topic}'."
 
     async def _clean_planning_artifacts(self) -> int:
         """Очищает временные артефакты планирования."""
@@ -964,20 +663,6 @@ class AgentMemory:
     async def get_temp_fact(self, pattern: str) -> Optional[str]:
         """Получает временный факт по паттерну."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            # Экранируем спецсимволы LIKE (%, _, \) для предотвращения 
-            # непредусмотренного поведения при пользовательском вводе
-            escaped_pattern = (
-                pattern
-                .replace("\\", "\\\\")
-                .replace("%", "\\%")
-                .replace("_", "\\_")
-            )
-            stmt = (
-                select(UserFact)
-                .filter(UserFact.fact_text.like(escaped_pattern + "%", escape="\\"))
-                .order_by(UserFact.id.desc())
-            )
-            result = await s.execute(stmt)
-            fact = result.scalars().first()
-            return fact.fact_text if fact else None
+        if not self.facts_repo:
+            return None
+        return await self.facts_repo.get_temp_fact(pattern)

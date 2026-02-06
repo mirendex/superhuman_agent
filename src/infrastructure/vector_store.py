@@ -1,6 +1,6 @@
 import asyncio
 import json
-from typing import List, Optional, Protocol
+from typing import List, Optional, Protocol, Tuple
 
 import numpy as np
 from sqlalchemy import select
@@ -40,6 +40,15 @@ class VectorStoreProtocol(Protocol):
         category_filter: Optional[str],
         min_score: float,
     ) -> List[str]:
+        ...
+
+    async def search_entries(
+        self,
+        query_vec: List[float],
+        limit: Optional[int],
+        category_filter: Optional[str],
+        min_score: float,
+    ) -> List[Tuple[int, str, float]]:
         ...
 
 
@@ -133,25 +142,45 @@ class ChromaVectorStore:
         category_filter: Optional[str],
         min_score: float,
     ) -> List[str]:
+        entries = await self.search_entries(query_vec, limit, category_filter, min_score)
+        return [entry[1] for entry in entries]
+
+    async def search_entries(
+        self,
+        query_vec: List[float],
+        limit: Optional[int],
+        category_filter: Optional[str],
+        min_score: float,
+    ) -> List[Tuple[int, str, float]]:
         if not self._collection:
             return []
         try:
             where_filter = {"category": category_filter} if category_filter else None
+            if limit is None:
+                limit = self._collection.count()
             results = self._collection.query(
                 query_embeddings=[query_vec],
                 n_results=limit,
                 where=where_filter,
-                include=["documents", "distances"],
+                include=["documents", "distances", "ids"],
             )
             if not results.get("documents") or not results["documents"][0]:
                 return []
 
-            facts: List[str] = []
-            for doc, dist in zip(results["documents"][0], results["distances"][0]):
+            entries: List[Tuple[int, str, float]] = []
+            for doc_id, doc, dist in zip(
+                results["ids"][0],
+                results["documents"][0],
+                results["distances"][0],
+            ):
                 similarity = 1 - dist
                 if similarity >= min_score:
-                    facts.append(doc)
-            return facts
+                    try:
+                        fact_id = int(doc_id)
+                    except (TypeError, ValueError):
+                        continue
+                    entries.append((fact_id, doc, float(similarity)))
+            return entries
         except Exception as e:
             logger.warning("Ошибка поиска в ChromaDB", error=str(e))
             return []
@@ -183,6 +212,16 @@ class NumpyVectorStore:
         category_filter: Optional[str],
         min_score: float,
     ) -> List[str]:
+        entries = await self.search_entries(query_vec, limit, category_filter, min_score)
+        return [entry[1] for entry in entries]
+
+    async def search_entries(
+        self,
+        query_vec: List[float],
+        limit: Optional[int],
+        category_filter: Optional[str],
+        min_score: float,
+    ) -> List[Tuple[int, str, float]]:
         async with self._session_maker() as s:
             stmt = select(UserFact).filter(
                 UserFact.embedding_json.isnot(None),
@@ -201,10 +240,27 @@ class NumpyVectorStore:
             vectors = [json.loads(f.embedding_json) for f in all_facts]
             similarities = batch_cosine_similarity(query_vec, vectors)
 
-            results_list = []
+            results_list: List[Tuple[int, str, float]] = []
             for i, score in enumerate(similarities):
                 if score >= min_score:
-                    results_list.append((float(score), all_facts[i].fact_text))
+                    results_list.append((all_facts[i].id, all_facts[i].fact_text, float(score)))
 
-            results_list.sort(key=lambda x: x[0], reverse=True)
-            return [r[1] for r in results_list[:limit]]
+            results_list.sort(key=lambda x: x[2], reverse=True)
+
+            if limit is None:
+                return results_list
+            return results_list[:limit]
+
+
+def build_vector_store(
+    db_path: str,
+    session_maker,
+    use_chroma: bool = True,
+) -> VectorStoreProtocol:
+    if use_chroma and CHROMADB_AVAILABLE:
+        return ChromaVectorStore(db_path)
+
+    if use_chroma and not CHROMADB_AVAILABLE:
+        logger.info("ChromaDB не установлен, используется SQLite + numpy для векторного поиска")
+
+    return NumpyVectorStore(session_maker)

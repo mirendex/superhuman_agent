@@ -3,6 +3,7 @@ import json
 import pendulum
 from openai import AsyncOpenAI
 from src.database.memory import AgentMemory
+from src.infrastructure.vector_store import build_vector_store
 from src.tools.health_tools import GoogleFitManager, log_nutrition_tool, get_health_data_tool
 from src.prompts import get_prompt, get_prompt_manager
 
@@ -14,7 +15,7 @@ class HealthCoachAgent:
             default_headers={"HTTP-Referer": "https://github.com/LifeOS", "X-Title": "LifeOS Health"}
         )
         self.model = os.getenv("LLM_MODEL_NAME", "google/gemini-3-flash-preview")
-        self.memory = AgentMemory()
+        self.memory = AgentMemory(vector_store_factory=build_vector_store)
         self.fit_manager = GoogleFitManager()
         
         self.tools_schema = [

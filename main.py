@@ -15,6 +15,7 @@ from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from src.infrastructure.container import init_container
 from src.infrastructure.middlewares import AccessControlMiddleware
 from src.database.memory import AgentMemory
+from src.infrastructure.vector_store import build_vector_store
 from src.agents.core_agent import LifeOSAgent
 from src.agents.strategist import StrategistAgent
 from src.agents.health_coach import HealthCoachAgent
@@ -68,7 +69,7 @@ async def main():
     # 2. Dependency Injection Container
     container = init_container()
     
-    memory = AgentMemory()
+    memory = AgentMemory(vector_store_factory=build_vector_store)
     strategist = StrategistAgent()
     health_coach = HealthCoachAgent()
     

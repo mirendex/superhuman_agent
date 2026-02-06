@@ -76,6 +76,7 @@ class UpdateEventSchema(BaseModel):
     event_id: str = Field(..., description="ID события")
     summary: Optional[str] = Field(None, description="Новое название")
     start_time: Optional[str] = Field(None, description="Новое время (ISO)")
+    end_time: Optional[str] = Field(None, description="Новое время окончания (ISO)")
     duration_minutes: Optional[int] = Field(None, description="Новая длительность")
     color_category: Optional[CategoryType] = Field(None, description="Новая категория")
 
@@ -453,6 +454,8 @@ class GoogleCalendarManager:
 
     async def update_event(self, args: dict, dry_run: bool = False):
         try:
+            if not args or not args.get("event_id"):
+                return "⚠️ Нужен event_id. Сначала найди событие через list_calendar_events."
             data = UpdateEventSchema(**args)
             # Получаем текущее событие для показа названия
             get_request = self.service.events().get(calendarId='primary', eventId=data.event_id)
@@ -480,6 +483,21 @@ class GoogleCalendarManager:
                         new_start_str = data.start_time
 
                     changes.append(f"⏰ Время: {old_start_str} -> {new_start_str}")
+                if data.end_time and not data.start_time:
+                    old_end_raw = current_event.get('end', {}).get('dateTime', current_event.get('end', {}).get('date', '???'))
+                    try:
+                        old_end_dt = pendulum.parse(old_end_raw).in_timezone(self.user_tz)
+                        old_end_str = old_end_dt.format("DD.MM HH:mm")
+                    except Exception:
+                        old_end_str = str(old_end_raw)
+
+                    try:
+                        new_end_dt = self._parse_user_datetime(data.end_time)
+                        new_end_str = new_end_dt.format("DD.MM HH:mm")
+                    except Exception:
+                        new_end_str = data.end_time
+
+                    changes.append(f"⏰ Конец: {old_end_str} -> {new_end_str}")
                 return f"✏️ <b>Редактирование события</b>\n" + "\n".join(changes)
 
             patch_body = {}
@@ -498,6 +516,9 @@ class GoogleCalendarManager:
                     else:
                         duration = 60
                 end_dt = start_dt.add(minutes=duration)
+                patch_body['end'] = {'dateTime': end_dt.isoformat(), 'timeZone': self.user_tz}
+            elif data.end_time:
+                end_dt = self._parse_user_datetime(data.end_time)
                 patch_body['end'] = {'dateTime': end_dt.isoformat(), 'timeZone': self.user_tz}
             elif data.duration_minutes:
                 if 'dateTime' in current_event['start']:
