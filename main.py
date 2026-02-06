@@ -20,6 +20,7 @@ from src.agents.core_agent import LifeOSAgent
 from src.agents.strategist import StrategistAgent
 from src.agents.health_coach import HealthCoachAgent
 from src.services.auth_service import AuthService
+from src.services.embedding_service import OpenAIEmbeddingService
 from src.tools.notification_tools import init_notification_system
 
 # Импорт хендлеров и задач
@@ -72,7 +73,8 @@ async def main():
     # Агент (важно: создаём ДО Memory, чтобы переиспользовать OpenAI клиент)
     agent = LifeOSAgent(container=container)
 
-    memory = AgentMemory(vector_store_factory=build_vector_store, embedding_service=agent.client)
+    embedding_service = OpenAIEmbeddingService(client=agent.client)
+    memory = AgentMemory(vector_store_factory=build_vector_store, embedding_service=embedding_service)
     strategist = StrategistAgent()
     health_coach = HealthCoachAgent()
     

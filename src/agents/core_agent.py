@@ -1,11 +1,10 @@
 import os
 import json
 import re
-import html
 import asyncio
 import pendulum
+from openai import AsyncOpenAI
 from typing import Optional, Callable, Awaitable, TYPE_CHECKING
-from bs4 import BeautifulSoup, NavigableString
 from src.utils.structured_llm import StructuredLLMClient
 
 from src.infrastructure.telemetry import logger, trace_span
@@ -14,6 +13,8 @@ from src.infrastructure.container import get_container, ServiceContainer
 from src.prompts import get_prompt
 from src.tools.calendar_tools import GoogleCalendarManager
 from src.tools.executor import ToolExecutor
+from src.tools.definitions import get_tools_for_intent, IDLE_TOOLS
+from src.utils.html_cleaner import sanitize_html
 
 # Используем Protocol для type hints - избегаем циклических импортов
 if TYPE_CHECKING:
@@ -29,542 +30,6 @@ if TYPE_CHECKING:
         FactsRepository,
     )
     from src.services.token_service import TokenService
-
-# ==========================================
-# ОПРЕДЕЛЕНИЕ ИНСТРУМЕНТОВ (TOOLS SCHEMAS)
-# ==========================================
-# Инструменты разбиты на категории для динамической подгрузки.
-# Это экономит токены: вместо отправки всех 20+ инструментов,
-# отправляем только релевантные для текущего intent.
-
-# --- БАЗОВЫЕ ИНСТРУМЕНТЫ (всегда доступны) ---
-BASE_TOOLS = [
-    {
-        "type": "function", 
-        "function": {
-            "name": "list_calendar_events", 
-            "description": "Посмотреть список событий. Используй это ПЕРВЫМ ШАГОМ, чтобы понять контекст дня.", 
-            "parameters": {
-                "type": "object", 
-                "properties": {
-                    "date": {"type": "string"}, 
-                    "days": {"type": "integer"}
-                }, 
-                "required": ["date"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "update_user_profile",
-            "description": "Обновить параметры профиля или НАСТРОЙКИ СИСТЕМЫ (время отчетов).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "height": {"type": "integer", "description": "Рост в см"},
-                    "weight": {"type": "number", "description": "Вес в кг"},
-                    "equipment": {"type": "string", "description": "Список оборудования"},
-                    "preference_key": {
-                        "type": "string", 
-                        "description": "Ключ настройки. Для изменения времени вечернего отчета используй 'evening_review_time'."
-                    },
-                    "preference_val": {
-                        "type": "string", 
-                        "description": "Значение. Для времени используй формат 'HH:MM' (например '21:00')."
-                    }
-                },
-                "required": []
-            }
-        }
-    },
-    {
-        "type": "function", 
-        "function": {
-            "name": "save_user_fact", 
-            "description": "Запомнить важный контекст (предпочтения, факты).", 
-            "parameters": {
-                "type": "object", 
-                "properties": {
-                    "fact_text": {"type": "string"}, 
-                    "category": {"type": "string", "enum": ["health", "preferences", "work", "goals", "general"]}
-                }, 
-                "required": ["fact_text", "category"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_knowledge_base",
-            "description": "Посмотреть список всех сохраненных фактов и их ID.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": []
-            }
-        }
-    },
-]
-
-# --- ИНСТРУМЕНТЫ КАЛЕНДАРЯ ---
-CALENDAR_TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "find_calendar_slots",
-            "description": "Найти свободное время. ИСПОЛЬЗУЙ ЭТО, если create_event вернул ошибку 'Конфликт' или если ты видишь, что день сильно загружен.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "date": {"type": "string", "description": "YYYY-MM-DD"},
-                    "duration_minutes": {"type": "integer"},
-                    "part_of_day": {"type": "string", "enum": ["morning", "afternoon", "evening", "any"]}
-                },
-                "required": ["date", "duration_minutes"]
-            }
-        }
-    },
-    {
-        "type": "function", 
-        "function": {
-            "name": "create_calendar_event", 
-            "description": "Создать событие. Инструмент САМ проверит пересечения. Если вернется ошибка — не пробуй то же самое время, используй find_calendar_slots.", 
-            "parameters": {
-                "type": "object", 
-                "properties": {
-                    "summary": {"type": "string", "description": "Название события."}, 
-                    "start_time": {"type": "string", "description": "ISO (YYYY-MM-DDTHH:MM:SS)."}, 
-                    "duration_minutes": {"type": "integer", "description": "Длительность (обычно 60)."},
-                    "color_category": {
-                        "type": "string", 
-                        "description": (
-                            "ВЫБИРАЙ КАТЕГОРИЮ ОСМЫСЛЕННО:\n"
-                            "- 'work': Работа, бизнес, IT, программирование, изучение технологий (AI, Python) для карьеры.\n"
-                            "- 'english': Английский язык.\n"
-                            "- 'sport': Спорт, тренировки, бег, зал (Tangerine).\n"
-                            "- 'nutrition': Любая еда, завтраки, ужины, приемы пищи (Basil).\n"
-                            "- 'college': ТОЛЬКО Университет/Колледж (пары, экзамены, зачеты).\n"
-                            "- 'rest': Отдых, развлечения, встречи с друзьями, кино.\n"
-                            "- 'chores': Бытовые дела, магазины, врачи, семья.\n"
-                            "- 'banana': Еда, утренняя рутина.\n"
-                            "- 'sleep': Сон.\n"
-                            "- 'transport': Дорога."
-                        ),
-                        "enum": ["work", "english", "college", "rest", "chores", "banana", "sleep", "transport", "nutrition", "sport"]
-                    },
-                    "auto_resolve": {
-                        "type": "boolean",
-                        "description": "Если true, при конфликте сдвинет время."
-                    }
-                }, 
-                "required": ["summary", "start_time", "duration_minutes", "color_category"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "update_calendar_event",
-            "description": "Изменить или ПЕРЕНЕСТИ событие. ИСПОЛЬЗУЙ ЭТО, когда пользователь просит 'перенести', 'сдвинуть', 'поменять время' или 'переименовать'. НЕ удаляй событие, чтобы создать новое — просто обнови время.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "event_id": {"type": "string", "description": "ID события (возьми из list_calendar_events)"},
-                    "summary": {"type": "string", "description": "Новое название (опционально)"},
-                    "start_time": {"type": "string", "description": "Новое время ISO (опционально)"},
-                    "end_time": {"type": "string", "description": "Новое время окончания ISO (опционально)"},
-                    "duration_minutes": {"type": "integer", "description": "Новая длительность (опционально)"},
-                    "color_category": {"type": "string", "enum": ["work", "english", "college", "rest", "chores", "banana", "sleep", "transport", "nutrition", "sport"]}
-                },
-                "required": ["event_id"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "delete_calendar_event",
-            "description": "Удалить событие. ИСПОЛЬЗУЙ ТОЛЬКО если пользователь просит 'отменить', 'удалить' или 'убрать'. ЗАПРЕЩЕНО использовать для переноса времени (используй update_calendar_event).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "event_id": {"type": "string"}
-                },
-                "required": ["event_id"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "shift_day_schedule",
-            "description": "ЭКСТРЕННЫЙ ПЕРЕНОС: Передвинуть ВСЕ события дня на другую дату. Используй, если пользователь говорит 'Заболел, перенеси всё на завтра'.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "source_date": {"type": "string", "description": "Откуда берем (YYYY-MM-DD)"},
-                    "target_date": {"type": "string", "description": "Куда ставим (YYYY-MM-DD)"}
-                },
-                "required": ["source_date", "target_date"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "batch_update_schedule",
-            "description": "ОПТИМИЗАЦИЯ ГРАФИКА: Изменить МНОГО событий за один раз.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "moves": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "event_id": {"type": "string"},
-                                "new_start_time": {"type": "string", "description": "ISO format"},
-                                "new_end_time": {"type": "string", "description": "ISO format"}
-                            }
-                        }
-                    }
-                },
-                "required": ["moves"]
-            }
-        }
-    },
-]
-
-# --- ИНСТРУМЕНТЫ ЗДОРОВЬЯ ---
-HEALTH_TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "get_health_data",
-            "description": "Получить данные о здоровье: шаги, сон, пульс, вес.",
-            "parameters": {
-                "type": "object", 
-                "properties": {
-                    "metric_type": {"type": "string", "enum": ["steps", "sleep", "recovery", "weight", "calories"]}, 
-                    "date": {"type": "string", "description": "YYYY-MM-DD or 'today'"}
-                }, 
-                "required": ["metric_type", "date"]
-            }
-        }
-    },
-    {
-        "type": "function", 
-        "function": {
-            "name": "log_nutrition", 
-            "description": "Записать еду (КБЖУ) в Google Fit. Используй это для записи питания.", 
-            "parameters": {
-                "type": "object", 
-                "properties": {
-                    "food_item_name": {"type": "string", "description": "Название блюда"},
-                    "calories": {"type": "integer", "description": "Калории"},
-                    "protein": {"type": "integer", "description": "Белки (г)"},
-                    "fat": {"type": "integer", "description": "Жиры (г)"},
-                    "carbs": {"type": "integer", "description": "Углеводы (г)"},
-                    "meal_type": {"type": "string", "enum": ["breakfast", "lunch", "dinner", "snack"]}
-                }, 
-                "required": ["food_item_name", "calories"]
-            }
-        }
-    },
-    {
-        "type": "function", 
-        "function": {
-            "name": "consult_health_specialist", 
-            "description": "Задать вопрос врачу (Health Coach). ИСПОЛЬЗУЙ ТОЛЬКО для медицинских вопросов, НЕ для записи еды.", 
-            "parameters": {
-                "type": "object", 
-                "properties": {
-                    "query": {"type": "string"}
-                }, 
-                "required": ["query"]
-            }
-        }
-    },
-]
-
-# --- ИНСТРУМЕНТЫ ЗАДАЧ (Google Tasks) ---
-TASKS_TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "list_tasks",
-            "description": "Показать список задач (Google Tasks). Используй для просмотра TODO-листа.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "task_list_name": {"type": "string", "description": "Имя списка задач (опционально, по умолчанию основной)"},
-                    "show_completed": {"type": "boolean", "description": "Показывать выполненные (по умолчанию false)"}
-                },
-                "required": []
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "create_task",
-            "description": "Создать новую задачу. ОБЯЗАТЕЛЬНО: Если пользователь указал время (например 'в 15:00'), передай его в due_datetime в формате ISO.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "title": {"type": "string", "description": "Название задачи"},
-                    "notes": {"type": "string", "description": "Описание/заметки (опционально)"},
-                    "due_datetime": {"type": "string", "description": "Точное время ISO: YYYY-MM-DDTHH:MM:SS (если пользователь указал время)"},
-                    "task_list_name": {"type": "string", "description": "Имя списка (опционально)"}
-                },
-                "required": ["title"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "complete_task",
-            "description": "Отметить задачу выполненной.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "task_id": {"type": "string", "description": "ID задачи (получи из list_tasks)"},
-                    "task_list_name": {"type": "string", "description": "Имя списка (опционально)"}
-                },
-                "required": ["task_id"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "update_task",
-            "description": "Изменить задачу. Используй для изменения названия, времени или описания.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "task_id": {"type": "string", "description": "ID задачи"},
-                    "title": {"type": "string", "description": "Новое название (опционально)"},
-                    "notes": {"type": "string", "description": "Новое описание (опционально)"},
-                    "due_datetime": {"type": "string", "description": "Новое точное время ISO: YYYY-MM-DDTHH:MM:SS (опционально)"},
-                    "completed": {"type": "boolean", "description": "Отметить выполненной (опционально)"},
-                    "task_list_name": {"type": "string", "description": "Имя списка (опционально)"}
-                },
-                "required": ["task_id"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "delete_task",
-            "description": "Удалить задачу.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "task_id": {"type": "string", "description": "ID задачи"},
-                    "task_list_name": {"type": "string", "description": "Имя списка (опционально)"}
-                },
-                "required": ["task_id"]
-            }
-        }
-    },
-]
-
-# --- ИНСТРУМЕНТЫ НАПОМИНАНИЙ ---
-NOTIFICATIONS_TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "schedule_notification",
-            "description": "Запланировать напоминание пользователю. Используй для проактивных напоминаний (выпить воды, сделать перерыв, и т.д.).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "message": {"type": "string", "description": "Текст напоминания"},
-                    "time": {
-                        "type": "string", 
-                        "description": "Время: ISO (2026-01-11T14:30:00) или относительное (+2h, +30m, +1d, +1h30m)"
-                    }
-                },
-                "required": ["message", "time"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "list_notifications",
-            "description": "Посмотреть список запланированных напоминаний.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": []
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "cancel_notification",
-            "description": "Отменить запланированное напоминание.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "job_id": {"type": "string", "description": "ID напоминания (получи из list_notifications)"}
-                },
-                "required": ["job_id"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "schedule_checkin",
-            "description": "ВАЖНО: Используй ЭТО вместо schedule_notification, когда ты обещаешь сам проверить что-то ('Я спрошу в 15:00', 'Напишу вечером'). Это ставит ТЕБЕ задачу проснуться и начать диалог.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "context": {"type": "string", "description": "Твоя мысль-напоминание. Например: 'Спроси, как прошла учеба и готов ли он к коду'."},
-                    "time": {"type": "string", "description": "Время (ISO или +2h)"}
-                },
-                "required": ["context", "time"]
-            }
-        }
-    },
-]
-
-# --- ИНСТРУМЕНТЫ СТРАТЕГИИ ---
-STRATEGY_TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "get_current_strategy_json",
-            "description": "Прочитать структуру текущей долгосрочной цели.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": []
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "update_strategy",
-            "description": "Изменить долгосрочный план.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "new_roadmap_json": {"type": "string"}
-                },
-                "required": ["new_roadmap_json"]
-            }
-        }
-    },
-]
-
-# --- ИНСТРУМЕНТЫ ПАМЯТИ (расширенные) ---
-MEMORY_TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "manage_memory",
-            "description": "Удалить или изменить факт о пользователе.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "enum": ["delete", "edit"]},
-                    "fact_id": {"type": "integer"},
-                    "new_text": {"type": "string", "description": "Только для action='edit'"}
-                },
-                "required": ["action", "fact_id"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "forget_topic",
-            "description": "ПОЛНОЕ УДАЛЕНИЕ знаний о теме (если пользователь передумал заниматься чем-то).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "topic": {"type": "string"}
-                },
-                "required": ["topic"]
-            }
-        }
-    },
-]
-
-
-def get_tools_for_intent(intent: str) -> list:
-    """
-    Динамически собирает список инструментов на основе intent.
-    
-    Это экономит ~60-70% токенов на описание инструментов:
-    - Вместо ~4000 токенов (все 20+ инструментов)
-    - Отправляем ~1200-1500 токенов (BASE + 1 категория)
-    
-    Args:
-        intent: Классифицированный intent пользователя
-        
-    Returns:
-        Список инструментов для данного intent
-    """
-    # Базовые инструменты всегда доступны
-    tools = BASE_TOOLS.copy()
-    
-    # Добавляем специфические инструменты по intent
-    if intent in ("CALENDAR", "COMMAND"):
-        # Календарь — самый частый кейс, включаем полностью
-        tools.extend(CALENDAR_TOOLS)
-        tools.extend(TASKS_TOOLS)  # Задачи часто связаны с календарём
-        
-    elif intent == "HEALTH":
-        tools.extend(HEALTH_TOOLS)
-        tools.extend(MEMORY_TOOLS)  # <--- Теперь агент сможет вызывать update_user_profile
-        
-    elif intent == "TASKS":
-        tools.extend(TASKS_TOOLS)
-        tools.extend(CALENDAR_TOOLS[:2])  # Только просмотр и поиск слотов
-        
-    elif intent == "NOTIFICATIONS":
-        tools.extend(NOTIFICATIONS_TOOLS)
-        
-    elif intent == "STRATEGY_UPDATE":
-        tools.extend(STRATEGY_TOOLS)
-        tools.extend(CALENDAR_TOOLS[:2])  # Для контекста
-        
-    elif intent == "MEMORY":
-        tools.extend(MEMORY_TOOLS)
-        
-    elif intent == "CHAT":
-        # Для простого чата — минимальный набор
-        # Но добавим возможность сохранить факт (уже в BASE)
-        pass
-        
-    else:
-        # Fallback: COMMAND или неизвестный intent — даём календарь + задачи
-        tools.extend(CALENDAR_TOOLS)
-        tools.extend(TASKS_TOOLS)
-    
-    return tools
-
-
-# Для обратной совместимости (если где-то используется IDLE_TOOLS напрямую)
-IDLE_TOOLS = (
-    BASE_TOOLS + 
-    CALENDAR_TOOLS + 
-    HEALTH_TOOLS + 
-    TASKS_TOOLS + 
-    NOTIFICATIONS_TOOLS + 
-    STRATEGY_TOOLS + 
-    MEMORY_TOOLS
-)
 
 # ==========================================
 # ОСНОВНОЙ АГЕНТ
@@ -655,6 +120,14 @@ class LifeOSAgent:
     @property
     def token_service(self) -> "TokenService":
         return self._container.token_service
+
+    @property
+    def client(self) -> AsyncOpenAI:
+        """
+        Backward-compatible доступ к LLM клиенту.
+        Нужен для компонентов, ожидающих `agent.client`.
+        """
+        return self.llm.base_client
     
     @property
     def health_coach(self) -> "HealthCoachProtocol":
@@ -881,14 +354,14 @@ class LifeOSAgent:
         # Если мы в процессе планирования, ЛЮБОЕ сообщение (кроме явной отмены) отправляем Стратегу.
         if current_phase != "IDLE":
              await report_progress("🧠 Работаю над стратегией...", "🎯")
-             return self._sanitize_html(await self.strategist.run_conversation(user_text, progress_callback))
+             return sanitize_html(await self.strategist.run_conversation(user_text, progress_callback))
 
         # Запуск новой цели -> переход к Стратегу
         if intent == "NEW_GOAL":
             await report_progress("🎯 Запускаю планирование цели...", "🚀")
             await self.system_state_repo.set_state("planning_phase", "PHASE_0_INTERVIEW")
             await self.memory.save_fact(f"TEMP_GOAL_CONTEXT: {user_text}", "planning_temp")
-            return self._sanitize_html(await self.strategist.run_conversation(user_text, progress_callback))
+            return sanitize_html(await self.strategist.run_conversation(user_text, progress_callback))
             
         # Обычный чат / Команды
         extra_instruction = ""
@@ -948,7 +421,7 @@ class LifeOSAgent:
                     except Exception as e:
                         logger.warning(f"Inline check-in scheduling failed: {e}")
                 await self.messages_repo.add_message({"role": "assistant", "content": content})
-                return self._sanitize_html(content)
+                return sanitize_html(content)
 
             messages.append(ai_msg)
             
@@ -1006,7 +479,7 @@ class LifeOSAgent:
                             comment = ""
                         full_response = f"{res}\n\n💬 {comment}" if comment else res
                         await self.messages_repo.add_message({"role": "assistant", "content": full_response})
-                        return self._sanitize_html(full_response)
+                        return sanitize_html(full_response)
                 
                 messages.append({"role": "tool", "tool_call_id": tool.id, "name": fn_name, "content": str(res)})
             
@@ -1014,40 +487,6 @@ class LifeOSAgent:
 
         return "⚠️ Слишком много шагов."
 
-    # Разрешенные HTML-теги для Telegram
-    ALLOWED_TAGS = {'b', 'i', 'u', 's', 'code', 'pre', 'a', 'tg-spoiler'}
-
-    def _sanitize_html(self, text: str) -> str:
-        """
-        Конвертирует Markdown в HTML и валидирует теги для Telegram.
-        Использует BeautifulSoup для надежного парсинга HTML.
-        """
-        if not text:
-            return ""
-        
-        # 0. Удаляем thinking/thought теги (артефакты некоторых моделей)
-        text = re.sub(r'^thought:\s*', '', text, flags=re.IGNORECASE | re.MULTILINE)
-        text = re.sub(r'^thinking:\s*', '', text, flags=re.IGNORECASE | re.MULTILINE)
-        text = re.sub(r'<think>.*?</think>', '', text, flags=re.DOTALL | re.IGNORECASE)
-        text = re.sub(r'<thinking>.*?</thinking>', '', text, flags=re.DOTALL | re.IGNORECASE)
-        
-        # 1. Очистка галлюцинаций (названия инструментов, лишние ID)
-        text = re.sub(r'resolve_overlaps', '', text, flags=re.IGNORECASE)
-        text = re.sub(r'shift_day_schedule', '', text, flags=re.IGNORECASE)
-        text = re.sub(r'[\[\(]ID:.*?[\]\)]', '', text, flags=re.IGNORECASE)
-        
-        # 2. Markdown -> HTML конвертация
-        text = re.sub(r'^\s*[-*_]{3,}\s*$', '', text, flags=re.MULTILINE)  # Убираем hr
-        text = re.sub(r'^\s*#{1,6}\s+(.*?)\s*$', r'\n<b>\1</b>', text, flags=re.MULTILINE)  # Заголовки
-        text = re.sub(r'^\s*[\-\*]\s+', '• ', text, flags=re.MULTILINE)  # Списки
-        text = re.sub(r'\*\*(.*?)\*\*', r'<b>\1</b>', text)  # Bold
-        text = re.sub(r'(?<!\*)\*(.*?)\*(?!\*)', r'<i>\1</i>', text)  # Italic
-        text = re.sub(r'\n{3,}', '\n\n', text)  # Убираем лишние переносы
-        
-        # 3. Валидация HTML через BeautifulSoup
-        text = self._fix_html_tags(text)
-        
-        return text.strip()
 
     def _extract_inline_checkins(self, text: str) -> tuple[str, list[dict]]:
         """
@@ -1078,42 +517,3 @@ class LifeOSAgent:
         cleaned_text = re.sub(r"\n{3,}", "\n\n", cleaned_text).strip()
         return cleaned_text, checkins
     
-    def _fix_html_tags(self, text: str) -> str:
-        """
-        Удаляет невалидные теги и исправляет вложенность с помощью BeautifulSoup.
-        Оставляет только разрешенные в Telegram теги.
-        """
-        try:
-            soup = BeautifulSoup(text, 'html.parser')
-            
-            # Рекурсивно обрабатываем все теги
-            for tag in soup.find_all(True):  # True = все теги
-                if tag.name not in self.ALLOWED_TAGS:
-                    # Заменяем неразрешенный тег его содержимым (unwrap)
-                    tag.unwrap()
-                else:
-                    # Для разрешенных тегов: удаляем все атрибуты кроме href для <a>
-                    if tag.name == 'a':
-                        # Оставляем только href
-                        allowed_attrs = {'href': tag.get('href')} if tag.get('href') else {}
-                        tag.attrs = allowed_attrs
-                    else:
-                        # Удаляем все атрибуты
-                        tag.attrs = {}
-            
-            # Преобразуем обратно в строку
-            # decode_contents() возвращает содержимое без внешнего тега
-            result = soup.decode_contents()
-            
-            return result
-            
-        except Exception as e:
-            # Если парсинг не удался, возвращаем текст без HTML
-            logger.warning(f"HTML parsing failed: {e}")
-            return self.strip_html(text)
-    
-    @staticmethod
-    def strip_html(text: str) -> str:
-        """Удаляет все HTML-теги для fallback plain text отправки."""
-        if not text: return ""
-        return re.sub(r'<[^>]+>', '', text)
