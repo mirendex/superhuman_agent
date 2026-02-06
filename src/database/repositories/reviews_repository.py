@@ -6,11 +6,12 @@ from sqlalchemy import select
 
 from src.database.models import WeeklyReviewLog
 from src.database.dto import WeeklyReviewDTO
+from src.database.repositories.base import BaseRepository
 
 
-class ReviewsRepository:
+class ReviewsRepository(BaseRepository):
     def __init__(self, session_maker) -> None:
-        self._session_maker = session_maker
+        super().__init__(session_maker)
 
     async def save_weekly_review(
         self,
@@ -23,7 +24,7 @@ class ReviewsRepository:
         wins: str,
         blockers: str,
     ) -> None:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             s.add(
                 WeeklyReviewLog(
                     week_start_date=start,
@@ -38,7 +39,7 @@ class ReviewsRepository:
             await s.commit()
 
     async def get_recent_reviews(self, limit: int = 4) -> List[WeeklyReviewDTO]:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             stmt = select(WeeklyReviewLog).order_by(WeeklyReviewLog.id.desc()).limit(limit)
             result = await s.execute(stmt)
             reviews = result.scalars().all()

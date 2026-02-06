@@ -6,19 +6,22 @@ from typing import Any, Dict, List, Callable
 from sqlalchemy import select, delete
 
 from src.database.models import ChatMessage, SystemState
-class MessagesRepository:
+from src.database.repositories.base import BaseRepository
+
+
+class MessagesRepository(BaseRepository):
     def __init__(self, session_maker) -> None:
-        self._session_maker = session_maker
+        super().__init__(session_maker)
 
     async def add_message(self, message: Dict[str, Any]) -> None:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             s.add(ChatMessage(role=message.get("role"), content_json=json.dumps(message, ensure_ascii=False)))
             await s.commit()
 
     async def get_recent_history(self, limit: int = 20) -> List[Dict[str, Any]]:
         import pendulum
 
-        async with self._session_maker() as s:
+        async with self._session() as s:
             stmt = select(ChatMessage).order_by(ChatMessage.id.desc()).limit(limit)
             result = await s.execute(stmt)
             msgs = result.scalars().all()
@@ -56,7 +59,7 @@ class MessagesRepository:
             return result_data
 
     async def count_history_tokens(self, token_counter: Callable[[str], int]) -> int:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             result = await s.execute(select(ChatMessage))
             messages = result.scalars().all()
 
@@ -78,7 +81,7 @@ class MessagesRepository:
             return total_tokens
 
     async def clear_history(self) -> None:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             await s.execute(delete(ChatMessage))
             result = await s.execute(select(SystemState).filter_by(key="planning_phase"))
             state = result.scalars().first()
@@ -87,13 +90,13 @@ class MessagesRepository:
             await s.commit()
 
     async def get_message_count(self) -> int:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             from sqlalchemy import func
             result = await s.execute(select(func.count()).select_from(ChatMessage))
             return result.scalar() or 0
 
     async def get_all_messages(self) -> List[ChatMessage]:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             stmt = select(ChatMessage).order_by(ChatMessage.id.asc())
             result = await s.execute(stmt)
             return result.scalars().all()
@@ -101,6 +104,6 @@ class MessagesRepository:
     async def delete_messages_by_ids(self, ids: List[int]) -> None:
         if not ids:
             return
-        async with self._session_maker() as s:
+        async with self._session() as s:
             await s.execute(delete(ChatMessage).where(ChatMessage.id.in_(ids)))
             await s.commit()

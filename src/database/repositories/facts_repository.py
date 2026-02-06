@@ -8,11 +8,12 @@ from sqlalchemy import select, delete
 from src.database.models import UserFact
 from src.database.dto import FactDTO
 from src.infrastructure.vector_store import VectorStoreProtocol, build_vector_store
+from src.database.repositories.base import BaseRepository
 
 
-class FactsRepository:
+class FactsRepository(BaseRepository):
     def __init__(self, session_maker, vector_store: VectorStoreProtocol) -> None:
-        self._session_maker = session_maker
+        super().__init__(session_maker)
         self._vector_store = vector_store
 
     @classmethod
@@ -33,7 +34,7 @@ class FactsRepository:
         return cls(session_maker, vector_store)
 
     async def save_fact(self, text: str, category: str, embedding: Optional[List[float]]) -> Optional[int]:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             stmt = select(UserFact).filter(UserFact.fact_text == text)
             result = await s.execute(stmt)
             if result.scalars().first():
@@ -73,7 +74,7 @@ class FactsRepository:
         if not candidate_ids:
             return []
 
-        async with self._session_maker() as s:
+        async with self._session() as s:
             stmt = select(UserFact.id).filter(
                 UserFact.id.in_(candidate_ids),
                 UserFact.category != "planning_temp",
@@ -84,7 +85,7 @@ class FactsRepository:
     async def delete_facts_by_ids(self, fact_ids: List[int]) -> int:
         if not fact_ids:
             return 0
-        async with self._session_maker() as s:
+        async with self._session() as s:
             await s.execute(delete(UserFact).where(UserFact.id.in_(fact_ids)))
             await s.commit()
 
@@ -92,7 +93,7 @@ class FactsRepository:
         return len(fact_ids)
 
     async def delete_fact(self, fact_id: int) -> Optional[str]:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             result = await s.execute(select(UserFact).filter_by(id=fact_id))
             fact = result.scalars().first()
             if not fact:
@@ -106,7 +107,7 @@ class FactsRepository:
         return deleted_text
 
     async def edit_fact(self, fact_id: int, new_text: str, embedding: Optional[List[float]]) -> Optional[str]:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             result = await s.execute(select(UserFact).filter_by(id=fact_id))
             fact = result.scalars().first()
             if not fact:
@@ -129,7 +130,7 @@ class FactsRepository:
         return old_text
 
     async def get_all_facts_with_ids(self, limit: int = 50) -> List[FactDTO]:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             stmt = select(UserFact).order_by(UserFact.id.desc()).limit(limit)
             result = await s.execute(stmt)
             facts = result.scalars().all()
@@ -140,7 +141,7 @@ class FactsRepository:
         ]
 
     async def get_recent_facts(self, limit: int = 5) -> List[FactDTO]:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             stmt = select(UserFact).filter(
                 UserFact.category.notin_([
                     "planning_temp",
@@ -158,7 +159,7 @@ class FactsRepository:
         ]
 
     async def get_recent_health_issues(self, limit: int = 2) -> List[FactDTO]:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             stmt = select(UserFact).filter(
                 UserFact.fact_text.like("%#health_issue%"),
                 UserFact.category.notin_([
@@ -177,7 +178,7 @@ class FactsRepository:
         ]
 
     async def get_latest_fact_by_category(self, category: str) -> Optional[str]:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             stmt = select(UserFact).filter(
                 UserFact.category == category
             ).order_by(UserFact.id.desc()).limit(1)
@@ -186,7 +187,7 @@ class FactsRepository:
             return fact.fact_text if fact else None
 
     async def delete_planning_artifacts(self) -> int:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             stmt = select(UserFact).filter(
                 (UserFact.category == "planning_temp") |
                 (UserFact.fact_text.like("TEMP_HIERARCHY%")) |
@@ -201,7 +202,7 @@ class FactsRepository:
             return count
 
     async def get_last_conversation_summary_fact(self) -> Optional[Tuple[int, str]]:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             stmt = (
                 select(UserFact)
                 .filter_by(category="conversation_summary")
@@ -215,7 +216,7 @@ class FactsRepository:
             return None
 
     async def get_temp_fact(self, pattern: str) -> Optional[str]:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             escaped_pattern = (
                 pattern
                 .replace("\\", "\\\\")

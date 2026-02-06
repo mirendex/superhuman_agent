@@ -7,14 +7,16 @@ from sqlalchemy import select
 
 from src.database.models import StrategicGoal
 from src.database.dto import GoalRoadmapDTO
+from src.database.repositories.base import BaseRepository
+from src.utils.logger import logger
 
 
-class GoalsRepository:
+class GoalsRepository(BaseRepository):
     def __init__(self, session_maker) -> None:
-        self._session_maker = session_maker
+        super().__init__(session_maker)
 
     async def save_goal(self, name: str, roadmap: dict) -> None:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             result = await s.execute(select(StrategicGoal).filter_by(goal_name=name, status="active"))
             existing = result.scalars().first()
             if existing:
@@ -24,7 +26,7 @@ class GoalsRepository:
             await s.commit()
 
     async def update_active_goal_roadmap(self, new_roadmap: dict) -> bool:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             name = new_roadmap.get("goal_name")
             if name:
                 result = await s.execute(select(StrategicGoal).filter_by(goal_name=name, status="active"))
@@ -42,7 +44,7 @@ class GoalsRepository:
             return False
 
     async def get_active_goal(self) -> Optional[GoalRoadmapDTO]:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             result = await s.execute(select(StrategicGoal).filter_by(status="active"))
             goal = result.scalars().first()
             if not goal:
@@ -50,11 +52,16 @@ class GoalsRepository:
             try:
                 roadmap = json.loads(goal.roadmap_json)
                 return GoalRoadmapDTO(goal_name=goal.goal_name, roadmap=roadmap)
-            except Exception:
+            except (json.JSONDecodeError, TypeError) as e:
+                logger.error(
+                    "Failed to parse active goal roadmap JSON",
+                    goal_name=goal.goal_name,
+                    error=str(e),
+                )
                 return None
 
     async def get_active_goals(self) -> List[GoalRoadmapDTO]:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             result = await s.execute(select(StrategicGoal).filter_by(status="active"))
             goals = result.scalars().all()
 
@@ -63,6 +70,11 @@ class GoalsRepository:
             try:
                 roadmap = json.loads(goal.roadmap_json)
                 data.append(GoalRoadmapDTO(goal_name=goal.goal_name, roadmap=roadmap))
-            except Exception:
+            except (json.JSONDecodeError, TypeError) as e:
+                logger.error(
+                    "Failed to parse goal roadmap JSON",
+                    goal_name=goal.goal_name,
+                    error=str(e),
+                )
                 data.append(GoalRoadmapDTO(goal_name=goal.goal_name, roadmap={"goal_name": goal.goal_name}))
         return data

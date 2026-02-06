@@ -7,14 +7,15 @@ from sqlalchemy import select, delete
 
 from src.database.models import PendingAction
 from src.services.action_service import PendingActionData
+from src.database.repositories.base import BaseRepository
 
 
-class PendingActionsRepository:
+class PendingActionsRepository(BaseRepository):
     def __init__(self, session_maker) -> None:
-        self._session_maker = session_maker
+        super().__init__(session_maker)
 
     async def save_action(self, user_id: str, tool_name: str, args: dict, preview: str) -> int:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             action = PendingAction(
                 user_id=str(user_id),
                 tool_name=tool_name,
@@ -26,9 +27,7 @@ class PendingActionsRepository:
             return action.id
 
     async def get_action(self, action_id: int) -> Optional[PendingActionData]:
-        async with self._session_maker() as s:
-            result = await s.execute(select(PendingAction).filter_by(id=action_id))
-            action = result.scalars().first()
+        action = await self.get(PendingAction, id=action_id)
 
         if not action:
             return None
@@ -42,6 +41,6 @@ class PendingActionsRepository:
         )
 
     async def delete_action(self, action_id: int) -> None:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             await s.execute(delete(PendingAction).filter_by(id=action_id))
             await s.commit()

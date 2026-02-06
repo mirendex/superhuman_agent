@@ -7,21 +7,22 @@ from sqlalchemy import select
 
 from src.database.models import UserProfile
 from src.database.dto import ProfileDTO
+from src.database.repositories.base import BaseRepository
 
 
-class UserProfileRepository:
+class UserProfileRepository(BaseRepository):
     def __init__(self, session_maker) -> None:
-        self._session_maker = session_maker
+        super().__init__(session_maker)
 
     async def ensure_default_profile(self) -> None:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             result = await s.execute(select(UserProfile))
             if not result.scalars().first():
                 s.add(UserProfile())
             await s.commit()
 
     async def get_profile(self) -> ProfileDTO:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             result = await s.execute(select(UserProfile))
             profile = result.scalars().first()
             if not profile:
@@ -42,7 +43,7 @@ class UserProfileRepository:
             )
 
     async def update_profile_fields(self, updates: Dict[str, Any]) -> None:
-        async with self._session_maker() as s:
+        async with self._session() as s:
             result = await s.execute(select(UserProfile))
             profile = result.scalars().first()
             if not profile:
@@ -66,14 +67,12 @@ class UserProfileRepository:
             await s.commit()
 
     async def get_preference(self, key: str, default: Any = None) -> Any:
-        async with self._session_maker() as s:
-            result = await s.execute(select(UserProfile))
-            profile = result.scalars().first()
-            if not profile or not profile.preferences:
-                return default
+        profile = await self.get(UserProfile)
+        if not profile or not profile.preferences:
+            return default
 
-            try:
-                prefs = json.loads(profile.preferences)
-                return prefs.get(key, default)
-            except Exception:
-                return default
+        try:
+            prefs = json.loads(profile.preferences)
+            return prefs.get(key, default)
+        except Exception:
+            return default

@@ -6,6 +6,7 @@ from .system_state_repository import SystemStateRepository
 from .pending_actions_repository import PendingActionsRepository
 from .goals_repository import GoalsRepository
 from .reviews_repository import ReviewsRepository
+from .base import BaseRepository
 
 __all__ = [
     "MessagesRepository",
@@ -16,4 +17,5 @@ __all__ = [
     "PendingActionsRepository",
     "GoalsRepository",
     "ReviewsRepository",
+    "BaseRepository",
 ]
