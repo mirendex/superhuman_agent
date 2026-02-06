@@ -142,15 +142,25 @@ class MessagesRepository:
                 "Сохрани ключевые факты, даты и договоренности. Убери воду."
             )
 
-            resp = await llm_client.chat.completions.create(
-                model=model,
-                messages=[
-                    {"role": "system", "content": "Ты обновляешь долгосрочную память о диалоге."},
-                    {"role": "user", "content": prompt},
-                ],
-                max_tokens=600,
-            )
-            new_summary = resp.choices[0].message.content.strip()
+            messages = [
+                {"role": "system", "content": "Ты обновляешь долгосрочную память о диалоге."},
+                {"role": "user", "content": prompt},
+            ]
+
+            if hasattr(llm_client, "create_text"):
+                new_summary = (await llm_client.create_text(
+                    messages=messages,
+                    model=model,
+                    temperature=0.2,
+                    max_tokens=600,
+                )).strip()
+            else:
+                resp = await llm_client.chat.completions.create(
+                    model=model,
+                    messages=messages,
+                    max_tokens=600,
+                )
+                new_summary = resp.choices[0].message.content.strip()
         except Exception as e:
             logger.warning("Ошибка LLM при сжатии истории", error=str(e))
             return False

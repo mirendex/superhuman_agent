@@ -6,8 +6,7 @@ import asyncio
 import pendulum
 from typing import Optional, Callable, Awaitable, TYPE_CHECKING
 from bs4 import BeautifulSoup, NavigableString
-from openai import AsyncOpenAI, APIConnectionError, RateLimitError
-from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+from src.utils.structured_llm import StructuredLLMClient
 
 from src.infrastructure.telemetry import logger, trace_span
 from src.infrastructure.security import SecurityGuardrails
@@ -610,9 +609,8 @@ class LifeOSAgent:
         self._container = container
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
         self.model = os.getenv("LLM_MODEL_NAME", "google/gemini-3-flash-preview")
-        self.client = AsyncOpenAI(
-            api_key=os.getenv("OPENROUTER_API_KEY"),
-            base_url="https://openrouter.ai/api/v1",
+        self.llm = StructuredLLMClient(
+            model=self.model,
             default_headers={"HTTP-Referer": "https://github.com/LifeOS", "X-Title": "LifeOS Agent"}
         )
         
@@ -754,7 +752,7 @@ class LifeOSAgent:
                 start_time = asyncio.get_event_loop().time()
                 
                 success = await self.memory.compress_history(
-                    llm_client=self.client,
+                    llm_client=self.llm,
                     model=self.model,
                     keep_recent=self.HISTORY_KEEP_RECENT
                 )
@@ -769,14 +767,9 @@ class LifeOSAgent:
             except Exception as e:
                 logger.warning(f"❌ Ошибка фонового сжатия: {e}")
 
-    @retry(
-        retry=retry_if_exception_type((APIConnectionError, RateLimitError)), 
-        stop=stop_after_attempt(3), 
-        wait=wait_exponential(multiplier=1, min=1, max=10)
-    )
     @trace_span("llm_call")
     async def _safe_api_call(self, **kwargs):
-        return await self.client.chat.completions.create(**kwargs)
+        return await self.llm.create_chat(**kwargs)
 
     @trace_span("classify_intent")
     async def _classify_intent(self, user_text: str) -> str:

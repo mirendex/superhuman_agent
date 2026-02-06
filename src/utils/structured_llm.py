@@ -8,9 +8,10 @@
 import os
 from typing import TypeVar, Type, List, Dict, Any, Optional
 from pydantic import BaseModel
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, APIConnectionError, RateLimitError
 import instructor
 from loguru import logger
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 
 T = TypeVar('T', bound=BaseModel)
 
@@ -50,12 +51,19 @@ class StructuredLLMClient:
                 "X-Title": "LifeOS"
             }
         )
+        self.base_client = base_client
         
         # Оборачиваем в instructor для structured outputs
         # mode=instructor.Mode.JSON гарантирует JSON ответ
         self.client = instructor.from_openai(base_client, mode=instructor.Mode.JSON)
     
-    async def create(
+    @retry(
+        retry=retry_if_exception_type((APIConnectionError, RateLimitError)),
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        reraise=True,
+    )
+    async def _create_with_retry(
         self,
         response_model: Type[T],
         messages: List[Dict[str, str]],
@@ -87,24 +95,51 @@ class StructuredLLMClient:
             ... )
             >>> print(intent.action)  # "APPROVE"
         """
+        result = await self.client.chat.completions.create(
+            model=model or self.model,
+            response_model=response_model,
+            messages=messages,
+            max_retries=max_retries,
+            temperature=temperature
+        )
+        return result
+
+    async def create(
+        self,
+        response_model: Type[T],
+        messages: List[Dict[str, str]],
+        model: Optional[str] = None,
+        max_retries: int = 2,
+        temperature: float = 0.7
+    ) -> Optional[T]:
+        """
+        Создаёт структурированный ответ согласно Pydantic модели.
+        Возвращает None при ошибке.
+        """
         try:
-            result = await self.client.chat.completions.create(
-                model=model or self.model,
+            return await self._create_with_retry(
                 response_model=response_model,
                 messages=messages,
+                model=model,
                 max_retries=max_retries,
-                temperature=temperature
+                temperature=temperature,
             )
-            return result
         except Exception as e:
             logger.error(f"Structured LLM Error: {e}")
             return None
     
-    async def create_text(
+    @retry(
+        retry=retry_if_exception_type((APIConnectionError, RateLimitError)),
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        reraise=True,
+    )
+    async def _create_text_with_retry(
         self,
         messages: List[Dict[str, str]],
         model: Optional[str] = None,
-        temperature: float = 0.7
+        temperature: float = 0.7,
+        max_tokens: Optional[int] = None
     ) -> str:
         """
         Получает обычный текстовый ответ (без структурирования).
@@ -117,25 +152,48 @@ class StructuredLLMClient:
         Returns:
             Текст ответа или сообщение об ошибке
         """
+        resp = await self.base_client.chat.completions.create(
+            model=model or self.model,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens
+        )
+        return resp.choices[0].message.content
+
+    async def create_text(
+        self,
+        messages: List[Dict[str, str]],
+        model: Optional[str] = None,
+        temperature: float = 0.7,
+        max_tokens: Optional[int] = None
+    ) -> str:
+        """
+        Получает обычный текстовый ответ (без структурирования).
+        Возвращает текст или сообщение об ошибке.
+        """
         try:
-            # Используем базовый клиент напрямую для текстовых ответов
-            base_client = AsyncOpenAI(
-                api_key=os.getenv("OPENROUTER_API_KEY"),
-                base_url="https://openrouter.ai/api/v1",
-                default_headers={
-                    "HTTP-Referer": "https://github.com/LifeOS",
-                    "X-Title": "LifeOS"
-                }
-            )
-            resp = await base_client.chat.completions.create(
-                model=model or self.model,
+            return await self._create_text_with_retry(
                 messages=messages,
-                temperature=temperature
+                model=model,
+                temperature=temperature,
+                max_tokens=max_tokens,
             )
-            return resp.choices[0].message.content
         except Exception as e:
             logger.error(f"LLM Text Error: {e}")
             return "⚠️ Ошибка API."
+
+    @retry(
+        retry=retry_if_exception_type((APIConnectionError, RateLimitError)),
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        reraise=True,
+    )
+    async def create_chat(self, **kwargs) -> Any:
+        """
+        Универсальный метод для raw chat.completions.create
+        (поддержка tools, response_format, max_tokens и т.д.).
+        """
+        return await self.base_client.chat.completions.create(**kwargs)
 
 
 # Singleton экземпляр для простого использования
