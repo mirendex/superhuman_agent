@@ -9,6 +9,10 @@ from src.protocols import EmbeddingProtocol
 from src.utils.logger import logger
 
 
+class EmbeddingError(Exception):
+    """Ошибка получения эмбеддинга."""
+
+
 class OpenAIEmbeddingService(EmbeddingProtocol):
     def __init__(
         self,
@@ -49,4 +53,4 @@ class OpenAIEmbeddingService(EmbeddingProtocol):
             return embedding
         except Exception as e:
             logger.warning("Ошибка получения эмбеддинга", error=str(e))
-            return []
+            raise EmbeddingError("Не удалось получить эмбеддинг") from e
