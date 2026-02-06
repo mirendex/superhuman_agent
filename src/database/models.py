@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, Integer, String, Text, DateTime, Float
+from sqlalchemy import Column, Integer, String, Text, DateTime, Float, JSON
 from sqlalchemy.orm import declarative_base
 
 Base = declarative_base()
@@ -12,7 +12,7 @@ class UserProfile(Base):
     height = Column(Integer, default=0)
     weight = Column(Float, default=0.0)
     equipment = Column(Text, default="[]")
-    preferences = Column(Text, default="{}")
+    preferences = Column(JSON, default=dict)
 
 
 class UserFact(Base):
