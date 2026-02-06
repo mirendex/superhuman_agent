@@ -3,6 +3,7 @@ import time
 import functools
 import logging
 import uuid
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Any, Callable
 
@@ -28,14 +29,13 @@ logger.addHandler(handler)
 logger.setLevel(logging.INFO)
 
 # Контекст для Trace ID
-_CURRENT_TRACE_ID = None
+_trace_id_ctx: ContextVar[str | None] = ContextVar("trace_id", default=None)
 
 def get_trace_id():
-    return _CURRENT_TRACE_ID
+    return _trace_id_ctx.get()
 
 def set_trace_id(tid):
-    global _CURRENT_TRACE_ID
-    _CURRENT_TRACE_ID = tid
+    _trace_id_ctx.set(tid)
 
 def trace_span(op_name: str):
     """Декоратор для создания спанов трейсинга [cite: 545]"""
