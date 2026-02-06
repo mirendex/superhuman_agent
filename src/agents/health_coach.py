@@ -106,8 +106,8 @@ class HealthCoachAgent:
         try:
             # 🔥 FIX: Добавлен await
             user_data = await self.memory.get_profile_data()
-            height = user_data.get('height', 0)
-            weight = user_data.get('weight', 0.0)
+            height = user_data.height
+            weight = user_data.weight
             
             strategy = self._calculate_bmi_strategy(height, weight)
             
@@ -151,7 +151,7 @@ class HealthCoachAgent:
             "role": "system",
             "content": get_prompt("health_coach.system_prompt",
                                  calorie_context=calorie_context,
-                                 active_goal=active_goal,
+                                 active_goal=active_goal.text,
                                  user_profile=user_profile)
         }
 
@@ -160,7 +160,7 @@ class HealthCoachAgent:
         profile = await self.memory.get_profile_str()
         
         # 🔥 FIX: Добавлен await к вызову нашей новой async функции
-        system_msg = await self._get_system_message(profile)
+        system_msg = await self._get_system_message(profile.text)
         
         messages = [
             system_msg,
@@ -239,9 +239,9 @@ class HealthCoachAgent:
         )
         
         prompt = get_prompt("health_coach.audit_prompt",
-                           bio_context=bio_context,
-                           profile=profile,
-                           plan_text=plan_text)
+                   bio_context=bio_context,
+                   profile=profile.text,
+                   plan_text=plan_text)
         
         try:
             resp = await self.client.chat.completions.create(

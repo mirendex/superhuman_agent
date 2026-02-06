@@ -1,17 +1,12 @@
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
 
-from src.database.memory import AgentMemory, UserFact
+from src.database.memory import AgentMemory
+from src.protocols import EmbeddingProtocol
 
 
-@pytest_asyncio.fixture()
-async def memory(tmp_path, monkeypatch):
-    db_path = tmp_path / "test_memory.db"
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    mem = AgentMemory(db_path=str(db_path), use_chroma=False)
-
-    async def fake_get_embedding(text: str, use_cache: bool = True):
+class FakeEmbeddingService(EmbeddingProtocol):
+    async def get_embedding(self, text: str, use_cache: bool = True):
         if not text:
             return []
         lowered = text.lower()
@@ -21,7 +16,11 @@ async def memory(tmp_path, monkeypatch):
             return [0.0, 1.0, 0.0]
         return [0.0, 0.0, 1.0]
 
-    monkeypatch.setattr(mem, "_get_embedding", fake_get_embedding)
+
+@pytest_asyncio.fixture()
+async def memory(tmp_path, monkeypatch):
+    db_path = tmp_path / "test_memory.db"
+    mem = AgentMemory(db_path=str(db_path), use_chroma=False, embedding_service=FakeEmbeddingService())
     yield mem
 
 
@@ -31,7 +30,7 @@ async def test_init_defaults(memory):
     profile = await memory.get_profile_data()
 
     assert phase == "IDLE"
-    assert profile == {"height": 0, "weight": 0}
+    assert profile.to_dict() == {"height": 0, "weight": 0}
 
 
 @pytest.mark.asyncio
@@ -82,24 +81,20 @@ async def test_facts_save_search_edit_delete(memory):
     await memory.save_fact("Banana is yellow", category="general")
 
     result = await memory.search_relevant_facts("apple", limit=5)
-    assert "Apple is tasty" in result
+    assert "Apple is tasty" in result.text
 
     facts_with_ids = await memory.get_all_facts_with_ids(limit=10)
-    assert "Apple is tasty" in facts_with_ids
+    assert "Apple is tasty" in facts_with_ids.text
 
     # edit the first fact
-    await memory._ensure_initialized()
-    async with memory.async_session() as s:
-        result = await s.execute(select(UserFact).order_by(UserFact.id.asc()))
-        first_fact = result.scalars().first()
-        assert first_fact is not None
-        first_fact_id = first_fact.id
+    first_fact = facts_with_ids.items[-1]
+    first_fact_id = first_fact.id
 
     report = await memory.edit_fact(first_fact_id, "Apple is green")
-    assert "Apple is green" in report
+    assert "Apple is green" in report.text
 
     delete_report = await memory.delete_fact(first_fact_id)
-    assert "Факт удален" in delete_report
+    assert "Факт удален" in delete_report.text
 
 
 @pytest.mark.asyncio
@@ -108,14 +103,15 @@ async def test_get_temp_fact(memory):
     await memory.save_fact("TEMP_ROADMAP: v2", category="planning_temp")
 
     fact = await memory.get_temp_fact("TEMP_HIERARCHY")
-    assert fact.startswith("TEMP_HIERARCHY")
+    assert fact is not None
+    assert fact.text.startswith("TEMP_HIERARCHY")
 
 
 @pytest.mark.asyncio
 async def test_preferences_and_profile_updates(memory):
     await memory.update_profile({"height": 180, "weight": 75})
     profile = await memory.get_profile_data()
-    assert profile == {"height": 180, "weight": 75}
+    assert profile.to_dict() == {"height": 180, "weight": 75}
 
     await memory.update_profile({"preference_key": "timezone", "preference_val": "UTC"})
     pref = await memory.get_preference("timezone")
@@ -158,17 +154,17 @@ async def test_goals_and_reviews(memory):
 
     active = await memory.get_active_goal_json()
     assert active is not None
-    assert active["goal_name"] == "Run Marathon"
+    assert active.goal_name == "Run Marathon"
 
     updated = await memory.update_active_goal_roadmap({"goal_name": "Run Marathon", "phases": []})
     assert updated is True
 
     context = await memory.get_active_goals_context()
-    assert "Run Marathon" in context
+    assert "Run Marathon" in context.text
 
     await memory.save_weekly_review("2026-02-01", "2026-02-07", "Focus", 80, "Summary", "Wins", "Blockers")
     month_reviews = await memory.get_month_reviews()
-    assert "2026-02-01" in month_reviews
+    assert "2026-02-01" in month_reviews.text
 
 
 @pytest.mark.asyncio
@@ -178,7 +174,7 @@ async def test_delete_facts_by_topic_and_cleanup(memory):
     await memory.save_fact("TEMP_HIERARCHY: v1", category="planning_temp")
 
     report = await memory.delete_facts_by_topic("apple", threshold=0.8)
-    assert "Удалено" in report or "не найдено" in report
+    assert "Удалено" in report.text or "не найдено" in report.text
 
     cleaned = await memory._clean_planning_artifacts()
     assert cleaned >= 1

@@ -94,7 +94,7 @@ async def evening_daily_review():
             pending_tasks=pending_tasks,
             tomorrow_str=tomorrow_str,
             tomorrow_calendar=tomorrow_calendar,
-            active_goal=active_goal
+            active_goal=active_goal.text
         )
         
         response = await agent.run(prompt)
@@ -162,7 +162,7 @@ async def monthly_review_job():
         current_goals = await container.memory.get_active_goals_context()
         roadmap_json = await container.memory.get_active_goal_json()
         roadmap_str = (
-            json.dumps(roadmap_json, ensure_ascii=False, indent=2)
+            json.dumps(roadmap_json.to_dict(), ensure_ascii=False, indent=2)
             if roadmap_json else "Нет активной дорожной карты."
         )
 
@@ -171,7 +171,7 @@ async def monthly_review_job():
 ОТЧЕТНЫЙ ПЕРИОД: {start_of_last_month.to_date_string()} — {end_of_last_month.to_date_string()}
 
 1. СТРАТЕГИЧЕСКИЕ ЦЕЛИ (Что планировали):
-{current_goals}
+{current_goals.text}
 
 2. ДОРОЖНАЯ КАРТА (План):
 {roadmap_str}
@@ -228,7 +228,7 @@ async def send_motivation_now(event_name: str):
             current_time=now.format('HH:mm'),
             first_event_time=now.format('HH:mm'), # Событие происходит прямо сейчас
             first_event_name=event_name,
-            active_goal=active_goal,
+            active_goal=active_goal.text,
             today_events=today_events
         )
 

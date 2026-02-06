@@ -88,11 +88,11 @@ class StrategistAgent:
         relevant_facts = ""
         if query_text:
             relevant_facts = await self.memory.search_relevant_facts(query_text)
-        return f"{base_ctx}\n\n{active_goals}\n\n🧠 Доп. факты:\n{relevant_facts}"
+        return f"{base_ctx.text}\n\n{active_goals.text}\n\n🧠 Доп. факты:\n{relevant_facts.text if query_text else ''}"
     
     async def _get_temp_goal_context(self) -> str:
         fact_text = await self.memory.get_temp_fact("TEMP_GOAL_CONTEXT:")
-        return fact_text.replace("TEMP_GOAL_CONTEXT: ", "") if fact_text else "Новая цель"
+        return fact_text.text.replace("TEMP_GOAL_CONTEXT: ", "") if fact_text else "Новая цель"
 
     async def _build_messages(self, system_prompt: str, user_text: str) -> List[dict]:
         """Формирует список сообщений для LLM с контекстом и историей."""
@@ -317,7 +317,7 @@ class StrategistAgent:
                 await report_progress("🗺️ Строю дорожную карту...", "📅")
                 await self.memory.set_planning_phase("PHASE_2_ROADMAP")
                 h_fact_text = await self.memory.get_temp_fact("TEMP_HIERARCHY")
-                h_json = h_fact_text.replace("TEMP_HIERARCHY: ", "") if h_fact_text else "{}"
+                h_json = h_fact_text.text.replace("TEMP_HIERARCHY: ", "") if h_fact_text else "{}"
                 h_json = self._clean_json(h_json) 
                 
                 rmap = await self._gen_roadmap(h_json)
@@ -346,7 +346,7 @@ class StrategistAgent:
                 await self.memory.set_planning_phase("PHASE_3_TACTICS")
                 rmap_fact_text = await self.memory.get_temp_fact("TEMP_ROADMAP")
                 if rmap_fact_text:
-                    raw_text = rmap_fact_text.replace("TEMP_ROADMAP: ", "")
+                    raw_text = rmap_fact_text.text.replace("TEMP_ROADMAP: ", "")
                     clean_text = self._clean_json(raw_text)
                     try:
                         rmap_data = json.loads(clean_text)
@@ -364,7 +364,7 @@ class StrategistAgent:
             elif intent.action in ["REVISE", "INFO"]:
                 await report_progress("🔄 Перестраиваю дорожную карту...", "🗺️")
                 h_fact_text = await self.memory.get_temp_fact("TEMP_HIERARCHY")
-                h_json = h_fact_text.replace("TEMP_HIERARCHY: ", "") if h_fact_text else "{}"
+                h_json = h_fact_text.text.replace("TEMP_HIERARCHY: ", "") if h_fact_text else "{}"
                 h_json = self._clean_json(h_json)
                 
                 rmap = await self._gen_roadmap(h_json, feedback=intent.feedback_summary)
@@ -384,14 +384,14 @@ class StrategistAgent:
                 rmap_fact_text = await self.memory.get_temp_fact("TEMP_ROADMAP")
                 
                 if rmap_fact_text:
-                    clean_text = self._clean_json(rmap_fact_text.replace("TEMP_ROADMAP: ", ""))
+                    clean_text = self._clean_json(rmap_fact_text.text.replace("TEMP_ROADMAP: ", ""))
                     final_roadmap = json.loads(clean_text)
                     goal_name = final_roadmap.get("goal_name", "Новая цель")
                     
                     # 🔥 Сохраняем тактику как отдельный факт для быстрого доступа
                     tactics_fact_text = await self.memory.get_temp_fact("TEMP_TACTICS")
                     if tactics_fact_text:
-                        clean_tactics = self._clean_json(tactics_fact_text.replace("TEMP_TACTICS: ", ""))
+                        clean_tactics = self._clean_json(tactics_fact_text.text.replace("TEMP_TACTICS: ", ""))
                         await self.memory.save_fact(
                             f"ACTIVE_TACTICS_JSON: {clean_tactics}",
                             category="strategy_tactics"
@@ -408,7 +408,7 @@ class StrategistAgent:
                 await report_progress("🔄 Перестраиваю тактику...", "⚡")
                 rmap_fact_text = await self.memory.get_temp_fact("TEMP_ROADMAP")
                 if rmap_fact_text:
-                    clean_text = self._clean_json(rmap_fact_text.replace("TEMP_ROADMAP: ", ""))
+                    clean_text = self._clean_json(rmap_fact_text.text.replace("TEMP_ROADMAP: ", ""))
                     rmap_data = json.loads(clean_text)
                     first_phase = rmap_data['phases'][0]
                     await report_progress("🧠 Проверяю здоровье плана...", "🏥")

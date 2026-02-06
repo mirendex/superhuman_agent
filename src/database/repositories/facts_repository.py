@@ -6,6 +6,7 @@ from typing import List, Optional, Tuple, Callable, Any
 from sqlalchemy import select, delete
 
 from src.database.models import UserFact
+from src.database.dto import FactDTO
 from src.infrastructure.vector_store import VectorStoreProtocol, build_vector_store
 
 
@@ -127,13 +128,18 @@ class FactsRepository:
 
         return old_text
 
-    async def get_all_facts_with_ids(self, limit: int = 50) -> List[UserFact]:
+    async def get_all_facts_with_ids(self, limit: int = 50) -> List[FactDTO]:
         async with self._session_maker() as s:
             stmt = select(UserFact).order_by(UserFact.id.desc()).limit(limit)
             result = await s.execute(stmt)
-            return result.scalars().all()
+            facts = result.scalars().all()
 
-    async def get_recent_facts(self, limit: int = 5) -> List[UserFact]:
+        return [
+            FactDTO(id=f.id, category=f.category or "general", text=f.fact_text)
+            for f in facts
+        ]
+
+    async def get_recent_facts(self, limit: int = 5) -> List[FactDTO]:
         async with self._session_maker() as s:
             stmt = select(UserFact).filter(
                 UserFact.category.notin_([
@@ -144,9 +150,14 @@ class FactsRepository:
                 ])
             ).order_by(UserFact.id.desc()).limit(limit)
             result = await s.execute(stmt)
-            return result.scalars().all()
+            facts = result.scalars().all()
 
-    async def get_recent_health_issues(self, limit: int = 2) -> List[UserFact]:
+        return [
+            FactDTO(id=f.id, category=f.category or "general", text=f.fact_text)
+            for f in facts
+        ]
+
+    async def get_recent_health_issues(self, limit: int = 2) -> List[FactDTO]:
         async with self._session_maker() as s:
             stmt = select(UserFact).filter(
                 UserFact.fact_text.like("%#health_issue%"),
@@ -158,7 +169,36 @@ class FactsRepository:
                 ]),
             ).order_by(UserFact.id.desc()).limit(limit)
             result = await s.execute(stmt)
-            return result.scalars().all()
+            facts = result.scalars().all()
+
+        return [
+            FactDTO(id=f.id, category=f.category or "general", text=f.fact_text)
+            for f in facts
+        ]
+
+    async def get_latest_fact_by_category(self, category: str) -> Optional[str]:
+        async with self._session_maker() as s:
+            stmt = select(UserFact).filter(
+                UserFact.category == category
+            ).order_by(UserFact.id.desc()).limit(1)
+            result = await s.execute(stmt)
+            fact = result.scalars().first()
+            return fact.fact_text if fact else None
+
+    async def delete_planning_artifacts(self) -> int:
+        async with self._session_maker() as s:
+            stmt = select(UserFact).filter(
+                (UserFact.category == "planning_temp") |
+                (UserFact.fact_text.like("TEMP_HIERARCHY%")) |
+                (UserFact.fact_text.like("TEMP_ROADMAP%"))
+            )
+            result = await s.execute(stmt)
+            artifacts = result.scalars().all()
+            count = len(artifacts)
+            for art in artifacts:
+                await s.delete(art)
+            await s.commit()
+            return count
 
     async def get_last_conversation_summary_fact(self) -> Optional[Tuple[int, str]]:
         async with self._session_maker() as s:

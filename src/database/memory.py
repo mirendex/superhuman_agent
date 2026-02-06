@@ -4,34 +4,36 @@
 """
 
 import json
-import os
 import asyncio
-import re
 
 from src.utils.logger import logger
 from typing import List, Optional, Dict, Any, Callable
-from sqlalchemy import select, delete
-from openai import AsyncOpenAI
 
 from src.database.core import create_engine_and_session, init_db
-from src.database.models import (
-    UserProfile,
-    UserFact,
-    StrategicGoal,
-    WeeklyReviewLog,
-    SystemState,
-    PendingAction,
-)
 from src.infrastructure.vector_store import VectorStoreProtocol
 from src.database.repositories import (
     MessagesRepository,
     FactsRepository,
     UserProfileRepository,
     NutritionRepository,
+    SystemStateRepository,
+    PendingActionsRepository,
+    GoalsRepository,
+    ReviewsRepository,
+)
+from src.database.dto import (
+    TextResult,
+    ProfileDTO,
+    FactsListDTO,
+    FactDTO,
+    GoalRoadmapDTO,
+    WeeklyReviewDTO,
 )
 from src.services.profile_service import extract_profile_updates_from_text
 from src.services.token_service import TokenService
 from src.services.action_service import PendingActionData
+from src.services.embedding_service import OpenAIEmbeddingService
+from src.protocols import EmbeddingProtocol
 
 
 # ==========================================
@@ -53,9 +55,6 @@ class AgentMemory:
         'general': ['general', 'preferences']
     }
     
-    _init_lock = asyncio.Lock()
-    _initialized = False
-    
     def __init__(
         self,
         db_path: str = "lifeos.db",
@@ -63,28 +62,46 @@ class AgentMemory:
         vector_store: Optional[VectorStoreProtocol] = None,
         vector_store_factory: Optional[Callable[[str, Any, bool], VectorStoreProtocol]] = None,
         token_service: Optional[TokenService] = None,
-        embedding_client: Optional[AsyncOpenAI] = None,
+        embedding_service: Optional[EmbeddingProtocol] = None,
+        session_maker: Optional[Callable[[], Any]] = None,
+        engine: Optional[Any] = None,
+        messages_repo: Optional[MessagesRepository] = None,
+        profile_repo: Optional[UserProfileRepository] = None,
+        nutrition_repo: Optional[NutritionRepository] = None,
+        facts_repo: Optional[FactsRepository] = None,
+        system_state_repo: Optional[SystemStateRepository] = None,
+        pending_actions_repo: Optional[PendingActionsRepository] = None,
+        goals_repo: Optional[GoalsRepository] = None,
+        reviews_repo: Optional[ReviewsRepository] = None,
     ):
-        self.engine, self.async_session = create_engine_and_session(db_path)
+        if session_maker is None:
+            self._engine, self._session_maker = create_engine_and_session(db_path)
+        else:
+            if engine is None:
+                raise ValueError("engine must be provided when session_maker is passed")
+            self._engine = engine
+            self._session_maker = session_maker
+
         self._use_chroma = use_chroma
         self._db_path = db_path
-        
-        self.embedding_client = embedding_client or AsyncOpenAI(
-            api_key=os.getenv("OPENROUTER_API_KEY"),
-            base_url="https://openrouter.ai/api/v1"
-        )
-        
+
+        self._embedding_service = embedding_service or OpenAIEmbeddingService()
+
         self._vector_store: Optional[VectorStoreProtocol] = vector_store
         self._vector_store_factory = vector_store_factory
         self.token_service = token_service or TokenService()
 
-        self.messages_repo = MessagesRepository(self.async_session)
-        self.profile_repo = UserProfileRepository(self.async_session)
-        self.nutrition_repo = NutritionRepository(self.async_session)
-        self.facts_repo: Optional[FactsRepository] = None
-        
-        self._embedding_cache: Dict[str, List[float]] = {}
-        self._cache_max_size = 100
+        self.messages_repo = messages_repo or MessagesRepository(self._session_maker)
+        self.profile_repo = profile_repo or UserProfileRepository(self._session_maker)
+        self.nutrition_repo = nutrition_repo or NutritionRepository(self._session_maker)
+        self.system_state_repo = system_state_repo or SystemStateRepository(self._session_maker)
+        self.pending_actions_repo = pending_actions_repo or PendingActionsRepository(self._session_maker)
+        self.goals_repo = goals_repo or GoalsRepository(self._session_maker)
+        self.reviews_repo = reviews_repo or ReviewsRepository(self._session_maker)
+        self.facts_repo: Optional[FactsRepository] = facts_repo
+
+        self._init_lock = asyncio.Lock()
+        self._initialized = False
         
         # Инициализация будет выполнена лениво при первом async вызове
         # НЕ используем asyncio.create_task() здесь — event loop ещё не запущен
@@ -99,77 +116,38 @@ class AgentMemory:
     
     async def _init_db(self):
         """Инициализация таблиц БД."""
-        await init_db(self.engine)
+        await init_db(self._engine)
         await self._init_defaults()
-        
-        self.facts_repo = await FactsRepository.create(
-            self.async_session,
-            db_path=self._db_path,
-            use_chroma=self._use_chroma,
-            vector_store=self._vector_store,
-            vector_store_factory=self._vector_store_factory,
-        )
+
+        if self.facts_repo is None:
+            self.facts_repo = await FactsRepository.create(
+                self._session_maker,
+                db_path=self._db_path,
+                use_chroma=self._use_chroma,
+                vector_store=self._vector_store,
+                vector_store_factory=self._vector_store_factory,
+            )
 
     async def _init_defaults(self):
         """Инициализация значений по умолчанию."""
-        async with self.async_session() as s:
-            result = await s.execute(select(UserProfile))
-            if not result.scalars().first():
-                s.add(UserProfile())
-            
-            result = await s.execute(select(SystemState).filter_by(key="planning_phase"))
-            if not result.scalars().first():
-                s.add(SystemState(key="planning_phase", value="IDLE"))
-            await s.commit()
+        await self.profile_repo.ensure_default_profile()
+        await self.system_state_repo.ensure_state("planning_phase", "IDLE")
 
     # --- VECTOR UTILS ---
     async def _get_embedding(self, text: str, use_cache: bool = True) -> List[float]:
-        """Получает эмбеддинг текста с кэшированием."""
-        if not text: 
-            return []
-        
-        cache_key = text[:200]
-        if use_cache and cache_key in self._embedding_cache:
-            return self._embedding_cache[cache_key]
-        
-        try:
-            resp = await self.embedding_client.embeddings.create(
-                input=text, 
-                model="text-embedding-3-small"
-            )
-            embedding = resp.data[0].embedding
-            
-            if use_cache:
-                if len(self._embedding_cache) >= self._cache_max_size:
-                    oldest_key = next(iter(self._embedding_cache))
-                    del self._embedding_cache[oldest_key]
-                self._embedding_cache[cache_key] = embedding
-            
-            return embedding
-        except Exception as e:
-            logger.warning("Ошибка получения эмбеддинга", error=str(e))
-            return []
+        """Получает эмбеддинг текста через сервис."""
+        return await self._embedding_service.get_embedding(text, use_cache=use_cache)
 
     # --- STATE MANAGEMENT ---
     async def set_planning_phase(self, phase: str):
         """Устанавливает фазу планирования."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            result = await s.execute(select(SystemState).filter_by(key="planning_phase"))
-            state = result.scalars().first()
-            if state:
-                state.value = phase
-            else:
-                s.add(SystemState(key="planning_phase", value=phase))
-            await s.commit()
+        await self.system_state_repo.set_state("planning_phase", phase)
 
     async def get_planning_phase(self) -> str:
         """Получает текущую фазу планирования."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            result = await s.execute(select(SystemState).filter_by(key="planning_phase"))
-            state = result.scalars().first()
-            return state.value if state else "IDLE"
+        return await self.system_state_repo.get_state("planning_phase", "IDLE")
 
     # --- PENDING NUTRITION LOGS ---
     async def save_pending_nutrition(self, user_id: int, nutrition_data: Dict[str, Any]) -> None:
@@ -205,41 +183,22 @@ class AgentMemory:
     async def save_pending_action(self, user_id: str, tool_name: str, args: dict, preview: str) -> int:
         """Сохраняет действие и возвращает его ID."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            action = PendingAction(
-                user_id=str(user_id),
-                tool_name=tool_name,
-                tool_args_json=json.dumps(args, ensure_ascii=False),
-                preview_text=preview
-            )
-            s.add(action)
-            await s.commit()
-            return action.id
+        return await self.pending_actions_repo.save_action(
+            user_id=user_id,
+            tool_name=tool_name,
+            args=args,
+            preview=preview,
+        )
 
     async def get_pending_action(self, action_id: int) -> Optional[PendingActionData]:
         """Получает действие по ID."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            result = await s.execute(select(PendingAction).filter_by(id=action_id))
-            action = result.scalars().first()
-
-        if not action:
-            return None
-
-        return PendingActionData(
-            id=action.id,
-            user_id=action.user_id,
-            tool_name=action.tool_name,
-            tool_args=json.loads(action.tool_args_json),
-            preview_text=action.preview_text or "",
-        )
+        return await self.pending_actions_repo.get_action(action_id)
 
     async def delete_pending_action(self, action_id: int):
         """Удаляет действие после выполнения или отмены."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            await s.execute(delete(PendingAction).filter_by(id=action_id))
-            await s.commit()
+        await self.pending_actions_repo.delete_action(action_id)
 
     # --- HISTORY ---
     async def add_message(self, message: Dict[str, Any]):
@@ -292,15 +251,15 @@ class AgentMemory:
             delete_summary_fact=lambda fact_id: self._delete_summary_fact(fact_id),
         )
 
-    async def get_last_conversation_summary(self) -> str:
+    async def get_last_conversation_summary(self) -> TextResult:
         """Получает последнее сжатое резюме диалога."""
         await self._ensure_initialized()
         if not self.facts_repo:
-            return ""
+            return TextResult("")
         fact = await self.facts_repo.get_last_conversation_summary_fact()
         if fact:
-            return f"🗂 **РАНЕЕ В ДИАЛОГЕ**:\n{fact[1]}"
-        return ""
+            return TextResult(f"🗂 **РАНЕЕ В ДИАЛОГЕ**:\n{fact[1]}")
+        return TextResult("")
 
     async def _delete_summary_fact(self, fact_id: int) -> None:
         if not self.facts_repo:
@@ -330,7 +289,7 @@ class AgentMemory:
         except Exception as e:
             logger.warning(f"Failed to sync profile from text: {e}")
 
-    async def save_fact(self, text: str, category: str = "general"):
+    async def save_fact(self, text: str, category: str = "general") -> None:
         """Сохраняет факт о пользователе."""
         await self._ensure_initialized()
         if not text: return
@@ -349,30 +308,33 @@ class AgentMemory:
         await self.facts_repo.save_fact(enriched_text, category, vec)
 
     # --- ПРОФИЛЬ ---
-    async def get_profile_data(self) -> dict:
+    async def get_profile_data(self) -> ProfileDTO:
         """Получает данные профиля."""
         await self._ensure_initialized()
-        return await self.profile_repo.get_profile_data()
+        return await self.profile_repo.get_profile()
 
-    async def get_profile_str(self) -> str:
+    async def get_profile_str(self) -> TextResult:
         """Получает строковое представление профиля."""
         await self._ensure_initialized()
-        profile = await self.profile_repo.get_profile_data()
+        profile = await self.profile_repo.get_profile()
         if not profile:
-            return "👤 **Профиль** (не заполнен)"
+            return TextResult("👤 **Профиль** (не заполнен)")
 
         if not self.facts_repo:
-            return f"👤 **Профиль** (Рост {profile['height']} см, Вес {profile['weight']} кг)"
+            return TextResult(f"👤 **Профиль** (Рост {profile.height} см, Вес {profile.weight} кг)")
 
         health_issues = await self.facts_repo.get_recent_health_issues(limit=2)
         recent_facts = await self.facts_repo.get_recent_facts(limit=5)
 
         issues_str = ""
         if health_issues:
-            issues_str = "\n🚑 **АКТИВНЫЕ ПРОБЛЕМЫ**:\n" + "\n".join([f"- {f.fact_text}" for f in health_issues])
+            issues_str = "\n🚑 **АКТИВНЫЕ ПРОБЛЕМЫ**:\n" + "\n".join([f"- {f.text}" for f in health_issues])
 
-        fact_list = [f"- {f.fact_text}" for f in recent_facts]
-        return f"👤 **Профиль** (Рост {profile['height']} см, Вес {profile['weight']} кг){issues_str}\n🧠 **Последние факты**:\n" + "\n".join(fact_list)
+        fact_list = [f"- {f.text}" for f in recent_facts]
+        return TextResult(
+            f"👤 **Профиль** (Рост {profile.height} см, Вес {profile.weight} кг){issues_str}\n"
+            "🧠 **Последние факты**:\n" + "\n".join(fact_list)
+        )
 
     async def search_relevant_facts(
         self, 
@@ -380,21 +342,21 @@ class AgentMemory:
         limit: int = 5, 
         category_filter: Optional[str] = None,
         min_score: float = 0.3
-    ) -> str:
+    ) -> TextResult:
         """Поиск релевантных фактов по смыслу."""
         await self._ensure_initialized()
         query_vec = await self._get_embedding(query)
         if not query_vec: 
-            return ""
+            return TextResult("")
 
         if not self.facts_repo:
-            return ""
+            return TextResult("")
 
         facts = await self.facts_repo.search_relevant_facts(query_vec, limit, category_filter, min_score)
         if not facts:
-            return "Нет релевантных фактов."
+            return TextResult("Нет релевантных фактов.")
 
-        return "🧠 **Память (найдено по смыслу)**:\n" + "\n".join([f"- {t}" for t in facts])
+        return TextResult("🧠 **Память (найдено по смыслу)**:\n" + "\n".join([f"- {t}" for t in facts]))
 
     async def update_profile(self, updates: dict):
         """Обновляет профиль пользователя."""
@@ -407,185 +369,135 @@ class AgentMemory:
         await self._ensure_initialized()
         return await self.profile_repo.get_preference(key, default)
 
-    async def get_all_facts_with_ids(self, limit=50) -> str:
+    async def get_all_facts_with_ids(self, limit=50) -> FactsListDTO:
         """Получает все факты с ID."""
         await self._ensure_initialized()
         if not self.facts_repo:
-            return "📭 База фактов пуста."
+            return FactsListDTO(items=[], text="📭 База фактов пуста.")
 
         facts = await self.facts_repo.get_all_facts_with_ids(limit=limit)
         if not facts:
-            return "📭 База фактов пуста."
+            return FactsListDTO(items=[], text="📭 База фактов пуста.")
         report = "🧠 **Сохраненные факты**:\n"
         for f in facts:
-            report += f"[ID: {f.id}] ({f.category}) {f.fact_text}\n"
-        return report
+            report += f"[ID: {f.id}] ({f.category}) {f.text}\n"
+        return FactsListDTO(items=facts, text=report)
 
-    async def delete_fact(self, fact_id: int) -> str:
+    async def delete_fact(self, fact_id: int) -> TextResult:
         """Удаляет факт по ID."""
         await self._ensure_initialized()
         if not self.facts_repo:
-            return f"⚠️ Факт с ID {fact_id} не найден."
+            return TextResult(f"⚠️ Факт с ID {fact_id} не найден.")
 
         deleted_text = await self.facts_repo.delete_fact(fact_id)
         if deleted_text:
-            return f"🗑 Факт удален: '{deleted_text}'"
-        return f"⚠️ Факт с ID {fact_id} не найден."
+            return TextResult(f"🗑 Факт удален: '{deleted_text}'")
+        return TextResult(f"⚠️ Факт с ID {fact_id} не найден.")
 
-    async def edit_fact(self, fact_id: int, new_text: str) -> str:
+    async def edit_fact(self, fact_id: int, new_text: str) -> TextResult:
         """Редактирует факт."""
         await self._ensure_initialized()
         if not self.facts_repo:
-            return f"⚠️ Факт с ID {fact_id} не найден."
+            return TextResult(f"⚠️ Факт с ID {fact_id} не найден.")
 
         vec = await self._get_embedding(new_text)
         old_text = await self.facts_repo.edit_fact(fact_id, new_text, vec)
         if old_text:
-            return f"✏️ Факт обновлен.\nБыло: {old_text}\nСтало: {new_text}"
-        return f"⚠️ Факт с ID {fact_id} не найден."
+            return TextResult(f"✏️ Факт обновлен.\nБыло: {old_text}\nСтало: {new_text}")
+        return TextResult(f"⚠️ Факт с ID {fact_id} не найден.")
 
-    async def delete_facts_by_topic(self, topic: str, threshold: float = 0.85) -> str:
+    async def delete_facts_by_topic(self, topic: str, threshold: float = 0.85) -> TextResult:
         """Удаляет факты по теме."""
         await self._ensure_initialized()
         query_vec = await self._get_embedding(topic)
         if not query_vec: 
-            return "⚠️ Ошибка генерации вектора."
+            return TextResult("⚠️ Ошибка генерации вектора.")
         if not self.facts_repo:
-            return f"🤷‍♂️ Фактов по теме '{topic}' не найдено."
+            return TextResult(f"🤷‍♂️ Фактов по теме '{topic}' не найдено.")
 
         fact_ids = await self.facts_repo.search_fact_ids(query_vec, min_score=threshold)
         if not fact_ids:
-            return f"🤷‍♂️ Фактов по теме '{topic}' не найдено."
+            return TextResult(f"🤷‍♂️ Фактов по теме '{topic}' не найдено.")
 
         deleted_count = await self.facts_repo.delete_facts_by_ids(fact_ids)
         if deleted_count == 0:
-            return f"🤷‍♂️ Фактов по теме '{topic}' не найдено."
-        return f"🗑 Удалено {deleted_count} фактов по теме '{topic}'."
+            return TextResult(f"🤷‍♂️ Фактов по теме '{topic}' не найдено.")
+        return TextResult(f"🗑 Удалено {deleted_count} фактов по теме '{topic}'.")
 
     async def _clean_planning_artifacts(self) -> int:
         """Очищает временные артефакты планирования."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            stmt = select(UserFact).filter(
-                (UserFact.category == 'planning_temp') | 
-                (UserFact.fact_text.like("TEMP_HIERARCHY%")) | 
-                (UserFact.fact_text.like("TEMP_ROADMAP%"))
-            )
-            result = await s.execute(stmt)
-            artifacts = result.scalars().all()
-            count = len(artifacts)
-            for art in artifacts:
-                await s.delete(art)
-            await s.commit()
-            return count
+        if not self.facts_repo:
+            return 0
+        return await self.facts_repo.delete_planning_artifacts()
 
     # --- GOALS ---
-    async def save_goal(self, name: str, roadmap: dict):
+    async def save_goal(self, name: str, roadmap: dict) -> None:
         """Сохраняет цель."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            result = await s.execute(select(StrategicGoal).filter_by(goal_name=name, status="active"))
-            existing = result.scalars().first()
-            if existing:
-                existing.roadmap_json = json.dumps(roadmap, ensure_ascii=False)
-            else:
-                s.add(StrategicGoal(goal_name=name, status="active", roadmap_json=json.dumps(roadmap, ensure_ascii=False)))
-            await s.commit()
+        await self.goals_repo.save_goal(name, roadmap)
 
     async def update_active_goal_roadmap(self, new_roadmap: dict) -> bool:
         """Обновляет roadmap активной цели."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            name = new_roadmap.get('goal_name')
-            if name:
-                result = await s.execute(select(StrategicGoal).filter_by(goal_name=name, status="active"))
-                goal = result.scalars().first()
-            else:
-                result = await s.execute(select(StrategicGoal).filter_by(status="active"))
-                goal = result.scalars().first()
-                
-            if goal:
-                goal.roadmap_json = json.dumps(new_roadmap, ensure_ascii=False)
-                if 'goal_name' in new_roadmap:
-                    goal.goal_name = new_roadmap['goal_name']
-                await s.commit()
-                return True
-            return False
+        return await self.goals_repo.update_active_goal_roadmap(new_roadmap)
 
-    async def get_active_goal_json(self) -> Optional[dict]:
+    async def get_active_goal_json(self) -> Optional[GoalRoadmapDTO]:
         """Получает JSON активной цели."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            result = await s.execute(select(StrategicGoal).filter_by(status="active"))
-            goal = result.scalars().first()
-            if not goal:
-                return None
-            try:
-                return json.loads(goal.roadmap_json)
-            except:
-                return None
+        return await self.goals_repo.get_active_goal()
 
-    async def get_active_goals_context(self) -> str:
+    async def get_active_goals_context(self) -> TextResult:
         """Возвращает контекст активных целей."""
         await self._ensure_initialized()
         import pendulum
-        import re
         now = pendulum.now()
-        
-        async with self.async_session() as s:
-            result = await s.execute(select(StrategicGoal).filter_by(status="active"))
-            goals = result.scalars().all()
-            
-            if not goals:
-                return "Нет активных стратегических целей."
-            
-            report = "🎯 **АКТИВНЫЕ СТРАТЕГИИ**:\n"
-            for g in goals:
-                try:
-                    rmap = json.loads(g.roadmap_json)
-                    phases = rmap.get('phases', [])
-                    current_phase = phases[0]['phase_name'] if phases else 'Start'
-                    report += f"🔹 **{g.goal_name}** (Этап: {current_phase})\n"
-                except:
-                    report += f"🔹 **{g.goal_name}**\n"
-            
-            stmt = select(UserFact).filter(
-                UserFact.category == "strategy_tactics"
-            ).order_by(UserFact.id.desc())
-            result = await s.execute(stmt)
-            tactics_fact = result.scalars().first()
-            
-            if tactics_fact:
-                try:
-                    raw_text = tactics_fact.fact_text.replace("ACTIVE_TACTICS_JSON: ", "")
-                    if raw_text.rfind('}') != -1:
-                        raw_text = raw_text[:raw_text.rfind('}') + 1]
-                    data = json.loads(raw_text)
-                    weeks = data.get('weeks', [])
-                    month_name = data.get('month_name', 'Текущий месяц')
-                    
-                    if weeks:
-                        report += f"\n⚔️ **ТАКТИКА ({month_name})**:\n"
-                        
-                        current_week_idx = self._find_current_week_index(weeks, now)
-                        
-                        for i, w in enumerate(weeks):
-                            week_dates = w.get('week_dates', f'Неделя {i+1}')
-                            week_goal = w.get('week_goal', '')
-                            
-                            if i == current_week_idx:
-                                report += f"📅 **{week_dates}** ← ТЕКУЩАЯ\n"
-                                report += f"   🎯 Цель: {week_goal}\n"
-                                for task in w.get('key_tasks', []):
-                                    report += f"   ▫️ {task}\n"
-                            else:
-                                status = "✅" if i < current_week_idx else "⏳"
-                                report += f"{status} {week_dates}: {week_goal}\n"
-                        
-                except Exception as e:
-                    report += f"\n(Ошибка чтения тактики: {e})"
-            
-            return report
+
+        goals = await self.goals_repo.get_active_goals()
+        if not goals:
+            return TextResult("Нет активных стратегических целей.")
+
+        report = "🎯 **АКТИВНЫЕ СТРАТЕГИИ**:\n"
+        for g in goals:
+            phases = g.roadmap.get("phases", []) if g.roadmap else []
+            current_phase = phases[0].get("phase_name") if phases else "Start"
+            report += f"🔹 **{g.goal_name}** (Этап: {current_phase})\n"
+
+        tactics_text = None
+        if self.facts_repo:
+            tactics_text = await self.facts_repo.get_latest_fact_by_category("strategy_tactics")
+
+        if tactics_text:
+            try:
+                raw_text = tactics_text.replace("ACTIVE_TACTICS_JSON: ", "")
+                if raw_text.rfind('}') != -1:
+                    raw_text = raw_text[:raw_text.rfind('}') + 1]
+                data = json.loads(raw_text)
+                weeks = data.get('weeks', [])
+                month_name = data.get('month_name', 'Текущий месяц')
+
+                if weeks:
+                    report += f"\n⚔️ **ТАКТИКА ({month_name})**:\n"
+
+                    current_week_idx = self._find_current_week_index(weeks, now)
+
+                    for i, w in enumerate(weeks):
+                        week_dates = w.get('week_dates', f'Неделя {i+1}')
+                        week_goal = w.get('week_goal', '')
+
+                        if i == current_week_idx:
+                            report += f"📅 **{week_dates}** ← ТЕКУЩАЯ\n"
+                            report += f"   🎯 Цель: {week_goal}\n"
+                            for task in w.get('key_tasks', []):
+                                report += f"   ▫️ {task}\n"
+                        else:
+                            status = "✅" if i < current_week_idx else "⏳"
+                            report += f"{status} {week_dates}: {week_goal}\n"
+
+            except Exception as e:
+                report += f"\n(Ошибка чтения тактики: {e})"
+
+        return TextResult(report)
     
     def _find_current_week_index(self, weeks: list, now) -> int:
         """Находит индекс текущей недели по датам."""
@@ -623,40 +535,35 @@ class AgentMemory:
         return 0
 
     # --- REVIEWS ---
-    async def save_weekly_review(self, start, end, focus, percent, summary, wins, blockers):
+    async def save_weekly_review(self, start, end, focus, percent, summary, wins, blockers) -> None:
         """Сохраняет недельный обзор."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            s.add(WeeklyReviewLog(
-                week_start_date=start, 
-                week_end_date=end, 
-                focus_area=focus, 
-                completion_percentage=percent, 
-                summary_text=summary, 
-                key_wins=wins, 
-                blockers=blockers
-            ))
-            await s.commit()
+        await self.reviews_repo.save_weekly_review(
+            start=start,
+            end=end,
+            focus=focus,
+            percent=percent,
+            summary=summary,
+            wins=wins,
+            blockers=blockers,
+        )
 
-    async def get_month_reviews(self) -> str:
+    async def get_month_reviews(self) -> TextResult:
         """Получает обзоры за месяц."""
         await self._ensure_initialized()
-        async with self.async_session() as s:
-            stmt = select(WeeklyReviewLog).order_by(WeeklyReviewLog.id.desc()).limit(4)
-            result = await s.execute(stmt)
-            reviews = result.scalars().all()
-            
-            if not reviews:
-                return "Нет данных за месяц."
-            report = ""
-            for r in reversed(reviews):
-                report += f"Week ({r.week_start_date}): {r.completion_percentage}% done. Wins: {r.key_wins}. Issues: {r.blockers}\n"
-            return report
+        reviews = await self.reviews_repo.get_recent_reviews(limit=4)
+        if not reviews:
+            return TextResult("Нет данных за месяц.")
+        report = ""
+        for r in reversed(reviews):
+            report += f"Week ({r.week_start_date}): {r.completion_percentage}% done. Wins: {r.key_wins}. Issues: {r.blockers}\n"
+        return TextResult(report)
     
     # --- HELPER для strategist.py ---
-    async def get_temp_fact(self, pattern: str) -> Optional[str]:
+    async def get_temp_fact(self, pattern: str) -> Optional[TextResult]:
         """Получает временный факт по паттерну."""
         await self._ensure_initialized()
         if not self.facts_repo:
             return None
-        return await self.facts_repo.get_temp_fact(pattern)
+        fact_text = await self.facts_repo.get_temp_fact(pattern)
+        return TextResult(fact_text) if fact_text else None

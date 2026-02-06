@@ -12,10 +12,8 @@ from __future__ import annotations
 import json
 import pendulum
 from typing import TYPE_CHECKING
-from sqlalchemy import or_
 
 from src.utils.logger import logger
-from src.database.models import UserFact
 from src.tools.calendar_tools import GoogleCalendarManager
 from src.infrastructure.container import get_container
 
@@ -38,34 +36,17 @@ def get_memory() -> "AgentMemory":
     return get_container().memory
 
 # --- ВСПОМОГАТЕЛЬНАЯ ФУНКЦИЯ ОЧИСТКИ ---
-def _clean_planning_artifacts() -> int:
+async def _clean_planning_artifacts() -> int:
     """
     Удаляет временные JSON-дампы (черновики), чтобы они не становились 'зомби-фактами'
     и не противоречили утвержденной стратегии.
     """
     memory = get_memory()
-    s = memory.Session()
     try:
-        # Ищем факты, которые начинаются с технических заголовков
-        artifacts = s.query(UserFact).filter(
-            or_(
-                UserFact.fact_text.like("TEMP_HIERARCHY%"),
-                UserFact.fact_text.like("TEMP_ROADMAP%"),
-                UserFact.fact_text.like("TEMP_STRATEGY%")
-            )
-        ).all()
-        
-        count = len(artifacts)
-        for art in artifacts:
-            s.delete(art)
-        
-        s.commit()
-        return count
+        return await memory._clean_planning_artifacts()
     except Exception as e:
         logger.warning("Ошибка очистки артефактов планирования", error=str(e))
         return 0
-    finally:
-        s.close()
 
 # --- 1. СОЗДАНИЕ ИЕРАРХИИ ---
 async def create_goal_hierarchy_tool(args: dict):
@@ -77,7 +58,7 @@ async def create_goal_hierarchy_tool(args: dict):
     strategist = get_strategist()
     
     # Сначала чистим старые черновики, чтобы не смешивать контексты
-    _clean_planning_artifacts()
+    await _clean_planning_artifacts()
     
     hierarchy = strategist.create_goal_hierarchy(goal)
     if not hierarchy.pillars:
@@ -104,14 +85,8 @@ async def create_strategy_tool(args: dict):
     memory = get_memory()
     strategist = get_strategist()
     
-    s = memory.Session()
-    # Ищем последний актуальный черновик иерархии
-    fact = s.query(UserFact).filter(
-        UserFact.fact_text.like("TEMP_HIERARCHY_JSON:%")
-    ).order_by(UserFact.id.desc()).first()
-    s.close()
-    
-    hierarchy_json = fact.fact_text.replace("TEMP_HIERARCHY_JSON: ", "") if fact else ""
+    fact = await memory.get_temp_fact("TEMP_HIERARCHY_JSON:")
+    hierarchy_json = fact.text.replace("TEMP_HIERARCHY_JSON: ", "") if fact else ""
     roadmap = strategist.create_long_term_roadmap(hierarchy_json)
     
     if not roadmap.phases:
@@ -130,7 +105,7 @@ async def create_strategy_tool(args: dict):
     return report + "❓ <b>Утверждаем план по месяцам?</b>"
 
 # --- 3. СОХРАНЕНИЕ ---
-def save_strategy_tool(args: dict):
+async def save_strategy_tool(args: dict):
     """
     Шаг 3: Финализация и сохранение.
     """
@@ -139,20 +114,15 @@ def save_strategy_tool(args: dict):
     strategist = get_strategist()
     
     # Достаем иерархию для финальной генерации
-    s = memory.Session()
-    fact = s.query(UserFact).filter(
-        UserFact.fact_text.like("TEMP_HIERARCHY_JSON:%")
-    ).order_by(UserFact.id.desc()).first()
-    s.close()
-    
-    hierarchy_json = fact.fact_text.replace("TEMP_HIERARCHY_JSON: ", "") if fact else ""
+    fact = await memory.get_temp_fact("TEMP_HIERARCHY_JSON:")
+    hierarchy_json = fact.text.replace("TEMP_HIERARCHY_JSON: ", "") if fact else ""
     
     # Генерируем и сохраняем
     roadmap = strategist.create_long_term_roadmap(hierarchy_json)
-    memory.save_goal(roadmap.goal_name, roadmap.model_dump())
+    await memory.save_goal(roadmap.goal_name, roadmap.model_dump())
     
     # 🔥 ВАЖНО: Удаляем все черновики, так как стратегия утверждена
-    deleted_count = _clean_planning_artifacts()
+    deleted_count = await _clean_planning_artifacts()
     
     return (
         f"✅ <b>Стратегия '{roadmap.goal_name}' сохранена!</b>\n"
@@ -161,14 +131,15 @@ def save_strategy_tool(args: dict):
     )
 
 # --- ИНСТРУМЕНТЫ РЕДАКТИРОВАНИЯ ---
-def get_current_strategy_json_tool(args):
+async def get_current_strategy_json_tool(args):
     """Возвращает полный raw JSON стратегии."""
     memory = get_memory()
-    data = memory.get_active_goal_json()
-    if not data: return "Нет активной стратегии."
-    return json.dumps(data, ensure_ascii=False)
+    data = await memory.get_active_goal_json()
+    if not data:
+        return "Нет активной стратегии."
+    return json.dumps(data.to_dict(), ensure_ascii=False)
 
-def update_strategy_tool(args: dict):
+async def update_strategy_tool(args: dict):
     """Инструмент для ПЕРЕЗАПИСИ стратегии."""
     memory = get_memory()
     new_json_str = args.get("new_roadmap_json")
@@ -178,12 +149,13 @@ def update_strategy_tool(args: dict):
         else:
             roadmap = new_json_str
             
-        success = memory.update_active_goal_roadmap(roadmap)
-        if not success: return "⚠️ Ошибка: Активная цель не найдена в БД."
+        success = await memory.update_active_goal_roadmap(roadmap)
+        if not success:
+            return "⚠️ Ошибка: Активная цель не найдена в БД."
         
         # 🔥 ВАЖНО: Если мы меняем стратегию вручную, старые черновики (с гитарой)
         # становятся неактуальными и опасными. Удаляем их.
-        deleted_count = _clean_planning_artifacts()
+        deleted_count = await _clean_planning_artifacts()
         
         return f"✅ Стратегия обновлена. Старые черновики ({deleted_count} шт.) удалены, чтобы не путать память."
     except Exception as e:
@@ -222,16 +194,16 @@ async def perform_weekly_review_tool(args: dict):
         calendar_data = "Нет доступа к календарю."
 
     current_focus = await memory.get_active_goals_context()
-    result = strategist.perform_weekly_review(current_focus, calendar_data)
+    result = strategist.perform_weekly_review(current_focus.text, calendar_data)
     
     await memory.save_weekly_review(
-        start_date=start_of_week,
-        end_date=now.to_date_string(),
-        focus=current_focus[:100], 
+        start=start_of_week,
+        end=now.to_date_string(),
+        focus=current_focus.text[:100],
         percent=result.completion_percentage,
         summary=result.summary,
         wins=result.key_wins,
-        blockers=result.blockers
+        blockers=result.blockers,
     )
     
     return (
@@ -242,15 +214,15 @@ async def perform_weekly_review_tool(args: dict):
         f"Совет: {result.suggested_changes_for_next_week}"
     )
 
-def perform_monthly_review_tool(args: dict):
+async def perform_monthly_review_tool(args: dict):
     memory = get_memory()
     strategist = get_strategist()
     
-    logs = memory.get_month_reviews()
-    roadmap = memory.get_active_goals_context()
-    analysis = strategist.perform_monthly_reflection(logs, roadmap)
+    logs = await memory.get_month_reviews()
+    roadmap = await memory.get_active_goals_context()
+    analysis = strategist.perform_monthly_reflection(logs.text, roadmap.text)
     return f"📅 <b>РЕФЛЕКСИЯ МЕСЯЦА</b>\n\n{analysis}"
 
-def get_my_goals_tool(args):
+async def get_my_goals_tool(args):
     memory = get_memory()
-    return memory.get_active_goals_context()
+    return await memory.get_active_goals_context()

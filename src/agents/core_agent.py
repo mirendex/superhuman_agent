@@ -798,9 +798,9 @@ class LifeOSAgent:
         context_parts = [
             f"📅 СЕЙЧАС: {time_str} (День недели: {now.format('dddd', locale='ru')})",
             f"TZ: {self.user_tz}",
-            summary,      # <--- Вставляем "РАНЕЕ В ДИАЛОГЕ"
-            profile,
-            goals,
+            summary.text,      # <--- Вставляем "РАНЕЕ В ДИАЛОГЕ"
+            profile.text,
+            goals.text,
             f"📆 КАЛЕНДАРЬ (Ближайшие 48ч):{today_ev}"
         ]
         

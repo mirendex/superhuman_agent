@@ -14,6 +14,17 @@ Protocol-интерфейсы для Dependency Injection.
 
 from typing import Protocol, Dict, List, Any, Optional, Callable, Awaitable, runtime_checkable
 
+from src.database.dto import TextResult, ProfileDTO, GoalRoadmapDTO, FactsListDTO
+
+
+@runtime_checkable
+class EmbeddingProtocol(Protocol):
+    """Протокол для сервиса эмбеддингов."""
+
+    async def get_embedding(self, text: str, use_cache: bool = True) -> List[float]:
+        """Получить эмбеддинг текста."""
+        ...
+
 
 @runtime_checkable
 class MemoryProtocol(Protocol):
@@ -59,11 +70,11 @@ class MemoryProtocol(Protocol):
         """Получить текущую фазу планирования."""
         ...
     
-    async def get_profile_str(self) -> str:
+    async def get_profile_str(self) -> TextResult:
         """Получить профиль пользователя как строку."""
         ...
     
-    async def get_active_goals_context(self) -> str:
+    async def get_active_goals_context(self) -> TextResult:
         """Получить контекст активных целей."""
         ...
     
@@ -71,11 +82,11 @@ class MemoryProtocol(Protocol):
         """Сохранить факт о пользователе."""
         ...
     
-    async def search_relevant_facts(self, query: str, top_k: int = 5) -> str:
+    async def search_relevant_facts(self, query: str, top_k: int = 5) -> TextResult:
         """Найти релевантные факты по запросу."""
         ...
     
-    async def get_temp_fact(self, prefix: str) -> Optional[str]:
+    async def get_temp_fact(self, prefix: str) -> Optional[TextResult]:
         """Получить временный факт по префиксу."""
         ...
     

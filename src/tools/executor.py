@@ -153,8 +153,8 @@ class ToolExecutor:
             "get_health_data": self._wrap_async(get_health_data_tool),
             "log_nutrition": self._log_nutrition,  # Специальная обработка
             # Strategy
-            "get_current_strategy_json": self._wrap_sync(get_current_strategy_json_tool),
-            "update_strategy": self._wrap_sync(update_strategy_tool),
+            "get_current_strategy_json": self._wrap_async(get_current_strategy_json_tool),
+            "update_strategy": self._wrap_async(update_strategy_tool),
             # Notifications
             "schedule_notification": self._wrap_async(schedule_notification_tool),
             "list_notifications": self._wrap_sync(list_scheduled_notifications_tool),

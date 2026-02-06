@@ -6,19 +6,40 @@ from typing import Any, Optional, Dict
 from sqlalchemy import select
 
 from src.database.models import UserProfile
+from src.database.dto import ProfileDTO
 
 
 class UserProfileRepository:
     def __init__(self, session_maker) -> None:
         self._session_maker = session_maker
 
-    async def get_profile_data(self) -> Dict[str, Any]:
+    async def ensure_default_profile(self) -> None:
+        async with self._session_maker() as s:
+            result = await s.execute(select(UserProfile))
+            if not result.scalars().first():
+                s.add(UserProfile())
+            await s.commit()
+
+    async def get_profile(self) -> ProfileDTO:
         async with self._session_maker() as s:
             result = await s.execute(select(UserProfile))
             profile = result.scalars().first()
             if not profile:
-                return {"height": 0, "weight": 0}
-            return {"height": profile.height, "weight": profile.weight}
+                return ProfileDTO(height=0, weight=0)
+
+            prefs: Dict[str, Any] = {}
+            if profile.preferences:
+                try:
+                    prefs = json.loads(profile.preferences)
+                except Exception:
+                    prefs = {}
+
+            return ProfileDTO(
+                height=profile.height or 0,
+                weight=profile.weight or 0,
+                equipment=profile.equipment,
+                preferences=prefs,
+            )
 
     async def update_profile_fields(self, updates: Dict[str, Any]) -> None:
         async with self._session_maker() as s:
