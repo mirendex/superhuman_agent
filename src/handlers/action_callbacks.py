@@ -86,7 +86,20 @@ async def handle_action_cancel(
     if preview_text and preview_text in current_html:
         new_base_text = current_html.replace(preview_text, cancel_message)
     else:
-        new_base_text = f"{current_html}\n\n{cancel_message}"
+        # Fallback: удаляем блок черновика по заголовку, если точное совпадение не найдено
+        draft_patterns = [
+            r"✏️\s*<b>Редактирование события</b>\n.*?(?=\n\n❓|\Z)",
+            r"🗑️\s*<b>Удаление события</b>\n.*?(?=\n\n❓|\Z)",
+            r"📅\s*<b>Черновик события</b>\n.*?(?=\n\n❓|\Z)",
+        ]
+        cleaned_html = current_html
+        for pattern in draft_patterns:
+            cleaned_html = re.sub(pattern, "", cleaned_html, flags=re.DOTALL)
+        cleaned_html = re.sub(r"\n{3,}", "\n\n", cleaned_html).strip()
+        if cleaned_html:
+            new_base_text = f"{cleaned_html}\n\n{cancel_message}"
+        else:
+            new_base_text = cancel_message
 
     system_injection = (
         f"SYSTEM_EVENT: User CANCELLED action '{tool_name}'. "
