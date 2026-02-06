@@ -124,7 +124,18 @@ class ListTasksSchema(BaseModel):
 # ==========================================
 
 class GoogleCalendarManager:
+    _instance = None
+
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super(GoogleCalendarManager, cls).__new__(cls)
+            cls._instance._initialized = False
+        return cls._instance
+
     def __init__(self):
+        if self._initialized:
+            return
+            
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
         self.creds = GoogleAuthService.get_credentials()
         
@@ -132,6 +143,8 @@ class GoogleCalendarManager:
             self.service = build('calendar', 'v3', credentials=self.creds)
         else:
             self.service = MagicMock()  # Режим для тестов/CI без токенов
+            
+        self._initialized = True
 
     async def _execute_async(self, request):
         """Выполняет синхронный Google API запрос в executor, не блокируя event loop."""
@@ -705,7 +718,18 @@ class GoogleCalendarManager:
 # ==========================================
 
 class GoogleTasksManager:
+    _instance = None
+
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super(GoogleTasksManager, cls).__new__(cls)
+            cls._instance._initialized = False
+        return cls._instance
+
     def __init__(self):
+        if self._initialized:
+            return
+            
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
         self.creds = GoogleAuthService.get_credentials()
         
@@ -713,6 +737,8 @@ class GoogleTasksManager:
             self.service = build('tasks', 'v1', credentials=self.creds)
         else:
             self.service = MagicMock()
+            
+        self._initialized = True
 
     async def _execute_async(self, request):
         loop = asyncio.get_running_loop()

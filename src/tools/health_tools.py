@@ -32,7 +32,18 @@ class LogNutritionSchema(BaseModel):
 # ==========================================
 
 class GoogleFitManager:
+    _instance = None
+
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super(GoogleFitManager, cls).__new__(cls)
+            cls._instance._initialized = False
+        return cls._instance
+
     def __init__(self):
+        if self._initialized:
+            return
+            
         # Таймзона важна для корректного отображения времени
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
         self.creds = GoogleAuthService.get_credentials()
@@ -42,6 +53,8 @@ class GoogleFitManager:
             self.service = build('fitness', 'v1', credentials=self.creds)
         else:
             self.service = MagicMock()  # CI/CD режим
+            
+        self._initialized = True
 
     async def _execute_async(self, request):
         """Выполняет синхронный Google API запрос в executor, не блокируя event loop."""
