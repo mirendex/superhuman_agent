@@ -8,8 +8,8 @@ async def cancel_planning(agent) -> str:
     return await agent.run("/reset_planning")
 
 
-async def approve_current_stage(agent, memory, progress_callback=None) -> Tuple[str, Optional[str]]:
+async def approve_current_stage(agent, system_state_repo, progress_callback=None) -> Tuple[str, Optional[str]]:
     """Approve current stage and return response + current planning phase."""
     response = await agent.run("APPROVE_CURRENT_STAGE", progress_callback=progress_callback)
-    phase = await memory.get_planning_phase()
+    phase = await system_state_repo.get_state("planning_phase", "IDLE")
     return response, phase

@@ -6,7 +6,7 @@ from src.utils.logger import logger
 async def update_user_profile_tool(args: dict):
     """Инструмент для обновления структурированных данных профиля"""
     container = get_container()
-    memory = container.memory
+    profile_repo = container.profile_repo
     
     updates = []
     if 'height' in args: updates.append(f"Рост: {args['height']}")
@@ -41,7 +41,7 @@ async def update_user_profile_tool(args: dict):
                 logger.error(f"Failed to reschedule daily review: {e}")
                 return f"⚠️ Ошибка формата времени: {e}. Используй HH:MM."
     
-    await memory.update_profile(args)
+    await profile_repo.update_profile_fields(args)
     return f"✅ Профиль обновлен: {', '.join(updates)}"
 
 async def save_user_fact_tool(args: dict):

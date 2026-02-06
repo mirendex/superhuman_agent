@@ -14,18 +14,18 @@ async def handle_nutrition_callbacks(
     callback_data: NutritionCallback
 ):
     container = get_container()
-    memory = container.memory
+    nutrition_repo = container.nutrition_repo
 
     action = callback_data.action
     user_id = callback.from_user.id
     
     if action == "cancel":
-        await cancel_pending_nutrition(memory, user_id)
+        await cancel_pending_nutrition(nutrition_repo, user_id)
         await callback.message.edit_text("❌ Запись отменена.", reply_markup=None)
         await callback.answer("Отменено")
         
     elif action == "confirm":
-        data = await confirm_pending_nutrition_and_log(memory, user_id)
+        data = await confirm_pending_nutrition_and_log(nutrition_repo, user_id)
         if not data:
             await callback.answer("⚠️ Данные устарели", show_alert=True)
             await callback.message.edit_reply_markup(reply_markup=None)

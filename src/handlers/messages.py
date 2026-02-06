@@ -14,7 +14,7 @@ router = Router()
 async def handle_text(message: Message):
     container = get_container()
     agent = container.core_agent
-    memory = container.memory
+    system_state_repo = container.system_state_repo
     bot = container.bot
     
     typing_task = asyncio.create_task(keep_typing(message.chat.id, bot))
@@ -24,7 +24,7 @@ async def handle_text(message: Message):
         await progress.init_message("Обрабатываю запрос...", "🔄")
         result = await process_user_text(
             agent,
-            memory,
+            system_state_repo,
             message.text,
             progress_callback=progress.send_status,
         )

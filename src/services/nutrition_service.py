@@ -23,7 +23,7 @@ class NutritionPhotoResult:
 async def process_nutrition_photo(
     *,
     agent,
-    memory,
+    nutrition_repo,
     user_id: int,
     image_bytes: bytes,
     user_caption: str,
@@ -51,7 +51,7 @@ async def process_nutrition_photo(
         "meal_type": analysis.get("meal_type", "unknown"),
     }
 
-    await memory.save_pending_nutrition(user_id, nutrition_data)
+    await nutrition_repo.save_pending_nutrition(user_id, nutrition_data)
 
     today_summary = await fit_manager.get_today_nutrition_summary()
 
@@ -103,23 +103,23 @@ async def process_nutrition_photo(
 
 
 async def confirm_pending_nutrition(
-    memory,
+    nutrition_repo,
     user_id: int,
     log_func: Callable[[Dict[str, Any]], Awaitable[None]],
 ) -> Optional[Dict[str, Any]]:
     """Pop pending nutrition log and persist it via provided logger."""
-    data = await memory.pop_pending_nutrition(user_id)
+    data = await nutrition_repo.pop_pending_nutrition(user_id)
     if not data:
         return None
     await log_func(data)
     return data
 
 
-async def confirm_pending_nutrition_and_log(memory, user_id: int) -> Optional[Dict[str, Any]]:
+async def confirm_pending_nutrition_and_log(nutrition_repo, user_id: int) -> Optional[Dict[str, Any]]:
     """Pop pending nutrition log and persist it via Google Fit tool."""
-    return await confirm_pending_nutrition(memory, user_id, log_nutrition_tool)
+    return await confirm_pending_nutrition(nutrition_repo, user_id, log_nutrition_tool)
 
 
-async def cancel_pending_nutrition(memory, user_id: int) -> bool:
+async def cancel_pending_nutrition(nutrition_repo, user_id: int) -> bool:
     """Cancel pending nutrition entry for a user."""
-    return await memory.delete_pending_nutrition(user_id)
+    return await nutrition_repo.delete_pending_nutrition(user_id)

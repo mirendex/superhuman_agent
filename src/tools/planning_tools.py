@@ -35,6 +35,11 @@ def get_memory() -> "AgentMemory":
     """
     return get_container().memory
 
+
+def _get_repos():
+    container = get_container()
+    return container.facts_repo, container.goals_repo, container.reviews_repo
+
 # --- ВСПОМОГАТЕЛЬНАЯ ФУНКЦИЯ ОЧИСТКИ ---
 async def _clean_planning_artifacts() -> int:
     """
@@ -42,8 +47,9 @@ async def _clean_planning_artifacts() -> int:
     и не противоречили утвержденной стратегии.
     """
     memory = get_memory()
+    facts_repo, _, _ = _get_repos()
     try:
-        return await memory._clean_planning_artifacts()
+        return await facts_repo.delete_planning_artifacts()
     except Exception as e:
         logger.warning("Ошибка очистки артефактов планирования", error=str(e))
         return 0
@@ -85,8 +91,9 @@ async def create_strategy_tool(args: dict):
     memory = get_memory()
     strategist = get_strategist()
     
-    fact = await memory.get_temp_fact("TEMP_HIERARCHY_JSON:")
-    hierarchy_json = fact.text.replace("TEMP_HIERARCHY_JSON: ", "") if fact else ""
+    facts_repo, _, _ = _get_repos()
+    fact_text = await facts_repo.get_temp_fact("TEMP_HIERARCHY_JSON:")
+    hierarchy_json = fact_text.replace("TEMP_HIERARCHY_JSON: ", "") if fact_text else ""
     roadmap = strategist.create_long_term_roadmap(hierarchy_json)
     
     if not roadmap.phases:
@@ -114,12 +121,13 @@ async def save_strategy_tool(args: dict):
     strategist = get_strategist()
     
     # Достаем иерархию для финальной генерации
-    fact = await memory.get_temp_fact("TEMP_HIERARCHY_JSON:")
-    hierarchy_json = fact.text.replace("TEMP_HIERARCHY_JSON: ", "") if fact else ""
+    facts_repo, goals_repo, _ = _get_repos()
+    fact_text = await facts_repo.get_temp_fact("TEMP_HIERARCHY_JSON:")
+    hierarchy_json = fact_text.replace("TEMP_HIERARCHY_JSON: ", "") if fact_text else ""
     
     # Генерируем и сохраняем
     roadmap = strategist.create_long_term_roadmap(hierarchy_json)
-    await memory.save_goal(roadmap.goal_name, roadmap.model_dump())
+    await goals_repo.save_goal(roadmap.goal_name, roadmap.model_dump())
     
     # 🔥 ВАЖНО: Удаляем все черновики, так как стратегия утверждена
     deleted_count = await _clean_planning_artifacts()
@@ -133,15 +141,15 @@ async def save_strategy_tool(args: dict):
 # --- ИНСТРУМЕНТЫ РЕДАКТИРОВАНИЯ ---
 async def get_current_strategy_json_tool(args):
     """Возвращает полный raw JSON стратегии."""
-    memory = get_memory()
-    data = await memory.get_active_goal_json()
+    _, goals_repo, _ = _get_repos()
+    data = await goals_repo.get_active_goal()
     if not data:
         return "Нет активной стратегии."
     return json.dumps(data.to_dict(), ensure_ascii=False)
 
 async def update_strategy_tool(args: dict):
     """Инструмент для ПЕРЕЗАПИСИ стратегии."""
-    memory = get_memory()
+    _, goals_repo, _ = _get_repos()
     new_json_str = args.get("new_roadmap_json")
     try:
         if isinstance(new_json_str, str):
@@ -149,7 +157,7 @@ async def update_strategy_tool(args: dict):
         else:
             roadmap = new_json_str
             
-        success = await memory.update_active_goal_roadmap(roadmap)
+        success = await goals_repo.update_active_goal_roadmap(roadmap)
         if not success:
             return "⚠️ Ошибка: Активная цель не найдена в БД."
         
@@ -184,6 +192,7 @@ def create_tactical_plan_tool(args: dict):
 async def perform_weekly_review_tool(args: dict):
     memory = get_memory()
     strategist = get_strategist()
+    _, _, reviews_repo = _get_repos()
     
     now = pendulum.now()
     start_of_week = now.subtract(days=7).to_date_string()
@@ -196,7 +205,7 @@ async def perform_weekly_review_tool(args: dict):
     current_focus = await memory.get_active_goals_context()
     result = strategist.perform_weekly_review(current_focus.text, calendar_data)
     
-    await memory.save_weekly_review(
+    await reviews_repo.save_weekly_review(
         start=start_of_week,
         end=now.to_date_string(),
         focus=current_focus.text[:100],

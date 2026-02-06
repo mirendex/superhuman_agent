@@ -72,13 +72,25 @@ async def main():
     # Агент (важно: создаём ДО Memory, чтобы переиспользовать OpenAI клиент)
     agent = LifeOSAgent(container=container)
 
-    memory = AgentMemory(vector_store_factory=build_vector_store, embedding_client=agent.client)
+    memory = AgentMemory(vector_store_factory=build_vector_store, embedding_service=agent.client)
     strategist = StrategistAgent()
     health_coach = HealthCoachAgent()
     
     container.register_bot(bot)
     container.register_scheduler(scheduler)
     container.register_memory(memory)
+    await memory.ensure_initialized()
+    container.register_repositories(
+        messages_repo=memory.messages_repo,
+        profile_repo=memory.profile_repo,
+        nutrition_repo=memory.nutrition_repo,
+        facts_repo=memory.facts_repo,
+        system_state_repo=memory.system_state_repo,
+        pending_actions_repo=memory.pending_actions_repo,
+        goals_repo=memory.goals_repo,
+        reviews_repo=memory.reviews_repo,
+        token_service=memory.token_service,
+    )
     container.register_strategist(strategist)
     container.register_health_coach(health_coach)
     container.register_user(ALLOWED_USER_ID, USER_TZ)
@@ -101,7 +113,7 @@ async def main():
     dp.include_router(messages.router) # Должен быть последним, т.к. ловит весь текст
     
     # 4. Планирование задач
-    review_time_str = await memory.get_preference("evening_review_time", "22:30")
+    review_time_str = await container.profile_repo.get_preference("evening_review_time", "22:30")
     try:
         r_time = pendulum.parse(review_time_str)
         r_hour, r_minute = r_time.hour, r_time.minute

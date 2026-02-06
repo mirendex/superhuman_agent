@@ -23,6 +23,13 @@ if TYPE_CHECKING:
         HealthCoachProtocol,
         StrategistProtocol,
     )
+    from src.database.repositories import (
+        MessagesRepository,
+        PendingActionsRepository,
+        SystemStateRepository,
+        FactsRepository,
+    )
+    from src.services.token_service import TokenService
 
 # ==========================================
 # ОПРЕДЕЛЕНИЕ ИНСТРУМЕНТОВ (TOOLS SCHEMAS)
@@ -630,6 +637,26 @@ class LifeOSAgent:
             RuntimeError: Если Memory не зарегистрирован в контейнере.
         """
         return self._container.memory
+
+    @property
+    def messages_repo(self) -> "MessagesRepository":
+        return self._container.messages_repo
+
+    @property
+    def pending_actions_repo(self) -> "PendingActionsRepository":
+        return self._container.pending_actions_repo
+
+    @property
+    def system_state_repo(self) -> "SystemStateRepository":
+        return self._container.system_state_repo
+
+    @property
+    def facts_repo(self) -> "FactsRepository":
+        return self._container.facts_repo
+
+    @property
+    def token_service(self) -> "TokenService":
+        return self._container.token_service
     
     @property
     def health_coach(self) -> "HealthCoachProtocol":
@@ -670,14 +697,14 @@ class LifeOSAgent:
         Только устанавливает флаг - сжатие запускается отдельно.
         """
         try:
-            message_count = await self.memory.get_message_count()
+            message_count = await self.messages_repo.get_message_count()
             if message_count >= self.MAX_HISTORY_MESSAGES:
                 self._compression_needed = True
                 logger.info(f"📊 История: {message_count} сообщений — сжатие запланировано (фоновое)")
                 return
             
             # Проверка по токенам (быстрая операция)
-            history_tokens = await self.memory.count_history_tokens()
+            history_tokens = await self.messages_repo.count_history_tokens(self.token_service.count_tokens)
             max_history_tokens = int(
                 (self.CONTEXT_WINDOW_TOKENS - self.RESERVED_TOKENS_FOR_RESPONSE) 
                 * self.TOKEN_COMPRESSION_THRESHOLD
@@ -823,7 +850,7 @@ class LifeOSAgent:
                 await progress_callback(status, emoji)
         
         # 0. Сохраняем сообщение пользователя в историю
-        await self.memory.add_message({
+        await self.messages_repo.add_message({
             "role": "user", 
             "content": user_text,
             "timestamp": pendulum.now().to_iso8601_string()
@@ -839,13 +866,13 @@ class LifeOSAgent:
 
         # 2. ПЕРЕХВАТ СИСТЕМНЫХ КОМАНД СБРОСА
         if user_text.strip() == "/reset_planning":
-            await self.memory.set_planning_phase("IDLE")
-            deleted_count = await self.memory._clean_planning_artifacts()
+            await self.system_state_repo.set_state("planning_phase", "IDLE")
+            deleted_count = await self.facts_repo.delete_planning_artifacts()
             return f"❌ Создание стратегии отменено. Все временные данные удалены ({deleted_count}). Календарь не затронут."
             
         if user_text.strip() == "/reset":
-            await self.memory.clear_history()
-            await self.memory.set_planning_phase("IDLE")
+            await self.messages_repo.clear_history()
+            await self.system_state_repo.set_state("planning_phase", "IDLE")
             return "🧹 Чат очищен."
             
         # 3. Обработка системных событий
@@ -854,7 +881,7 @@ class LifeOSAgent:
         
         # 4. Классификация намерения и определение фазы
         intent = await self._classify_intent(user_text)
-        current_phase = await self.memory.get_planning_phase()
+        current_phase = await self.system_state_repo.get_state("planning_phase", "IDLE")
 
         # --- ЛОГИКА МАРШРУТИЗАЦИИ ---
         
@@ -866,7 +893,7 @@ class LifeOSAgent:
         # Запуск новой цели -> переход к Стратегу
         if intent == "NEW_GOAL":
             await report_progress("🎯 Запускаю планирование цели...", "🚀")
-            await self.memory.set_planning_phase("PHASE_0_INTERVIEW")
+            await self.system_state_repo.set_state("planning_phase", "PHASE_0_INTERVIEW")
             await self.memory.save_fact(f"TEMP_GOAL_CONTEXT: {user_text}", "planning_temp")
             return self._sanitize_html(await self.strategist.run_conversation(user_text, progress_callback))
             
@@ -900,7 +927,7 @@ class LifeOSAgent:
 
         messages = [
             {"role": "system", "content": system_prompt},
-        ] + await self.memory.get_recent_history(10) + [{"role": "user", "content": user_text}]
+        ] + await self.messages_repo.get_recent_history(10) + [{"role": "user", "content": user_text}]
         
         # 💡 Динамическая загрузка инструментов на основе intent
         # Экономит ~60-70% токенов на описание инструментов
@@ -927,7 +954,7 @@ class LifeOSAgent:
                         await self.tool_executor.execute("schedule_checkin", checkin)
                     except Exception as e:
                         logger.warning(f"Inline check-in scheduling failed: {e}")
-                await self.memory.add_message({"role": "assistant", "content": content})
+                await self.messages_repo.add_message({"role": "assistant", "content": content})
                 return self._sanitize_html(content)
 
             messages.append(ai_msg)
@@ -963,7 +990,7 @@ class LifeOSAgent:
                         logger.info("⏸️ Stopping agent loop for user confirmation.")
 
                         container = get_container()
-                        action = await container.memory.get_pending_action(exec_result.approval_id)
+                        action = await container.pending_actions_repo.get_action(exec_result.approval_id)
                         preview = action.preview_text if action else "Draft created."
 
                         return f"{preview}\n\n[APPROVAL_REQUIRED:{exec_result.approval_id}]"
@@ -985,7 +1012,7 @@ class LifeOSAgent:
                         except:
                             comment = ""
                         full_response = f"{res}\n\n💬 {comment}" if comment else res
-                        await self.memory.add_message({"role": "assistant", "content": full_response})
+                        await self.messages_repo.add_message({"role": "assistant", "content": full_response})
                         return self._sanitize_html(full_response)
                 
                 messages.append({"role": "tool", "tool_call_id": tool.id, "name": fn_name, "content": str(res)})

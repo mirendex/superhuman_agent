@@ -17,12 +17,12 @@ async def handle_action_confirm(
     callback_data: ActionCallback
 ):
     container = get_container()
-    memory = container.memory
+    pending_actions_repo = container.pending_actions_repo
     agent = container.core_agent
 
     action_id = callback_data.action_id
 
-    pending_action = await load_pending_action(memory, action_id)
+    pending_action = await load_pending_action(pending_actions_repo, action_id)
     if not pending_action:
         await callback.answer("⚠️ Действие устарело", show_alert=True)
         await callback.message.edit_reply_markup(reply_markup=None)
@@ -33,7 +33,7 @@ async def handle_action_confirm(
     await callback.answer("Принято, выполняю...", show_alert=False)
 
     try:
-        result = await execute_action(agent, memory, pending_action)
+        result = await execute_action(agent, pending_actions_repo, pending_action)
         tool_output = result.tool_output
 
         if len(tool_output) > 200 and "\n" in tool_output:
@@ -66,11 +66,11 @@ async def handle_action_cancel(
     callback_data: ActionCallback
 ):
     container = get_container()
-    memory = container.memory
+    pending_actions_repo = container.pending_actions_repo
 
     action_id = callback_data.action_id
 
-    cancel_result = await cancel_pending_action(memory, action_id)
+    cancel_result = await cancel_pending_action(pending_actions_repo, action_id)
     tool_name = cancel_result.tool_name
     preview_text = cancel_result.preview_text
     await callback.answer("Отменено")

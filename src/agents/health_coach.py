@@ -2,20 +2,19 @@ import os
 import json
 import pendulum
 from openai import AsyncOpenAI
-from src.database.memory import AgentMemory
-from src.infrastructure.vector_store import build_vector_store
+from src.infrastructure.container import ServiceContainer, get_container
 from src.tools.health_tools import GoogleFitManager, log_nutrition_tool, get_health_data_tool
 from src.prompts import get_prompt, get_prompt_manager
 
 class HealthCoachAgent:
-    def __init__(self):
+    def __init__(self, container: ServiceContainer | None = None):
         self.client = AsyncOpenAI(
             api_key=os.getenv("OPENROUTER_API_KEY"),
             base_url="https://openrouter.ai/api/v1",
             default_headers={"HTTP-Referer": "https://github.com/LifeOS", "X-Title": "LifeOS Health"}
         )
         self.model = os.getenv("LLM_MODEL_NAME", "google/gemini-3-flash-preview")
-        self.memory = AgentMemory(vector_store_factory=build_vector_store, embedding_client=self.client)
+        self._container = container or get_container()
         self.fit_manager = GoogleFitManager()
         
         self.tools_schema = [
@@ -54,6 +53,36 @@ class HealthCoachAgent:
                 }
             }
         ]
+
+    @property
+    def memory(self):
+        return self._container.memory
+
+    @property
+    def profile_repo(self):
+        return self._container.profile_repo
+
+    @property
+    def facts_repo(self):
+        return self._container.facts_repo
+
+    async def _get_profile_str(self) -> str:
+        profile = await self.profile_repo.get_profile()
+        if not profile:
+            return "👤 **Профиль** (не заполнен)"
+
+        health_issues = await self.facts_repo.get_recent_health_issues(limit=2)
+        recent_facts = await self.facts_repo.get_recent_facts(limit=5)
+
+        issues_str = ""
+        if health_issues:
+            issues_str = "\n🚑 **АКТИВНЫЕ ПРОБЛЕМЫ**:\n" + "\n".join([f"- {f.text}" for f in health_issues])
+
+        fact_list = [f"- {f.text}" for f in recent_facts]
+        return (
+            f"👤 **Профиль** (Рост {profile.height} см, Вес {profile.weight} кг){issues_str}\n"
+            "🧠 **Последние факты**:\n" + "\n".join(fact_list)
+        )
 
     def _calculate_bmi_strategy(self, height_cm: int, weight_kg: float) -> dict:
         """
@@ -105,7 +134,7 @@ class HealthCoachAgent:
         """Считает динамический бюджет калорий на основе BMI."""
         try:
             # 🔥 FIX: Добавлен await
-            user_data = await self.memory.get_profile_data()
+            user_data = await self.profile_repo.get_profile()
             height = user_data.height
             weight = user_data.weight
             
@@ -157,10 +186,10 @@ class HealthCoachAgent:
 
     async def run_consultation(self, query: str, context_data: str = "") -> str:
         # 🔥 FIX: Добавлен await
-        profile = await self.memory.get_profile_str()
+        profile = await self._get_profile_str()
         
         # 🔥 FIX: Добавлен await к вызову нашей новой async функции
-        system_msg = await self._get_system_message(profile.text)
+        system_msg = await self._get_system_message(profile)
         
         messages = [
             system_msg,
@@ -221,7 +250,7 @@ class HealthCoachAgent:
     async def audit_plan(self, plan_text: str) -> str:
         """Анализирует план Стратега на риски, учитывая BMI."""
         # 🔥 FIX: Добавлены await
-        profile = await self.memory.get_profile_str()
+        profile = await self._get_profile_str()
         budget_info = await self._get_daily_calorie_budget()
         
         try:
@@ -240,7 +269,7 @@ class HealthCoachAgent:
         
         prompt = get_prompt("health_coach.audit_prompt",
                    bio_context=bio_context,
-                   profile=profile.text,
+                   profile=profile,
                    plan_text=plan_text)
         
         try:

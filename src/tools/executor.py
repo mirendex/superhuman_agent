@@ -244,7 +244,7 @@ class ToolExecutor:
 
                 # 2. Сохраняем в БД через Container -> Memory
                 container = get_container()
-                action_id = await container.memory.save_pending_action(
+                action_id = await container.pending_actions_repo.save_action(
                     user_id=container.user_id,
                     tool_name=tool_name,
                     args=args,

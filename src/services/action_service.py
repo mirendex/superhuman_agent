@@ -26,27 +26,27 @@ class CancelledActionResult:
     existed: bool
 
 
-async def load_pending_action(memory, action_id: int) -> Optional[PendingActionData]:
-    action = await memory.get_pending_action(action_id)
+async def load_pending_action(pending_actions_repo, action_id: int) -> Optional[PendingActionData]:
+    action = await pending_actions_repo.get_action(action_id)
     if not action:
         return None
     return action
 
 
-async def execute_action(agent, memory, action: PendingActionData) -> ExecutedActionResult:
+async def execute_action(agent, pending_actions_repo, action: PendingActionData) -> ExecutedActionResult:
     result_obj = await agent.tool_executor.execute(
         action.tool_name,
         action.tool_args,
         bypass_safety=True,
     )
-    await memory.delete_pending_action(action.id)
+    await pending_actions_repo.delete_action(action.id)
     return ExecutedActionResult(tool_name=action.tool_name, tool_output=result_obj.result)
 
 
-async def cancel_pending_action(memory, action_id: int) -> CancelledActionResult:
-    action = await load_pending_action(memory, action_id)
+async def cancel_pending_action(pending_actions_repo, action_id: int) -> CancelledActionResult:
+    action = await load_pending_action(pending_actions_repo, action_id)
     if action:
-        await memory.delete_pending_action(action_id)
+        await pending_actions_repo.delete_action(action_id)
         return CancelledActionResult(
             tool_name=action.tool_name,
             preview_text=action.preview_text,

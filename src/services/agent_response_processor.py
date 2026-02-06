@@ -33,7 +33,7 @@ class AgentResponseProcessor:
         return ParsedAgentResponse(response=cleaned_response, approval_action_id=action_id)
 
     @staticmethod
-    async def build_text_response(response: str, memory) -> TextResponse:
+    async def build_text_response(response: str, system_state_repo) -> TextResponse:
         parsed = AgentResponseProcessor.parse_approval_tag(response)
         if parsed.approval_action_id is not None:
             return TextResponse(
@@ -41,7 +41,7 @@ class AgentResponseProcessor:
                 approval_action_id=parsed.approval_action_id,
             )
 
-        planning_phase = await memory.get_planning_phase()
+        planning_phase = await system_state_repo.get_state("planning_phase", "IDLE")
         if planning_phase != "IDLE":
             return TextResponse(response=parsed.response, planning_phase=planning_phase)
 

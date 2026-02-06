@@ -28,10 +28,22 @@ async def inspect_what_agent_sees():
     
     # 1. Initialize Memory
     memory = AgentMemory(vector_store_factory=build_vector_store)
+    await memory.ensure_initialized()
     
     # 2. Initialize Container (Required for Dependency Injection)
     container = ServiceContainer()
     container.register_memory(memory)
+    container.register_repositories(
+        messages_repo=memory.messages_repo,
+        profile_repo=memory.profile_repo,
+        nutrition_repo=memory.nutrition_repo,
+        facts_repo=memory.facts_repo,
+        system_state_repo=memory.system_state_repo,
+        pending_actions_repo=memory.pending_actions_repo,
+        goals_repo=memory.goals_repo,
+        reviews_repo=memory.reviews_repo,
+        token_service=memory.token_service,
+    )
     
     # Register User ID/TZ from environment or defaults for debug
     user_id = os.getenv("ALLOWED_USER_ID", "DEBUG_USER")
@@ -47,7 +59,7 @@ async def inspect_what_agent_sees():
     print(f"   (Showing last 10 messages)\n")
     
     # Get last 10 messages
-    history = await memory.get_recent_history(limit=10) 
+    history = await memory.messages_repo.get_recent_history(limit=10) 
     
     if not history:
         print(f"   {RED}(History is empty){RESET}")
@@ -65,7 +77,7 @@ async def inspect_what_agent_sees():
             print("-" * 40)
             
     # Count tokens
-    hist_tokens = await memory.count_history_tokens()
+    hist_tokens = await memory.messages_repo.count_history_tokens(memory.token_service.count_tokens)
     print(f"\n   📊 Tokens in chat history: {BOLD}~{hist_tokens}{RESET}")
 
     # --- PART B: SYSTEM CONTEXT ---

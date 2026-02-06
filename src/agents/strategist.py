@@ -7,8 +7,7 @@ from loguru import logger
 from tenacity import retry, stop_after_attempt, retry_if_exception_type
 from openai import APIConnectionError, RateLimitError
 
-from src.database.memory import AgentMemory, UserFact
-from src.infrastructure.vector_store import build_vector_store
+from src.infrastructure.container import ServiceContainer, get_container
 from src.agents.health_coach import HealthCoachAgent
 from src.tools.calendar_tools import get_calendar_density_tool
 from src.utils.structured_llm import StructuredLLMClient
@@ -67,15 +66,35 @@ class UserIntent(BaseModel):
 # ==========================================
 
 class StrategistAgent:
-    def __init__(self):
+    def __init__(self, container: Optional[ServiceContainer] = None):
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
         self.model = os.getenv("LLM_MODEL_NAME", "google/gemini-3-flash-preview")
         self.llm = StructuredLLMClient(
             model=self.model,
             default_headers={"HTTP-Referer": "https://github.com/LifeOS", "X-Title": "LifeOS Strategist"}
         )
-        self.memory = AgentMemory(vector_store_factory=build_vector_store)
+        self._container = container or get_container()
         self.health_critic = HealthCoachAgent()
+
+    @property
+    def memory(self):
+        return self._container.memory
+
+    @property
+    def messages_repo(self):
+        return self._container.messages_repo
+
+    @property
+    def facts_repo(self):
+        return self._container.facts_repo
+
+    @property
+    def system_state_repo(self):
+        return self._container.system_state_repo
+
+    @property
+    def goals_repo(self):
+        return self._container.goals_repo
 
     # --- ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ ---
 
@@ -90,16 +109,19 @@ class StrategistAgent:
             relevant_facts = await self.memory.search_relevant_facts(query_text)
         return f"{base_ctx.text}\n\n{active_goals.text}\n\n🧠 Доп. факты:\n{relevant_facts.text if query_text else ''}"
     
+    async def _get_temp_fact_text(self, pattern: str) -> Optional[str]:
+        return await self.facts_repo.get_temp_fact(pattern)
+
     async def _get_temp_goal_context(self) -> str:
-        fact_text = await self.memory.get_temp_fact("TEMP_GOAL_CONTEXT:")
-        return fact_text.text.replace("TEMP_GOAL_CONTEXT: ", "") if fact_text else "Новая цель"
+        fact_text = await self._get_temp_fact_text("TEMP_GOAL_CONTEXT:")
+        return fact_text.replace("TEMP_GOAL_CONTEXT: ", "") if fact_text else "Новая цель"
 
     async def _build_messages(self, system_prompt: str, user_text: str) -> List[dict]:
         """Формирует список сообщений для LLM с контекстом и историей."""
         date_str = self._get_current_date()
         full_system = f"СЕГОДНЯ: {date_str}. TZ: {self.user_tz}.\n{system_prompt}"
         msgs = [{"role": "system", "content": full_system}]
-        msgs += await self.memory.get_recent_history(10)
+        msgs += await self.messages_repo.get_recent_history(10)
         msgs.append({"role": "user", "content": user_text})
         return msgs
 
@@ -156,7 +178,7 @@ class StrategistAgent:
     async def _summarize_interview(self, goal: str) -> str:
         """Создаёт структурированное резюме всех ответов из фазы интервью."""
         # Получаем расширенную историю (до 30 сообщений чтобы захватить всё интервью)
-        history = await self.memory.get_recent_history(30)
+        history = await self.messages_repo.get_recent_history(30)
         
         # Форматируем историю в читаемый текст
         interview_lines = []
@@ -262,11 +284,11 @@ class StrategistAgent:
             if progress_callback:
                 await progress_callback(status, emoji)
         
-        phase = await self.memory.get_planning_phase()
+        phase = await self.system_state_repo.get_state("planning_phase", "IDLE")
         
         if user_text == "/reset_planning":
-            await self.memory.set_planning_phase("IDLE")
-            deleted = await self.memory._clean_planning_artifacts()
+            await self.system_state_repo.set_state("planning_phase", "IDLE")
+            deleted = await self.facts_repo.delete_planning_artifacts()
             return f"❌ Планирование отменено. Все черновики удалены ({deleted} шт)."
 
         if user_text == "APPROVE_CURRENT_STAGE":
@@ -293,7 +315,7 @@ class StrategistAgent:
                     "planning_context"
                 )
                 logger.info(f"Interview summary saved: {interview_summary[:200]}...")
-                await self.memory.set_planning_phase("PHASE_1_HIERARCHY")
+                await self.system_state_repo.set_state("planning_phase", "PHASE_1_HIERARCHY")
                 return await self.run_conversation("Генерируй структуру", progress_callback)
             
             return resp
@@ -315,9 +337,9 @@ class StrategistAgent:
             
             if intent.action == "APPROVE":
                 await report_progress("🗺️ Строю дорожную карту...", "📅")
-                await self.memory.set_planning_phase("PHASE_2_ROADMAP")
-                h_fact_text = await self.memory.get_temp_fact("TEMP_HIERARCHY")
-                h_json = h_fact_text.text.replace("TEMP_HIERARCHY: ", "") if h_fact_text else "{}"
+                await self.system_state_repo.set_state("planning_phase", "PHASE_2_ROADMAP")
+                h_fact_text = await self._get_temp_fact_text("TEMP_HIERARCHY")
+                h_json = h_fact_text.replace("TEMP_HIERARCHY: ", "") if h_fact_text else "{}"
                 h_json = self._clean_json(h_json) 
                 
                 rmap = await self._gen_roadmap(h_json)
@@ -343,10 +365,10 @@ class StrategistAgent:
             
             if intent.action == "APPROVE":
                 await report_progress("⚡ Генерирую тактический план...", "📊")
-                await self.memory.set_planning_phase("PHASE_3_TACTICS")
-                rmap_fact_text = await self.memory.get_temp_fact("TEMP_ROADMAP")
+                await self.system_state_repo.set_state("planning_phase", "PHASE_3_TACTICS")
+                rmap_fact_text = await self._get_temp_fact_text("TEMP_ROADMAP")
                 if rmap_fact_text:
-                    raw_text = rmap_fact_text.text.replace("TEMP_ROADMAP: ", "")
+                    raw_text = rmap_fact_text.replace("TEMP_ROADMAP: ", "")
                     clean_text = self._clean_json(raw_text)
                     try:
                         rmap_data = json.loads(clean_text)
@@ -363,8 +385,8 @@ class StrategistAgent:
 
             elif intent.action in ["REVISE", "INFO"]:
                 await report_progress("🔄 Перестраиваю дорожную карту...", "🗺️")
-                h_fact_text = await self.memory.get_temp_fact("TEMP_HIERARCHY")
-                h_json = h_fact_text.text.replace("TEMP_HIERARCHY: ", "") if h_fact_text else "{}"
+                h_fact_text = await self._get_temp_fact_text("TEMP_HIERARCHY")
+                h_json = h_fact_text.replace("TEMP_HIERARCHY: ", "") if h_fact_text else "{}"
                 h_json = self._clean_json(h_json)
                 
                 rmap = await self._gen_roadmap(h_json, feedback=intent.feedback_summary)
@@ -380,35 +402,35 @@ class StrategistAgent:
             
             if intent.action == "APPROVE":
                 await report_progress("💾 Сохраняю стратегию в базу...", "✅")
-                await self.memory.set_planning_phase("IDLE")
-                rmap_fact_text = await self.memory.get_temp_fact("TEMP_ROADMAP")
+                await self.system_state_repo.set_state("planning_phase", "IDLE")
+                rmap_fact_text = await self._get_temp_fact_text("TEMP_ROADMAP")
                 
                 if rmap_fact_text:
-                    clean_text = self._clean_json(rmap_fact_text.text.replace("TEMP_ROADMAP: ", ""))
+                    clean_text = self._clean_json(rmap_fact_text.replace("TEMP_ROADMAP: ", ""))
                     final_roadmap = json.loads(clean_text)
                     goal_name = final_roadmap.get("goal_name", "Новая цель")
                     
                     # 🔥 Сохраняем тактику как отдельный факт для быстрого доступа
-                    tactics_fact_text = await self.memory.get_temp_fact("TEMP_TACTICS")
+                    tactics_fact_text = await self._get_temp_fact_text("TEMP_TACTICS")
                     if tactics_fact_text:
-                        clean_tactics = self._clean_json(tactics_fact_text.text.replace("TEMP_TACTICS: ", ""))
+                        clean_tactics = self._clean_json(tactics_fact_text.replace("TEMP_TACTICS: ", ""))
                         await self.memory.save_fact(
                             f"ACTIVE_TACTICS_JSON: {clean_tactics}",
                             category="strategy_tactics"
                         )
                         logger.info(f"Saved active tactics for goal: {goal_name}")
                     
-                    await self.memory.save_goal(goal_name, final_roadmap)
-                    deleted = await self.memory._clean_planning_artifacts()
+                    await self.goals_repo.save_goal(goal_name, final_roadmap)
+                    deleted = await self.facts_repo.delete_planning_artifacts()
                     return f"🚀 <b>Цель '{goal_name}' успешно запущена!</b>\n\nЯ создал стратегию и план на первый месяц. Буду напоминать о задачах и следить за прогрессом.\n(Временные файлы очищены: {deleted})"
                 
                 return "⚠️ Ошибка сохранения. Данные потеряны. /reset"
                 
             elif intent.action == "REVISE":
                 await report_progress("🔄 Перестраиваю тактику...", "⚡")
-                rmap_fact_text = await self.memory.get_temp_fact("TEMP_ROADMAP")
+                rmap_fact_text = await self._get_temp_fact_text("TEMP_ROADMAP")
                 if rmap_fact_text:
-                    clean_text = self._clean_json(rmap_fact_text.text.replace("TEMP_ROADMAP: ", ""))
+                    clean_text = self._clean_json(rmap_fact_text.replace("TEMP_ROADMAP: ", ""))
                     rmap_data = json.loads(clean_text)
                     first_phase = rmap_data['phases'][0]
                     await report_progress("🧠 Проверяю здоровье плана...", "🏥")

@@ -160,7 +160,7 @@ async def monthly_review_job():
         )
 
         current_goals = await container.memory.get_active_goals_context()
-        roadmap_json = await container.memory.get_active_goal_json()
+        roadmap_json = await container.goals_repo.get_active_goal()
         roadmap_str = (
             json.dumps(roadmap_json.to_dict(), ensure_ascii=False, indent=2)
             if roadmap_json else "Нет активной дорожной карты."

@@ -28,7 +28,7 @@ async def handle_token_upload(message: Message):
 async def handle_photo(message: Message):
     container = get_container()
     agent = container.core_agent
-    memory = container.memory
+    nutrition_repo = container.nutrition_repo
     bot = container.bot
     
     msg = await message.answer("📸 <i>Анализирую блюдо...</i>")
@@ -42,7 +42,7 @@ async def handle_photo(message: Message):
         user_caption = message.caption or ""
         result = await process_nutrition_photo(
             agent=agent,
-            memory=memory,
+            nutrition_repo=nutrition_repo,
             user_id=message.from_user.id,
             image_bytes=file_content.read(),
             user_caption=user_caption,

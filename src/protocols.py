@@ -14,7 +14,7 @@ Protocol-интерфейсы для Dependency Injection.
 
 from typing import Protocol, Dict, List, Any, Optional, Callable, Awaitable, runtime_checkable
 
-from src.database.dto import TextResult, ProfileDTO, GoalRoadmapDTO, FactsListDTO
+from src.database.dto import TextResult, FactsListDTO
 
 
 @runtime_checkable
@@ -33,26 +33,6 @@ class MemoryProtocol(Protocol):
     Определяет минимальный контракт для работы с памятью агента.
     """
     
-    async def add_message(self, message: Dict[str, Any]) -> None:
-        """Добавить сообщение в историю чата."""
-        ...
-    
-    async def get_recent_history(self, limit: int = 20) -> List[Dict]:
-        """Получить последние сообщения из истории."""
-        ...
-    
-    async def clear_history(self) -> None:
-        """Очистить историю чата."""
-        ...
-    
-    async def get_message_count(self) -> int:
-        """Получить количество сообщений в истории."""
-        ...
-    
-    async def count_history_tokens(self) -> int:
-        """Подсчитать количество токенов в истории."""
-        ...
-    
     async def compress_history(
         self, 
         llm_client: Any, 
@@ -60,14 +40,6 @@ class MemoryProtocol(Protocol):
         keep_recent: int = 4
     ) -> bool:
         """Сжать историю с помощью LLM."""
-        ...
-    
-    async def set_planning_phase(self, phase: str) -> None:
-        """Установить текущую фазу планирования."""
-        ...
-    
-    async def get_planning_phase(self) -> str:
-        """Получить текущую фазу планирования."""
         ...
     
     async def get_profile_str(self) -> TextResult:
@@ -82,16 +54,34 @@ class MemoryProtocol(Protocol):
         """Сохранить факт о пользователе."""
         ...
     
-    async def search_relevant_facts(self, query: str, top_k: int = 5) -> TextResult:
+    async def search_relevant_facts(
+        self,
+        query: str,
+        limit: int = 5,
+        category_filter: Optional[str] = None,
+        min_score: float = 0.3,
+    ) -> TextResult:
         """Найти релевантные факты по запросу."""
         ...
-    
-    async def get_temp_fact(self, prefix: str) -> Optional[TextResult]:
-        """Получить временный факт по префиксу."""
+
+    async def get_all_facts_with_ids(self, limit: int = 50) -> FactsListDTO:
+        """Получить все факты с ID."""
         ...
-    
-    async def _clean_planning_artifacts(self) -> int:
-        """Очистить временные артефакты планирования."""
+
+    async def delete_fact(self, fact_id: int) -> TextResult:
+        """Удалить факт по ID."""
+        ...
+
+    async def edit_fact(self, fact_id: int, new_text: str) -> TextResult:
+        """Редактировать факт по ID."""
+        ...
+
+    async def delete_facts_by_topic(self, topic: str, threshold: float = 0.85) -> TextResult:
+        """Удалить факты по теме."""
+        ...
+
+    async def get_month_reviews(self) -> TextResult:
+        """Получить обзоры за месяц."""
         ...
 
 

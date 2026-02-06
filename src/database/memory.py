@@ -23,15 +23,11 @@ from src.database.repositories import (
 )
 from src.database.dto import (
     TextResult,
-    ProfileDTO,
     FactsListDTO,
     FactDTO,
-    GoalRoadmapDTO,
-    WeeklyReviewDTO,
 )
-from src.services.profile_service import extract_profile_updates_from_text
+from src.services.profile_service import UserProfileService
 from src.services.token_service import TokenService
-from src.services.action_service import PendingActionData
 from src.services.embedding_service import OpenAIEmbeddingService
 from src.protocols import EmbeddingProtocol
 
@@ -73,6 +69,7 @@ class AgentMemory:
         pending_actions_repo: Optional[PendingActionsRepository] = None,
         goals_repo: Optional[GoalsRepository] = None,
         reviews_repo: Optional[ReviewsRepository] = None,
+        profile_service: Optional[UserProfileService] = None,
     ):
         if session_maker is None:
             self._engine, self._session_maker = create_engine_and_session(db_path)
@@ -99,6 +96,7 @@ class AgentMemory:
         self.goals_repo = goals_repo or GoalsRepository(self._session_maker)
         self.reviews_repo = reviews_repo or ReviewsRepository(self._session_maker)
         self.facts_repo: Optional[FactsRepository] = facts_repo
+        self.profile_service = profile_service or UserProfileService(self.profile_repo)
 
         self._init_lock = asyncio.Lock()
         self._initialized = False
@@ -113,6 +111,10 @@ class AgentMemory:
                 return
             await self._init_db()
             self._initialized = True
+
+    async def ensure_initialized(self) -> None:
+        """Публичный хук для ленивой инициализации БД."""
+        await self._ensure_initialized()
     
     async def _init_db(self):
         """Инициализация таблиц БД."""
@@ -138,100 +140,9 @@ class AgentMemory:
         """Получает эмбеддинг текста через сервис."""
         return await self._embedding_service.get_embedding(text, use_cache=use_cache)
 
-    # --- STATE MANAGEMENT ---
-    async def set_planning_phase(self, phase: str):
-        """Устанавливает фазу планирования."""
-        await self._ensure_initialized()
-        await self.system_state_repo.set_state("planning_phase", phase)
-
-    async def get_planning_phase(self) -> str:
-        """Получает текущую фазу планирования."""
-        await self._ensure_initialized()
-        return await self.system_state_repo.get_state("planning_phase", "IDLE")
-
-    # --- PENDING NUTRITION LOGS ---
-    async def save_pending_nutrition(self, user_id: int, nutrition_data: Dict[str, Any]) -> None:
-        """
-        Сохраняет данные о еде для подтверждения.
-        Перезаписывает предыдущие данные для того же пользователя.
-        """
-        await self._ensure_initialized()
-        await self.nutrition_repo.save_pending_nutrition(user_id, nutrition_data)
-
-    async def get_pending_nutrition(self, user_id: int) -> Optional[Dict[str, Any]]:
-        """Получает сохранённые данные о еде для пользователя."""
-        await self._ensure_initialized()
-        return await self.nutrition_repo.get_pending_nutrition(user_id)
-
-    async def delete_pending_nutrition(self, user_id: int) -> bool:
-        """
-        Удаляет данные о еде после подтверждения или отмены.
-        Возвращает True если запись была удалена.
-        """
-        await self._ensure_initialized()
-        return await self.nutrition_repo.delete_pending_nutrition(user_id)
-
-    async def pop_pending_nutrition(self, user_id: int) -> Optional[Dict[str, Any]]:
-        """
-        Получает и удаляет данные о еде (аналог dict.pop).
-        Атомарная операция для безопасного извлечения.
-        """
-        await self._ensure_initialized()
-        return await self.nutrition_repo.pop_pending_nutrition(user_id)
-
-    # --- PENDING ACTIONS (HUMAN-IN-THE-LOOP) ---
-    async def save_pending_action(self, user_id: str, tool_name: str, args: dict, preview: str) -> int:
-        """Сохраняет действие и возвращает его ID."""
-        await self._ensure_initialized()
-        return await self.pending_actions_repo.save_action(
-            user_id=user_id,
-            tool_name=tool_name,
-            args=args,
-            preview=preview,
-        )
-
-    async def get_pending_action(self, action_id: int) -> Optional[PendingActionData]:
-        """Получает действие по ID."""
-        await self._ensure_initialized()
-        return await self.pending_actions_repo.get_action(action_id)
-
-    async def delete_pending_action(self, action_id: int):
-        """Удаляет действие после выполнения или отмены."""
-        await self._ensure_initialized()
-        await self.pending_actions_repo.delete_action(action_id)
-
-    # --- HISTORY ---
-    async def add_message(self, message: Dict[str, Any]):
-        """Сохраняет сообщение."""
-        await self._ensure_initialized()
-        if 'timestamp' not in message:
-            import pendulum
-            message['timestamp'] = pendulum.now().to_iso8601_string()
-        await self.messages_repo.add_message(message)
-        
-    async def get_recent_history(self, limit=20) -> List[Dict]:
-        """Возвращает историю с временными метками."""
-        await self._ensure_initialized()
-        return await self.messages_repo.get_recent_history(limit)
-    
     def count_tokens(self, text: str) -> int:
         """Подсчитывает количество токенов в тексте."""
         return self.token_service.count_tokens(text)
-    
-    async def count_history_tokens(self) -> int:
-        """Подсчитывает токены во всей истории."""
-        await self._ensure_initialized()
-        return await self.messages_repo.count_history_tokens(self.token_service.count_tokens)
-
-    async def clear_history(self):
-        """Очищает историю сообщений."""
-        await self._ensure_initialized()
-        await self.messages_repo.clear_history()
-
-    async def get_message_count(self) -> int:
-        """Возвращает количество сообщений."""
-        await self._ensure_initialized()
-        return await self.messages_repo.get_message_count()
 
     async def compress_history(self, llm_client, model: str, keep_recent: int = 4) -> bool:
         """
@@ -277,18 +188,6 @@ class AgentMemory:
         if "устал" in lower or "энерги" in lower: tags.append("#state")
         return text + " " + " ".join(tags) if tags else text
 
-    # --- ДОБАВИТЬ ЭТОТ МЕТОД ---
-    async def _sync_profile_from_text(self, text: str):
-        """Пытается извлечь рост/вес из текста факта и обновить профиль."""
-        try:
-            updates = extract_profile_updates_from_text(text)
-            if updates:
-                await self.update_profile(updates)
-                logger.info(f"🔄 Auto-synced profile from fact: {updates}")
-                
-        except Exception as e:
-            logger.warning(f"Failed to sync profile from text: {e}")
-
     async def save_fact(self, text: str, category: str = "general") -> None:
         """Сохраняет факт о пользователе."""
         await self._ensure_initialized()
@@ -297,7 +196,7 @@ class AgentMemory:
             return
         
         # 1. Пытаемся синхронизировать профиль, если факт содержит биометрию
-        await self._sync_profile_from_text(text)  # <--- ВСТАВИТЬ ВЫЗОВ ЗДЕСЬ
+        await self.profile_service.sync_profile_from_text(text)
 
         if category in ["planning_temp", "strategy_tactics", "planning_context"]:
             enriched_text = text
@@ -308,11 +207,6 @@ class AgentMemory:
         await self.facts_repo.save_fact(enriched_text, category, vec)
 
     # --- ПРОФИЛЬ ---
-    async def get_profile_data(self) -> ProfileDTO:
-        """Получает данные профиля."""
-        await self._ensure_initialized()
-        return await self.profile_repo.get_profile()
-
     async def get_profile_str(self) -> TextResult:
         """Получает строковое представление профиля."""
         await self._ensure_initialized()
@@ -357,17 +251,6 @@ class AgentMemory:
             return TextResult("Нет релевантных фактов.")
 
         return TextResult("🧠 **Память (найдено по смыслу)**:\n" + "\n".join([f"- {t}" for t in facts]))
-
-    async def update_profile(self, updates: dict):
-        """Обновляет профиль пользователя."""
-        await self._ensure_initialized()
-        await self.profile_repo.update_profile_fields(updates)
-
-    # --- ДОБАВИТЬ ЭТОТ МЕТОД ---
-    async def get_preference(self, key: str, default: Any = None) -> Any:
-        """Получает значение конкретной настройки из профиля."""
-        await self._ensure_initialized()
-        return await self.profile_repo.get_preference(key, default)
 
     async def get_all_facts_with_ids(self, limit=50) -> FactsListDTO:
         """Получает все факты с ID."""
@@ -423,29 +306,6 @@ class AgentMemory:
         if deleted_count == 0:
             return TextResult(f"🤷‍♂️ Фактов по теме '{topic}' не найдено.")
         return TextResult(f"🗑 Удалено {deleted_count} фактов по теме '{topic}'.")
-
-    async def _clean_planning_artifacts(self) -> int:
-        """Очищает временные артефакты планирования."""
-        await self._ensure_initialized()
-        if not self.facts_repo:
-            return 0
-        return await self.facts_repo.delete_planning_artifacts()
-
-    # --- GOALS ---
-    async def save_goal(self, name: str, roadmap: dict) -> None:
-        """Сохраняет цель."""
-        await self._ensure_initialized()
-        await self.goals_repo.save_goal(name, roadmap)
-
-    async def update_active_goal_roadmap(self, new_roadmap: dict) -> bool:
-        """Обновляет roadmap активной цели."""
-        await self._ensure_initialized()
-        return await self.goals_repo.update_active_goal_roadmap(new_roadmap)
-
-    async def get_active_goal_json(self) -> Optional[GoalRoadmapDTO]:
-        """Получает JSON активной цели."""
-        await self._ensure_initialized()
-        return await self.goals_repo.get_active_goal()
 
     async def get_active_goals_context(self) -> TextResult:
         """Возвращает контекст активных целей."""
@@ -534,20 +394,6 @@ class AgentMemory:
         
         return 0
 
-    # --- REVIEWS ---
-    async def save_weekly_review(self, start, end, focus, percent, summary, wins, blockers) -> None:
-        """Сохраняет недельный обзор."""
-        await self._ensure_initialized()
-        await self.reviews_repo.save_weekly_review(
-            start=start,
-            end=end,
-            focus=focus,
-            percent=percent,
-            summary=summary,
-            wins=wins,
-            blockers=blockers,
-        )
-
     async def get_month_reviews(self) -> TextResult:
         """Получает обзоры за месяц."""
         await self._ensure_initialized()
@@ -559,11 +405,4 @@ class AgentMemory:
             report += f"Week ({r.week_start_date}): {r.completion_percentage}% done. Wins: {r.key_wins}. Issues: {r.blockers}\n"
         return TextResult(report)
     
-    # --- HELPER для strategist.py ---
-    async def get_temp_fact(self, pattern: str) -> Optional[TextResult]:
-        """Получает временный факт по паттерну."""
-        await self._ensure_initialized()
-        if not self.facts_repo:
-            return None
-        fact_text = await self.facts_repo.get_temp_fact(pattern)
-        return TextResult(fact_text) if fact_text else None
+    

@@ -19,7 +19,7 @@ async def handle_planning_callbacks(
 ):
     container = get_container()
     agent = container.core_agent
-    memory = container.memory
+    system_state_repo = container.system_state_repo
     bot = container.bot
 
     action = callback_data.action  # approve | cancel
@@ -45,7 +45,7 @@ async def handle_planning_callbacks(
         try:
             response, current_phase = await approve_current_stage(
                 agent,
-                memory,
+                system_state_repo,
                 progress_callback=progress.send_status,
             )
 

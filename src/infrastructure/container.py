@@ -30,6 +30,17 @@ if TYPE_CHECKING:
     from src.tools.notification_tools import NotificationService
     from src.agents.core_agent import LifeOSAgent  # <--- Добавлено для CoreAgent
     from src.services.auth_service import AuthService
+    from src.database.repositories import (
+        MessagesRepository,
+        FactsRepository,
+        UserProfileRepository,
+        NutritionRepository,
+        SystemStateRepository,
+        PendingActionsRepository,
+        GoalsRepository,
+        ReviewsRepository,
+    )
+    from src.services.token_service import TokenService
 
 
 # Константа по умолчанию для модели LLM
@@ -58,6 +69,15 @@ class ServiceContainer:
         self._bot: Optional["Bot"] = None
         self._scheduler: Optional["AsyncIOScheduler"] = None
         self._memory: Optional["AgentMemory"] = None
+        self._messages_repo: Optional["MessagesRepository"] = None
+        self._profile_repo: Optional["UserProfileRepository"] = None
+        self._nutrition_repo: Optional["NutritionRepository"] = None
+        self._facts_repo: Optional["FactsRepository"] = None
+        self._system_state_repo: Optional["SystemStateRepository"] = None
+        self._pending_actions_repo: Optional["PendingActionsRepository"] = None
+        self._goals_repo: Optional["GoalsRepository"] = None
+        self._reviews_repo: Optional["ReviewsRepository"] = None
+        self._token_service: Optional["TokenService"] = None
         self._strategist: Optional["StrategistAgent"] = None
         self._health_coach: Optional["HealthCoachAgent"] = None
         self._notification_service: Optional["NotificationService"] = None
@@ -82,6 +102,40 @@ class ServiceContainer:
     def register_memory(self, memory: "AgentMemory") -> "ServiceContainer":
         """Регистрирует AgentMemory."""
         self._memory = memory
+        return self
+
+    def register_repositories(
+        self,
+        *,
+        messages_repo: Optional["MessagesRepository"] = None,
+        profile_repo: Optional["UserProfileRepository"] = None,
+        nutrition_repo: Optional["NutritionRepository"] = None,
+        facts_repo: Optional["FactsRepository"] = None,
+        system_state_repo: Optional["SystemStateRepository"] = None,
+        pending_actions_repo: Optional["PendingActionsRepository"] = None,
+        goals_repo: Optional["GoalsRepository"] = None,
+        reviews_repo: Optional["ReviewsRepository"] = None,
+        token_service: Optional["TokenService"] = None,
+    ) -> "ServiceContainer":
+        """Регистрирует репозитории и связанные сервисы."""
+        if messages_repo is not None:
+            self._messages_repo = messages_repo
+        if profile_repo is not None:
+            self._profile_repo = profile_repo
+        if nutrition_repo is not None:
+            self._nutrition_repo = nutrition_repo
+        if facts_repo is not None:
+            self._facts_repo = facts_repo
+        if system_state_repo is not None:
+            self._system_state_repo = system_state_repo
+        if pending_actions_repo is not None:
+            self._pending_actions_repo = pending_actions_repo
+        if goals_repo is not None:
+            self._goals_repo = goals_repo
+        if reviews_repo is not None:
+            self._reviews_repo = reviews_repo
+        if token_service is not None:
+            self._token_service = token_service
         return self
     
     def register_strategist(self, strategist: "StrategistAgent") -> "ServiceContainer":
@@ -142,6 +196,60 @@ class ServiceContainer:
         if self._memory is None:
             raise RuntimeError("Memory not registered. Call container.register_memory() first.")
         return self._memory
+
+    @property
+    def messages_repo(self) -> "MessagesRepository":
+        if self._messages_repo is None:
+            raise RuntimeError("MessagesRepository not registered.")
+        return self._messages_repo
+
+    @property
+    def profile_repo(self) -> "UserProfileRepository":
+        if self._profile_repo is None:
+            raise RuntimeError("UserProfileRepository not registered.")
+        return self._profile_repo
+
+    @property
+    def nutrition_repo(self) -> "NutritionRepository":
+        if self._nutrition_repo is None:
+            raise RuntimeError("NutritionRepository not registered.")
+        return self._nutrition_repo
+
+    @property
+    def facts_repo(self) -> "FactsRepository":
+        if self._facts_repo is None:
+            raise RuntimeError("FactsRepository not registered.")
+        return self._facts_repo
+
+    @property
+    def system_state_repo(self) -> "SystemStateRepository":
+        if self._system_state_repo is None:
+            raise RuntimeError("SystemStateRepository not registered.")
+        return self._system_state_repo
+
+    @property
+    def pending_actions_repo(self) -> "PendingActionsRepository":
+        if self._pending_actions_repo is None:
+            raise RuntimeError("PendingActionsRepository not registered.")
+        return self._pending_actions_repo
+
+    @property
+    def goals_repo(self) -> "GoalsRepository":
+        if self._goals_repo is None:
+            raise RuntimeError("GoalsRepository not registered.")
+        return self._goals_repo
+
+    @property
+    def reviews_repo(self) -> "ReviewsRepository":
+        if self._reviews_repo is None:
+            raise RuntimeError("ReviewsRepository not registered.")
+        return self._reviews_repo
+
+    @property
+    def token_service(self) -> "TokenService":
+        if self._token_service is None:
+            raise RuntimeError("TokenService not registered.")
+        return self._token_service
     
     @property
     def strategist(self) -> "StrategistAgent":
@@ -200,6 +308,12 @@ class ServiceContainer:
     
     def has_memory(self) -> bool:
         return self._memory is not None
+
+    async def ensure_db_initialized(self) -> None:
+        """Инициализирует БД при необходимости."""
+        if self._memory is None:
+            raise RuntimeError("Memory not registered. Call container.register_memory() first.")
+        await self._memory.ensure_initialized()
     
     def has_strategist(self) -> bool:
         return self._strategist is not None

@@ -157,6 +157,18 @@ async def main():
     health_coach = HealthCoachAgent()
 
     container.register_memory(memory)
+    await memory.ensure_initialized()
+    container.register_repositories(
+        messages_repo=memory.messages_repo,
+        profile_repo=memory.profile_repo,
+        nutrition_repo=memory.nutrition_repo,
+        facts_repo=memory.facts_repo,
+        system_state_repo=memory.system_state_repo,
+        pending_actions_repo=memory.pending_actions_repo,
+        goals_repo=memory.goals_repo,
+        reviews_repo=memory.reviews_repo,
+        token_service=memory.token_service,
+    )
     container.register_strategist(strategist)
     container.register_health_coach(health_coach)
     container.register_user("TEST_USER_ID", "UTC")

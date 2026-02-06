@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import re
-from typing import Dict, Any
+from typing import Dict, Any, Optional
+
+from src.utils.logger import logger
+from src.database.repositories import UserProfileRepository
 
 
 def extract_profile_updates_from_text(text: str) -> Dict[str, Any]:
@@ -19,3 +22,21 @@ def extract_profile_updates_from_text(text: str) -> Dict[str, Any]:
         updates["weight"] = float(weight_match.group(1).replace(",", "."))
 
     return updates
+
+
+class UserProfileService:
+    def __init__(self, profile_repo: UserProfileRepository) -> None:
+        self._profile_repo = profile_repo
+
+    async def sync_profile_from_text(self, text: str) -> Optional[Dict[str, Any]]:
+        """Извлекает биометрию из текста и обновляет профиль."""
+        try:
+            updates = extract_profile_updates_from_text(text)
+            if not updates:
+                return None
+            await self._profile_repo.update_profile_fields(updates)
+            logger.info(f"🔄 Auto-synced profile from fact: {updates}")
+            return updates
+        except Exception as e:
+            logger.warning(f"Failed to sync profile from text: {e}")
+            return None
