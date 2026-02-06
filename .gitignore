@@ -8,6 +8,7 @@ token.json
 lifeos.db
 lifeos_chroma/
 lifeos_jobs.sqlite
+debug_history.py
 
 # Testing artifacts
 .pytest_cache/
