@@ -15,11 +15,9 @@ def sanitize_html(text: str) -> str:
     if not text:
         return ""
 
-    # 0. Удаляем thinking/thought теги (артефакты некоторых моделей)
+    # 0. Удаляем thinking/thought строки (артефакты некоторых моделей)
     text = re.sub(r"^thought:\s*", "", text, flags=re.IGNORECASE | re.MULTILINE)
     text = re.sub(r"^thinking:\s*", "", text, flags=re.IGNORECASE | re.MULTILINE)
-    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
-    text = re.sub(r"<thinking>.*?</thinking>", "", text, flags=re.DOTALL | re.IGNORECASE)
 
     # 1. Очистка галлюцинаций (названия инструментов, лишние ID)
     text = re.sub(r"resolve_overlaps", "", text, flags=re.IGNORECASE)
@@ -47,6 +45,10 @@ def fix_html_tags(text: str) -> str:
     """
     try:
         soup = BeautifulSoup(text, "html.parser")
+
+        # Удаляем специальные thinking-теги полностью вместе с содержимым
+        for thinking_tag in soup.find_all(["think", "thinking"]):
+            thinking_tag.decompose()
 
         # Рекурсивно обрабатываем все теги
         for tag in soup.find_all(True):  # True = все теги
@@ -79,4 +81,9 @@ def strip_html(text: str) -> str:
     """Удаляет все HTML-теги для fallback plain text отправки."""
     if not text:
         return ""
-    return re.sub(r"<[^>]+>", "", text)
+    try:
+        soup = BeautifulSoup(text, "html.parser")
+        return soup.get_text()
+    except Exception as e:
+        logger.warning(f"HTML stripping failed: {e}")
+        return ""

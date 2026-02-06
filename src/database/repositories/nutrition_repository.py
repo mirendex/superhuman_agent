@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
@@ -22,12 +21,12 @@ class NutritionRepository(BaseRepository):
             existing = result.scalars().first()
 
             if existing:
-                existing.nutrition_data_json = json.dumps(nutrition_data, ensure_ascii=False)
+                existing.nutrition_data_json = nutrition_data
                 existing.created_at = datetime.now(timezone.utc)
             else:
                 s.add(PendingNutritionLog(
                     user_id=user_id,
-                    nutrition_data_json=json.dumps(nutrition_data, ensure_ascii=False)
+                    nutrition_data_json=nutrition_data
                 ))
             await s.commit()
 
@@ -39,7 +38,7 @@ class NutritionRepository(BaseRepository):
             pending = result.scalars().first()
 
             if pending:
-                return json.loads(pending.nutrition_data_json)
+                return pending.nutrition_data_json
             return None
 
     async def delete_pending_nutrition(self, user_id: int) -> bool:
@@ -56,7 +55,7 @@ class NutritionRepository(BaseRepository):
             pending = result.scalars().first()
 
             if pending:
-                data = json.loads(pending.nutrition_data_json)
+                data = pending.nutrition_data_json
                 await s.execute(delete(PendingNutritionLog).filter_by(user_id=user_id))
                 await s.commit()
                 return data

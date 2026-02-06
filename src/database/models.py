@@ -29,7 +29,7 @@ class StrategicGoal(Base):
     id = Column(Integer, primary_key=True)
     goal_name = Column(String)
     status = Column(String, default="active")
-    roadmap_json = Column(Text)
+    roadmap_json = Column(JSON)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
@@ -65,7 +65,7 @@ class PendingNutritionLog(Base):
 
     __tablename__ = "pending_nutrition_logs"
     user_id = Column(Integer, primary_key=True)
-    nutrition_data_json = Column(Text)
+    nutrition_data_json = Column(JSON)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 

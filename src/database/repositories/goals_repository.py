@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from typing import List, Optional
 
 from sqlalchemy import select
@@ -20,9 +19,9 @@ class GoalsRepository(BaseRepository):
             result = await s.execute(select(StrategicGoal).filter_by(goal_name=name, status="active"))
             existing = result.scalars().first()
             if existing:
-                existing.roadmap_json = json.dumps(roadmap, ensure_ascii=False)
+                existing.roadmap_json = roadmap
             else:
-                s.add(StrategicGoal(goal_name=name, status="active", roadmap_json=json.dumps(roadmap, ensure_ascii=False)))
+                s.add(StrategicGoal(goal_name=name, status="active", roadmap_json=roadmap))
             await s.commit()
 
     async def update_active_goal_roadmap(self, new_roadmap: dict) -> bool:
@@ -36,7 +35,7 @@ class GoalsRepository(BaseRepository):
                 goal = result.scalars().first()
 
             if goal:
-                goal.roadmap_json = json.dumps(new_roadmap, ensure_ascii=False)
+                goal.roadmap_json = new_roadmap
                 if "goal_name" in new_roadmap:
                     goal.goal_name = new_roadmap["goal_name"]
                 await s.commit()
@@ -50,9 +49,9 @@ class GoalsRepository(BaseRepository):
             if not goal:
                 return None
             try:
-                roadmap = json.loads(goal.roadmap_json)
+                roadmap = goal.roadmap_json or {}
                 return GoalRoadmapDTO(goal_name=goal.goal_name, roadmap=roadmap)
-            except (json.JSONDecodeError, TypeError) as e:
+            except (TypeError, ValueError) as e:
                 logger.error(
                     "Failed to parse active goal roadmap JSON",
                     goal_name=goal.goal_name,
@@ -68,9 +67,9 @@ class GoalsRepository(BaseRepository):
         data: List[GoalRoadmapDTO] = []
         for goal in goals:
             try:
-                roadmap = json.loads(goal.roadmap_json)
+                roadmap = goal.roadmap_json or {}
                 data.append(GoalRoadmapDTO(goal_name=goal.goal_name, roadmap=roadmap))
-            except (json.JSONDecodeError, TypeError) as e:
+            except (TypeError, ValueError) as e:
                 logger.error(
                     "Failed to parse goal roadmap JSON",
                     goal_name=goal.goal_name,
