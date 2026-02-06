@@ -116,6 +116,13 @@ class AgentMemory:
     async def ensure_initialized(self) -> None:
         """Публичный хук для ленивой инициализации БД."""
         await self._ensure_initialized()
+
+    async def close(self) -> None:
+        """Корректно закрывает ресурсы БД."""
+        try:
+            await self._engine.dispose()
+        except Exception:
+            pass
     
     async def _init_db(self):
         """Инициализация таблиц БД."""

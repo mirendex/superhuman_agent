@@ -3,6 +3,7 @@ import sys
 import asyncio
 import logging
 import pendulum
+import signal
 from dotenv import load_dotenv
 from datetime import datetime, timedelta
 
@@ -12,7 +13,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 
-from src.infrastructure.container import init_container
+from src.infrastructure.container import init_container, ServiceContainer
 from src.infrastructure.middlewares import AccessControlMiddleware
 from src.database.memory import AgentMemory
 from src.infrastructure.vector_store import build_vector_store
@@ -39,17 +40,21 @@ BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 ALLOWED_USER_ID = str(os.getenv("ALLOWED_USER_ID"))
 USER_TZ = os.getenv("USER_TIMEZONE", "Europe/Berlin")
 
-async def on_shutdown():
+async def on_shutdown(container: "ServiceContainer", scheduler: AsyncIOScheduler, bot: Bot):
     """Корректное завершение работы."""
     logger.info("🛑 Остановка системы...")
-    container = init_container() # Получаем текущий контейнер
-    
-    if container.has_scheduler() and container.scheduler.running:
-        container.scheduler.shutdown(wait=False)
-    
-    if container.core_agent and hasattr(container.core_agent, 'client'):
+
+    if scheduler.running:
+        scheduler.shutdown(wait=True)
+
+    if container.core_agent and hasattr(container.core_agent, "client"):
         await container.core_agent.client.close()
-    
+
+    if container.has_memory():
+        await container.memory.close()
+
+    await bot.session.close()
+
     logger.info("✅ Services stopped.")
 
 async def main():
@@ -149,16 +154,40 @@ async def main():
     logger.info("LifeOS Bio-Bot запущен...")
     
     await bot.delete_webhook(drop_pending_updates=True)
-    dp.shutdown.register(on_shutdown)
+
+    stop_event = asyncio.Event()
+
+    def _on_signal(signum, frame):
+        logger.debug("🛑 Получен сигнал остановки...")
+        if not stop_event.is_set():
+            stop_event.set()
+        try:
+            loop = asyncio.get_running_loop()
+            loop.call_soon_threadsafe(lambda: asyncio.create_task(dp.stop_polling()))
+        except RuntimeError:
+            pass
+
+    try:
+        signal.signal(signal.SIGINT, _on_signal)
+        signal.signal(signal.SIGTERM, _on_signal)
+    except Exception:
+        pass
+
+    async def _on_shutdown():
+        await on_shutdown(container, scheduler, bot)
+
+    dp.shutdown.register(_on_shutdown)
     
     try:
-        await dp.start_polling(bot)
+        await dp.start_polling(bot, stop_event=stop_event, handle_signals=False)
     except Exception as e:
         logger.error(f"Polling error: {e}")
     finally:
-        logger.info("Closing bot session...")
-        await bot.session.close()
-        logger.info("Bot session closed.")
+        try:
+            await bot.session.close()
+        except Exception:
+            pass
+        logger.debug("Bot session closed.")
 
 if __name__ == "__main__":
     if sys.platform == 'win32':
