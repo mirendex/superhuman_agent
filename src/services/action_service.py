@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from typing import Optional
 
@@ -8,6 +7,7 @@ from typing import Optional
 @dataclass
 class PendingActionData:
     id: int
+    user_id: str
     tool_name: str
     tool_args: dict
     preview_text: str
@@ -30,12 +30,7 @@ async def load_pending_action(memory, action_id: int) -> Optional[PendingActionD
     action = await memory.get_pending_action(action_id)
     if not action:
         return None
-    return PendingActionData(
-        id=action.id,
-        tool_name=action.tool_name,
-        tool_args=json.loads(action.tool_args_json),
-        preview_text=action.preview_text or "",
-    )
+    return action
 
 
 async def execute_action(agent, memory, action: PendingActionData) -> ExecutedActionResult:

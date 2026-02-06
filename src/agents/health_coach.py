@@ -15,7 +15,7 @@ class HealthCoachAgent:
             default_headers={"HTTP-Referer": "https://github.com/LifeOS", "X-Title": "LifeOS Health"}
         )
         self.model = os.getenv("LLM_MODEL_NAME", "google/gemini-3-flash-preview")
-        self.memory = AgentMemory(vector_store_factory=build_vector_store)
+        self.memory = AgentMemory(vector_store_factory=build_vector_store, embedding_client=self.client)
         self.fit_manager = GoogleFitManager()
         
         self.tools_schema = [

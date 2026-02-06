@@ -69,7 +69,10 @@ async def main():
     # 2. Dependency Injection Container
     container = init_container()
     
-    memory = AgentMemory(vector_store_factory=build_vector_store)
+    # Агент (важно: создаём ДО Memory, чтобы переиспользовать OpenAI клиент)
+    agent = LifeOSAgent(container=container)
+
+    memory = AgentMemory(vector_store_factory=build_vector_store, embedding_client=agent.client)
     strategist = StrategistAgent()
     health_coach = HealthCoachAgent()
     
@@ -84,7 +87,6 @@ async def main():
     container.register_auth_service(auth_service)
     
     # Агент (важно: регистрируем ПОСЛЕ создания контейнера, так как он его использует)
-    agent = LifeOSAgent(container=container)
     container.register_core_agent(agent)
     
     # Инициализация системы уведомлений

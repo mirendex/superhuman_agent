@@ -31,6 +31,7 @@ from src.database.repositories import (
 )
 from src.services.profile_service import extract_profile_updates_from_text
 from src.services.token_service import TokenService
+from src.services.action_service import PendingActionData
 
 
 # ==========================================
@@ -62,12 +63,13 @@ class AgentMemory:
         vector_store: Optional[VectorStoreProtocol] = None,
         vector_store_factory: Optional[Callable[[str, Any, bool], VectorStoreProtocol]] = None,
         token_service: Optional[TokenService] = None,
+        embedding_client: Optional[AsyncOpenAI] = None,
     ):
         self.engine, self.async_session = create_engine_and_session(db_path)
         self._use_chroma = use_chroma
         self._db_path = db_path
         
-        self.embedding_client = AsyncOpenAI(
+        self.embedding_client = embedding_client or AsyncOpenAI(
             api_key=os.getenv("OPENROUTER_API_KEY"),
             base_url="https://openrouter.ai/api/v1"
         )
@@ -214,12 +216,23 @@ class AgentMemory:
             await s.commit()
             return action.id
 
-    async def get_pending_action(self, action_id: int) -> Optional[PendingAction]:
+    async def get_pending_action(self, action_id: int) -> Optional[PendingActionData]:
         """Получает действие по ID."""
         await self._ensure_initialized()
         async with self.async_session() as s:
             result = await s.execute(select(PendingAction).filter_by(id=action_id))
-            return result.scalars().first()
+            action = result.scalars().first()
+
+        if not action:
+            return None
+
+        return PendingActionData(
+            id=action.id,
+            user_id=action.user_id,
+            tool_name=action.tool_name,
+            tool_args=json.loads(action.tool_args_json),
+            preview_text=action.preview_text or "",
+        )
 
     async def delete_pending_action(self, action_id: int):
         """Удаляет действие после выполнения или отмены."""
