@@ -27,16 +27,20 @@ async def update_user_profile_tool(args: dict):
                 dt = pendulum.parse(pref_val)
                 hour, minute = dt.hour, dt.minute
                 
-                # Получаем scheduler из контейнера и перепланируем задачу
-                scheduler = container.scheduler
-                if scheduler.get_job("daily_review"):
-                    scheduler.reschedule_job(
-                        "daily_review",
-                        trigger=CronTrigger(hour=hour, minute=minute, timezone=container.user_tz)
-                    )
-                    updates.append(f"⏰ Задача daily_review перенесена на {hour:02d}:{minute:02d}")
+                # Проверяем, есть ли зарегистрированный планировщик
+                if container.has_scheduler():
+                    scheduler = container.scheduler
+                    if scheduler.get_job("daily_review"):
+                        scheduler.reschedule_job(
+                            "daily_review",
+                            trigger=CronTrigger(hour=hour, minute=minute, timezone=container.user_tz)
+                        )
+                        updates.append(f"⏰ Задача daily_review перенесена на {hour:02d}:{minute:02d}")
+                    else:
+                        updates.append("⚠️ Задача daily_review не найдена в планировщике (будет применено при перезапуске)")
                 else:
-                    updates.append("⚠️ Задача daily_review не найдена в планировщике (будет применено при перезапуске)")
+                    logger.warning("Scheduler not available, skipping job reschedule")
+                    
             except Exception as e:
                 logger.error(f"Failed to reschedule daily review: {e}")
                 return f"⚠️ Ошибка формата времени: {e}. Используй HH:MM."
