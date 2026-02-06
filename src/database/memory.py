@@ -6,17 +6,33 @@
 import json
 import os
 import asyncio
-import numpy as np
 from datetime import datetime
 import re  # <--- Не забудьте добавить import re в начало файла
 
 from src.utils.logger import logger
 from typing import List, Optional, Dict, Any
 from functools import lru_cache
-from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
-from sqlalchemy import Column, Integer, String, Text, DateTime, Float, select, delete
-from sqlalchemy.orm import declarative_base
+from sqlalchemy import select, delete
 from openai import AsyncOpenAI
+
+from src.database.core import create_engine_and_session, init_db
+from src.database.models import (
+    UserProfile,
+    UserFact,
+    StrategicGoal,
+    WeeklyReviewLog,
+    ChatMessage,
+    SystemState,
+    PendingNutritionLog,
+    PendingAction,
+)
+from src.infrastructure.vector_store import (
+    CHROMADB_AVAILABLE,
+    ChromaVectorStore,
+    NumpyVectorStore,
+    VectorStoreProtocol,
+    batch_cosine_similarity,
+)
 
 # Подсчёт токенов для управления контекстом
 try:
@@ -35,89 +51,8 @@ def _get_tiktoken_encoder():
     return None
 
 
-# Опциональная поддержка ChromaDB
-try:
-    import chromadb
-    from chromadb.config import Settings
-    CHROMADB_AVAILABLE = True
-except ImportError:
-    CHROMADB_AVAILABLE = False
+if not CHROMADB_AVAILABLE:
     logger.info("ChromaDB не установлен, используется SQLite + numpy для векторного поиска")
-
-Base = declarative_base()
-
-# ==========================================
-# ТАБЛИЦЫ
-# ==========================================
-
-class UserProfile(Base):
-    __tablename__ = 'user_profile'
-    id = Column(Integer, primary_key=True)
-    height = Column(Integer, default=0)
-    weight = Column(Float, default=0.0)
-    equipment = Column(Text, default="[]")
-    preferences = Column(Text, default="{}")
-
-class UserFact(Base):
-    __tablename__ = 'user_facts'
-    id = Column(Integer, primary_key=True)
-    category = Column(String)
-    fact_text = Column(String)
-    embedding_json = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-
-class StrategicGoal(Base):
-    __tablename__ = 'strategic_goals'
-    id = Column(Integer, primary_key=True)
-    goal_name = Column(String)
-    status = Column(String, default="active")
-    roadmap_json = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow)
-
-class WeeklyReviewLog(Base):
-    __tablename__ = 'weekly_reviews'
-    id = Column(Integer, primary_key=True)
-    week_start_date = Column(String)
-    week_end_date = Column(String)
-    focus_area = Column(String)
-    completion_percentage = Column(Integer)
-    summary_text = Column(Text)
-    key_wins = Column(Text)
-    blockers = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow)
-
-class ChatMessage(Base):
-    __tablename__ = 'chat_history'
-    id = Column(Integer, primary_key=True)
-    role = Column(String)
-    content_json = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow)
-
-class SystemState(Base):
-    __tablename__ = 'system_state'
-    key = Column(String, primary_key=True)
-    value = Column(String)
-
-
-class PendingNutritionLog(Base):
-    """Временное хранилище данных о еде между отправкой фото и подтверждением."""
-    __tablename__ = 'pending_nutrition_logs'
-    user_id = Column(Integer, primary_key=True)
-    nutrition_data_json = Column(Text)  # JSON с данными о еде
-    created_at = Column(DateTime, default=datetime.utcnow)
-
-# === NEW TABLE FOR HUMAN-IN-THE-LOOP ===
-class PendingAction(Base):
-    """
-    Хранит отложенные действия (Drafts), требующие подтверждения пользователя.
-    """
-    __tablename__ = 'pending_actions'
-    id = Column(Integer, primary_key=True)
-    user_id = Column(String) # Telegram ID
-    tool_name = Column(String)
-    tool_args_json = Column(Text)
-    preview_text = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow)
 
 # ==========================================
 # АСИНХРОННЫЙ МЕНЕДЖЕР ПАМЯТИ
@@ -142,12 +77,7 @@ class AgentMemory:
     _initialized = False
     
     def __init__(self, db_path="lifeos.db", use_chroma: bool = True):
-        self.engine = create_async_engine(f'sqlite+aiosqlite:///{db_path}', echo=False)
-        self.async_session = async_sessionmaker(
-            self.engine, expire_on_commit=False, class_=AsyncSession
-        )
-        
-        self.UserProfile_cls = UserProfile
+        self.engine, self.async_session = create_engine_and_session(db_path)
         self._use_chroma = use_chroma
         self._db_path = db_path
         
@@ -156,8 +86,7 @@ class AgentMemory:
             base_url="https://openrouter.ai/api/v1"
         )
         
-        self.chroma_client = None
-        self.chroma_collection = None
+        self.vector_store: Optional[VectorStoreProtocol] = None
         
         self._embedding_cache: Dict[str, List[float]] = {}
         self._cache_max_size = 100
@@ -175,30 +104,15 @@ class AgentMemory:
     
     async def _init_db(self):
         """Инициализация таблиц БД."""
-        async with self.engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+        await init_db(self.engine)
         await self._init_defaults()
         
-        if CHROMADB_AVAILABLE and self._use_chroma:
-            await asyncio.to_thread(self._init_chromadb_sync, self._db_path)
-    
-    def _init_chromadb_sync(self, db_path: str):
-        """Инициализирует ChromaDB (синхронно, в отдельном потоке)."""
-        try:
-            chroma_path = db_path.replace('.db', '_chroma')
-            self.chroma_client = chromadb.PersistentClient(
-                path=chroma_path,
-                settings=Settings(anonymized_telemetry=False)
-            )
-            self.chroma_collection = self.chroma_client.get_or_create_collection(
-                name="user_facts",
-                metadata={"hnsw:space": "cosine"}
-            )
-            logger.info("ChromaDB инициализирован", path=chroma_path)
-        except Exception as e:
-            logger.warning("Ошибка инициализации ChromaDB", error=str(e))
-            self.chroma_client = None
-            self.chroma_collection = None
+        if self._use_chroma and CHROMADB_AVAILABLE:
+            self.vector_store = ChromaVectorStore(self._db_path)
+        else:
+            self.vector_store = NumpyVectorStore(self.async_session)
+
+        await self.vector_store.initialize()
 
     async def _init_defaults(self):
         """Инициализация значений по умолчанию."""
@@ -239,25 +153,6 @@ class AgentMemory:
         except Exception as e:
             logger.warning("Ошибка получения эмбеддинга", error=str(e))
             return []
-
-    def _cosine_similarity(self, vec_a: List[float], vec_b: List[float]) -> float:
-        """Вычисляет косинусное сходство."""
-        a = np.array(vec_a)
-        b = np.array(vec_b)
-        return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
-    
-    def _batch_cosine_similarity(self, query_vec: List[float], vectors: List[List[float]]) -> np.ndarray:
-        """Батчевое вычисление косинусного сходства."""
-        if not vectors:
-            return np.array([])
-        
-        query = np.array(query_vec)
-        matrix = np.array(vectors)
-        
-        query_norm = query / np.linalg.norm(query)
-        matrix_norms = matrix / np.linalg.norm(matrix, axis=1, keepdims=True)
-        
-        return np.dot(matrix_norms, query_norm)
 
     # --- STATE MANAGEMENT ---
     async def set_planning_phase(self, phase: str):
@@ -662,19 +557,11 @@ class AgentMemory:
                 )
                 s.add(new_fact)
                 await s.flush()
-                
-                if self.chroma_collection and vec:
-                    try:
-                        self.chroma_collection.add(
-                            ids=[str(new_fact.id)],
-                            embeddings=[vec],
-                            documents=[enriched_text],
-                            metadatas=[{"category": category}]
-                        )
-                    except Exception as e:
-                        logger.warning("Ошибка синхронизации с ChromaDB", error=str(e))
-                
+
                 await s.commit()
+
+                if self.vector_store and vec:
+                    await self.vector_store.add_fact(new_fact.id, vec, enriched_text, category)
 
     # --- ПРОФИЛЬ ---
     async def get_profile_data(self) -> dict:
@@ -727,88 +614,15 @@ class AgentMemory:
         query_vec = await self._get_embedding(query)
         if not query_vec: 
             return ""
-        
-        if self.chroma_collection:
-            return await self._search_with_chromadb(query_vec, limit, category_filter, min_score)
-        
-        return await self._search_with_numpy(query_vec, limit, category_filter, min_score)
-    
-    async def _search_with_chromadb(
-        self, 
-        query_vec: List[float], 
-        limit: int,
-        category_filter: Optional[str],
-        min_score: float
-    ) -> str:
-        """Векторный поиск через ChromaDB."""
-        try:
-            where_filter = None
-            if category_filter:
-                where_filter = {"category": category_filter}
-            
-            results = self.chroma_collection.query(
-                query_embeddings=[query_vec],
-                n_results=limit,
-                where=where_filter,
-                include=["documents", "distances"]
-            )
-            
-            if not results['documents'] or not results['documents'][0]:
-                return "Нет релевантных фактов."
-            
-            facts = []
-            for doc, dist in zip(results['documents'][0], results['distances'][0]):
-                similarity = 1 - dist
-                if similarity >= min_score:
-                    facts.append(doc)
-            
-            if not facts:
-                return "Нет релевантных фактов."
-            
-            return "🧠 **Память (найдено по смыслу)**:\n" + "\n".join([f"- {t}" for t in facts])
-            
-        except Exception as e:
-            logger.warning("Ошибка поиска в ChromaDB, fallback на numpy", error=str(e))
-            return await self._search_with_numpy(query_vec, limit, category_filter, min_score)
-    
-    async def _search_with_numpy(
-        self, 
-        query_vec: List[float], 
-        limit: int,
-        category_filter: Optional[str],
-        min_score: float
-    ) -> str:
-        """Векторный поиск через numpy."""
-        async with self.async_session() as s:
-            stmt = select(UserFact).filter(
-                UserFact.embedding_json.isnot(None),
-                UserFact.category != 'planning_temp'
-            )
-            
-            if category_filter:
-                stmt = stmt.filter(UserFact.category == category_filter)
-            
-            result = await s.execute(stmt)
-            all_facts = result.scalars().all()
-            
-            if not all_facts:
-                return "Нет релевантных фактов."
-            
-            vectors = [json.loads(f.embedding_json) for f in all_facts]
-            similarities = self._batch_cosine_similarity(query_vec, vectors)
-            
-            results_list = []
-            for i, score in enumerate(similarities):
-                if score >= min_score:
-                    results_list.append((float(score), all_facts[i].fact_text))
-            
-            results_list.sort(key=lambda x: x[0], reverse=True)
-            top_facts = [r[1] for r in results_list[:limit]]
-            
-            if not top_facts:
-                return "Нет релевантных фактов."
-            
-            return "🧠 **Память (найдено по смыслу)**:\n" + "\n".join([f"- {t}" for t in top_facts])
+
+        if not self.vector_store:
+            return ""
+
+        facts = await self.vector_store.search(query_vec, limit, category_filter, min_score)
+        if not facts:
+            return "Нет релевантных фактов."
+
+        return "🧠 **Память (найдено по смыслу)**:\n" + "\n".join([f"- {t}" for t in facts])
 
     async def update_profile(self, updates: dict):
         """Обновляет профиль пользователя."""
@@ -878,14 +692,11 @@ class AgentMemory:
                 deleted_text = fact.fact_text
                 await s.delete(fact)
                 await s.flush()
-                
-                if self.chroma_collection:
-                    try:
-                        self.chroma_collection.delete(ids=[str(fact_id)])
-                    except Exception as e:
-                        logger.warning("Ошибка удаления из ChromaDB", fact_id=fact_id, error=str(e))
-                
+
                 await s.commit()
+
+                if self.vector_store:
+                    await self.vector_store.delete_fact(fact_id)
                 return f"🗑 Факт удален: '{deleted_text}'"
             else:
                 return f"⚠️ Факт с ID {fact_id} не найден."
@@ -903,19 +714,16 @@ class AgentMemory:
                 fact.fact_text = new_text
                 fact.embedding_json = json.dumps(vec) if vec else None
                 await s.flush()
-                
-                if self.chroma_collection and vec:
-                    try:
-                        self.chroma_collection.update(
-                            ids=[str(fact_id)],
-                            embeddings=[vec],
-                            documents=[new_text],
-                            metadatas=[{"category": fact.category or "general"}]
-                        )
-                    except Exception as e:
-                        logger.warning("Ошибка обновления в ChromaDB", fact_id=fact_id, error=str(e))
-                
+
                 await s.commit()
+
+                if self.vector_store and vec:
+                    await self.vector_store.update_fact(
+                        fact_id,
+                        vec,
+                        new_text,
+                        fact.category or "general",
+                    )
                 return f"✏️ Факт обновлен.\nБыло: {old_text}\nСтало: {new_text}"
             else:
                 return f"⚠️ Факт с ID {fact_id} не найден."
@@ -939,26 +747,23 @@ class AgentMemory:
                 return f"🤷‍♂️ Фактов по теме '{topic}' не найдено."
             
             vectors = [json.loads(f.embedding_json) for f in all_facts]
-            similarities = self._batch_cosine_similarity(query_vec, vectors)
+            similarities = batch_cosine_similarity(query_vec, vectors)
             
-            deleted_ids = []
+            deleted_ids: List[int] = []
             deleted_count = 0
             
             for i, score in enumerate(similarities):
                 if score > threshold:
-                    deleted_ids.append(str(all_facts[i].id))
+                    deleted_ids.append(all_facts[i].id)
                     await s.delete(all_facts[i])
                     deleted_count += 1
             
             await s.flush()
-            
-            if self.chroma_collection and deleted_ids:
-                try:
-                    self.chroma_collection.delete(ids=deleted_ids)
-                except Exception as e:
-                    logger.warning("Ошибка пакетного удаления из ChromaDB", ids_count=len(deleted_ids), error=str(e))
-            
+
             await s.commit()
+
+            if self.vector_store and deleted_ids:
+                await self.vector_store.delete_facts(deleted_ids)
             
             if deleted_count == 0: 
                 return f"🤷‍♂️ Фактов по теме '{topic}' не найдено."

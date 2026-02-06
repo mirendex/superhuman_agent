@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import or_
 
 from src.utils.logger import logger
-from src.database.memory import UserFact
+from src.database.models import UserFact
 from src.tools.calendar_tools import GoogleCalendarManager
 from src.infrastructure.container import get_container
 

@@ -1,0 +1,81 @@
+from datetime import datetime
+
+from sqlalchemy import Column, Integer, String, Text, DateTime, Float
+from sqlalchemy.orm import declarative_base
+
+Base = declarative_base()
+
+
+class UserProfile(Base):
+    __tablename__ = "user_profile"
+    id = Column(Integer, primary_key=True)
+    height = Column(Integer, default=0)
+    weight = Column(Float, default=0.0)
+    equipment = Column(Text, default="[]")
+    preferences = Column(Text, default="{}")
+
+
+class UserFact(Base):
+    __tablename__ = "user_facts"
+    id = Column(Integer, primary_key=True)
+    category = Column(String)
+    fact_text = Column(String)
+    embedding_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class StrategicGoal(Base):
+    __tablename__ = "strategic_goals"
+    id = Column(Integer, primary_key=True)
+    goal_name = Column(String)
+    status = Column(String, default="active")
+    roadmap_json = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class WeeklyReviewLog(Base):
+    __tablename__ = "weekly_reviews"
+    id = Column(Integer, primary_key=True)
+    week_start_date = Column(String)
+    week_end_date = Column(String)
+    focus_area = Column(String)
+    completion_percentage = Column(Integer)
+    summary_text = Column(Text)
+    key_wins = Column(Text)
+    blockers = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_history"
+    id = Column(Integer, primary_key=True)
+    role = Column(String)
+    content_json = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class SystemState(Base):
+    __tablename__ = "system_state"
+    key = Column(String, primary_key=True)
+    value = Column(String)
+
+
+class PendingNutritionLog(Base):
+    """Временное хранилище данных о еде между отправкой фото и подтверждением."""
+
+    __tablename__ = "pending_nutrition_logs"
+    user_id = Column(Integer, primary_key=True)
+    nutrition_data_json = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class PendingAction(Base):
+    """Хранит отложенные действия (Drafts), требующие подтверждения пользователя."""
+
+    __tablename__ = "pending_actions"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(String)
+    tool_name = Column(String)
+    tool_args_json = Column(Text)
+    preview_text = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
