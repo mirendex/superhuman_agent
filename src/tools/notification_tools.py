@@ -13,6 +13,7 @@
 import os
 import asyncio
 import pendulum
+import re
 from datetime import datetime
 from typing import Optional, TYPE_CHECKING
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -20,6 +21,8 @@ from apscheduler.triggers.date import DateTrigger
 
 from src.infrastructure.telemetry import logger
 from src.infrastructure.container import get_container
+from src.keyboards import get_confirmation_keyboard
+from src.utils.formatting import safe_send_message
 
 if TYPE_CHECKING:
     from aiogram import Bot
@@ -49,6 +52,23 @@ async def _send_notification_job(message: str, job_id: str):
         logger.error(f"Failed to send notification: {e}")
 
 
+def _extract_approval(text: str):
+    """Возвращает (text_without_tag, keyboard_or_none) при наличии тега подтверждения."""
+    match = re.search(r'\[APPROVAL_REQUIRED:(\d+)\]', text)
+    if not match:
+        return text, None
+
+    try:
+        action_id = int(match.group(1))
+    except ValueError:
+        return text, None
+
+    keyboard = get_confirmation_keyboard(action_id)
+    clean_text = text.replace(match.group(0), "").strip()
+    clean_text += "\n\n❓ <b>Требуется подтверждение:</b>"
+    return clean_text, keyboard
+
+
 async def _agent_wakeup_job(context: str, job_id: str):
     """
     Колбэк, который БУДИТ агента.
@@ -73,7 +93,8 @@ async def _agent_wakeup_job(context: str, job_id: str):
         
         # 4. Отправляем ответ (если agent.run сам не отправляет, зависит от реализации)
         # В вашей архитектуре agent.run возвращает строку, отправляем её:
-        await bot.send_message(chat_id=user_id, text=response)
+        final_text, keyboard = _extract_approval(response)
+        await safe_send_message(bot, user_id, final_text, reply_markup=keyboard)
         
         logger.info(f"⏰ Agent woke up for: {context}")
         
