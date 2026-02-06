@@ -29,6 +29,7 @@ from src.database.dto import (
 from src.services.profile_service import UserProfileService
 from src.services.token_service import TokenService
 from src.services.embedding_service import OpenAIEmbeddingService
+from src.services.message_service import compress_history as compress_messages_history
 from src.protocols import EmbeddingProtocol
 
 
@@ -153,7 +154,8 @@ class AgentMemory:
         if not self.facts_repo:
             return False
 
-        return await self.messages_repo.compress_history(
+        return await compress_messages_history(
+            messages_repo=self.messages_repo,
             llm_client=llm_client,
             model=model,
             keep_recent=keep_recent,

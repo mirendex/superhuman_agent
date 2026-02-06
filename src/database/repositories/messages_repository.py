@@ -1,14 +1,11 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List, Optional, Callable, Awaitable, Tuple
+from typing import Any, Dict, List, Callable
 
 from sqlalchemy import select, delete
 
 from src.database.models import ChatMessage, SystemState
-from src.utils.logger import logger
-
-
 class MessagesRepository:
     def __init__(self, session_maker) -> None:
         self._session_maker = session_maker
@@ -95,89 +92,15 @@ class MessagesRepository:
             result = await s.execute(select(func.count()).select_from(ChatMessage))
             return result.scalar() or 0
 
-    async def compress_history(
-        self,
-        *,
-        llm_client,
-        model: str,
-        keep_recent: int,
-        get_last_summary_fact: Callable[[], Awaitable[Optional[Tuple[int, str]]]],
-        save_summary_fact: Callable[[str], Awaitable[None]],
-        delete_summary_fact: Callable[[int], Awaitable[None]],
-    ) -> bool:
+    async def get_all_messages(self) -> List[ChatMessage]:
         async with self._session_maker() as s:
-            from sqlalchemy import func
-            count_result = await s.execute(select(func.count()).select_from(ChatMessage))
-            total_msgs = count_result.scalar() or 0
-
-            if total_msgs <= keep_recent + 2:
-                return False
-
             stmt = select(ChatMessage).order_by(ChatMessage.id.asc())
             result = await s.execute(stmt)
-            all_msgs = result.scalars().all()
+            return result.scalars().all()
 
-            to_compress = all_msgs[:-keep_recent]
-
-            if len(to_compress) < 2:
-                return False
-
-            ids_to_delete = [m.id for m in to_compress]
-            conversation_text = "\n".join([
-                f"{json.loads(m.content_json).get('role', 'unknown')}: {json.loads(m.content_json).get('content', '')}"
-                for m in to_compress
-            ])
-
-        old_summary = await get_last_summary_fact()
-        old_summary_text = old_summary[1] if old_summary else "Нет предыдущей истории."
-        old_summary_id = old_summary[0] if old_summary else None
-
-        try:
-            prompt = (
-                "Ты — менеджер памяти AI. Твоя задача — обновить сводку диалога.\n\n"
-                f"📜 СТАРАЯ СВОДКА:\n{old_summary_text}\n\n"
-                f"💬 НОВЫЕ СООБЩЕНИЯ (которые сейчас будут удалены из чата):\n{conversation_text}\n\n"
-                "ЗАДАЧА: Напиши НОВУЮ единую сводку (от 3-го лица). "
-                "Объедини старые знания и новые события. "
-                "Сохрани ключевые факты, даты и договоренности. Убери воду."
-            )
-
-            messages = [
-                {"role": "system", "content": "Ты обновляешь долгосрочную память о диалоге."},
-                {"role": "user", "content": prompt},
-            ]
-
-            if hasattr(llm_client, "create_text"):
-                new_summary = (await llm_client.create_text(
-                    messages=messages,
-                    model=model,
-                    temperature=0.2,
-                    max_tokens=600,
-                )).strip()
-            else:
-                resp = await llm_client.chat.completions.create(
-                    model=model,
-                    messages=messages,
-                    max_tokens=600,
-                )
-                new_summary = resp.choices[0].message.content.strip()
-        except Exception as e:
-            logger.warning("Ошибка LLM при сжатии истории", error=str(e))
-            return False
-
+    async def delete_messages_by_ids(self, ids: List[int]) -> None:
+        if not ids:
+            return
         async with self._session_maker() as s:
-            if old_summary_id:
-                await delete_summary_fact(old_summary_id)
-
-            await s.execute(delete(ChatMessage).where(ChatMessage.id.in_(ids_to_delete)))
+            await s.execute(delete(ChatMessage).where(ChatMessage.id.in_(ids)))
             await s.commit()
-
-        await save_summary_fact(new_summary)
-
-        logger.info(
-            "История сжата (Rolling Update)",
-            msgs_deleted=len(to_compress),
-            old_len=len(old_summary_text),
-            new_len=len(new_summary),
-        )
-        return True
