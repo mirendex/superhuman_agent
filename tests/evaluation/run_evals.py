@@ -224,7 +224,17 @@ async def main():
             
         try: await agent.client.close()
         except: pass
-            
+
+        # Закрываем клиента embedding сервиса (создается внутри AgentMemory если не передан явно)
+        if hasattr(memory, '_embedding_service') and hasattr(memory._embedding_service, '_client'):
+             try: await memory._embedding_service._client.close()
+             except: pass
+        
+        # Закрываем клиента стратега
+        if hasattr(strategist, 'llm') and hasattr(strategist.llm, 'base_client'):
+            try: await strategist.llm.base_client.close()
+            except: pass
+
         if judge_client is not None:
             try: await judge_client.close()
             except: pass
