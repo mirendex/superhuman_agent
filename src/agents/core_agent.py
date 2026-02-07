@@ -1,5 +1,6 @@
 import os
 import json
+import uuid
 import re
 import asyncio
 import pendulum
@@ -434,6 +435,9 @@ class LifeOSAgent:
         turn_count = 0
         max_turns = 10
 
+        approval_ids: list[int] = []
+        current_batch_id: str | None = None
+
         while turn_count < max_turns:
             try:
                 response = await self._safe_api_call(
@@ -466,10 +470,14 @@ class LifeOSAgent:
 
             for tool in ai_msg.tool_calls:
                 fn_name = tool.function.name
+                exec_result = None
                 if not self.security.validate_tool_usage(fn_name):
                     res = "Circuit Breaker Blocked: Too many requests."
                 else:
                     args = json.loads(tool.function.arguments)
+
+                    if self.tool_executor.is_sensitive_tool(fn_name) and current_batch_id is None:
+                        current_batch_id = uuid.uuid4().hex
                     
                     # 🔄 Прогресс-сообщения через ToolExecutor
                     if report_progress:
@@ -479,18 +487,12 @@ class LifeOSAgent:
                             await report_progress(msg, emoji)
                     
                     # ✨ Выполнение через ToolExecutor (вместо громоздкого if/elif)
-                    exec_result = await self.tool_executor.execute(fn_name, args)
+                    exec_result = await self.tool_executor.execute(fn_name, args, batch_id=current_batch_id)
 
                     # --- NEW: HANDLE CONFIRMATION REQUEST ---
                     if exec_result.requires_approval:
-                        # Прерываем цикл, возвращаем превью и спец. маркер для Main
-                        logger.info("⏸️ Stopping agent loop for user confirmation.")
-
-                        container = get_container()
-                        action = await container.pending_actions_repo.get_action(exec_result.approval_id)
-                        preview = action.preview_text if action else "Draft created."
-
-                        return f"{preview}\n\n[APPROVAL_REQUIRED:{exec_result.approval_id}]"
+                        approval_ids.append(exec_result.approval_id)
+                        continue
 
                     res = exec_result.result
                     
@@ -512,7 +514,34 @@ class LifeOSAgent:
                         await self.messages_repo.add_message({"role": "assistant", "content": full_response})
                         return sanitize_html(full_response)
                 
-                messages.append({"role": "tool", "tool_call_id": tool.id, "name": fn_name, "content": str(res)})
+                if exec_result is None or not exec_result.requires_approval:
+                    messages.append({"role": "tool", "tool_call_id": tool.id, "name": fn_name, "content": str(res)})
+
+            if approval_ids:
+                logger.info("⏸️ Stopping agent loop for user confirmation.")
+                container = get_container()
+                previews: list[str] = []
+                for action_id in approval_ids:
+                    action = await container.pending_actions_repo.get_action(action_id)
+                    if action and action.preview_text:
+                        previews.append(action.preview_text)
+
+                if current_batch_id:
+                    await container.system_state_repo.set_state(
+                        f"approval_batch:{current_batch_id}",
+                        json.dumps({"approved": [], "rejected": []}, ensure_ascii=False),
+                    )
+
+                summary_header = f"Нужно подтверждение для {len(approval_ids)} действий."
+                if previews:
+                    preview_block = "\n\n".join([f"{i+1}. {p}" for i, p in enumerate(previews)])
+                    summary_text = f"{summary_header}\n\n{preview_block}"
+                else:
+                    summary_text = summary_header
+
+                batch_suffix = f";BATCH:{current_batch_id}" if current_batch_id else ""
+                approval_tag = f"[APPROVAL_REQUIRED:{','.join(str(i) for i in approval_ids)}{batch_suffix}]"
+                return f"{summary_text}\n\n{approval_tag}"
             
             turn_count += 1
 

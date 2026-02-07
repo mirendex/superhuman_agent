@@ -14,6 +14,7 @@ import os
 import asyncio
 import pendulum
 import re
+import json
 from datetime import datetime
 from typing import Optional, TYPE_CHECKING
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -53,20 +54,23 @@ async def _send_notification_job(message: str, job_id: str):
 
 
 def _extract_approval(text: str):
-    """Возвращает (text_without_tag, keyboard_or_none) при наличии тега подтверждения."""
-    match = re.search(r'\[APPROVAL_REQUIRED:(\d+)\]', text)
+    """Возвращает (text_without_tag, approval_ids, batch_id) при наличии тега подтверждения."""
+    match = re.search(r'\[APPROVAL_REQUIRED:([\d,]+)(?:;BATCH:([A-Za-z0-9_-]+))?\]', text)
     if not match:
-        return text, None
+        return text, [], None
 
-    try:
-        action_id = int(match.group(1))
-    except ValueError:
-        return text, None
+    action_ids = []
+    for raw_id in match.group(1).split(","):
+        raw_id = raw_id.strip()
+        if not raw_id:
+            continue
+        try:
+            action_ids.append(int(raw_id))
+        except ValueError:
+            continue
 
-    keyboard = get_confirmation_keyboard(action_id)
     clean_text = text.replace(match.group(0), "").strip()
-    clean_text += "\n\n❓ <b>Требуется подтверждение:</b>"
-    return clean_text, keyboard
+    return clean_text, action_ids, match.group(2)
 
 
 async def _agent_wakeup_job(context: str, job_id: str):
@@ -93,8 +97,29 @@ async def _agent_wakeup_job(context: str, job_id: str):
         
         # 4. Отправляем ответ (если agent.run сам не отправляет, зависит от реализации)
         # В вашей архитектуре agent.run возвращает строку, отправляем её:
-        final_text, keyboard = _extract_approval(response)
-        await safe_send_message(bot, user_id, final_text, reply_markup=keyboard)
+        final_text, approval_ids, batch_id = _extract_approval(response)
+        await safe_send_message(bot, user_id, final_text)
+
+        if approval_ids:
+            pending_actions_repo = container.pending_actions_repo
+            system_state_repo = container.system_state_repo
+            first_id = approval_ids[0]
+            remaining_ids = approval_ids[1:]
+            action = await pending_actions_repo.get_action(first_id)
+            preview = action.preview_text if action else "Черновик создан."
+            approval_text = f"{preview}\n\n❓ <b>Требуется подтверждение:</b>"
+            await safe_send_message(
+                bot,
+                user_id,
+                approval_text,
+                reply_markup=get_confirmation_keyboard(first_id),
+            )
+
+            if batch_id and remaining_ids:
+                await system_state_repo.set_state(
+                    f"approval_queue:{batch_id}",
+                    json.dumps(remaining_ids, ensure_ascii=False),
+                )
         
         logger.info(f"⏰ Agent woke up for: {context}")
         

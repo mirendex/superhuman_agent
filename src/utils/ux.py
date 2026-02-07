@@ -1,4 +1,5 @@
 import asyncio
+import json
 from loguru import logger
 from aiogram import Bot
 from aiogram.types import Message
@@ -97,14 +98,25 @@ async def continue_in_same_message(message: Message, base_text: str, system_prom
         # Обработка тегов подтверждения в цепочке действий
         parsed = AgentResponseProcessor.parse_approval_tag(response)
         keyboard = None
+        final_text = f"{base_text}\n\n{parsed.response}"
 
-        if parsed.approval_action_id is not None:
-            keyboard = get_confirmation_keyboard(parsed.approval_action_id)
-            response = parsed.response
+        if parsed.approval_action_ids:
+            pending_actions_repo = container.pending_actions_repo
+            system_state_repo = container.system_state_repo
+            first_id = parsed.approval_action_ids[0]
+            remaining_ids = parsed.approval_action_ids[1:]
+            action = await pending_actions_repo.get_action(first_id)
+            preview = action.preview_text if action else "Черновик создан."
+            final_text = f"{base_text}\n\n{preview}\n\n❓ <b>Требуется подтверждение:</b>"
+            keyboard = get_confirmation_keyboard(first_id)
+
+            if parsed.approval_batch_id and remaining_ids:
+                await system_state_repo.set_state(
+                    f"approval_queue:{parsed.approval_batch_id}",
+                    json.dumps(remaining_ids, ensure_ascii=False),
+                )
 
         # 3. Финальное обновление сообщения
-        final_text = f"{base_text}\n\n{response}"
-        
         # Используем parse_mode=None если есть ошибки форматирования
         try:
             await message.edit_text(final_text, parse_mode="HTML", reply_markup=keyboard)

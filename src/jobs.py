@@ -12,16 +12,23 @@ from src.utils.formatting import safe_send_message
 from src.keyboards import get_confirmation_keyboard
 
 def _extract_approval(text: str):
-    """Возвращает (text_without_tag, keyboard_or_none) при наличии тега подтверждения."""
-    match = re.search(r'\[APPROVAL_REQUIRED:(\d+)\]', text)
+    """Возвращает (text_without_tag, approval_ids, batch_id) при наличии тега подтверждения."""
+    match = re.search(r'\[APPROVAL_REQUIRED:([\d,]+)(?:;BATCH:([A-Za-z0-9_-]+))?\]', text)
     if not match:
-        return text, None
+        return text, [], None
 
-    action_id = int(match.group(1))
-    keyboard = get_confirmation_keyboard(action_id)
+    action_ids = []
+    for raw_id in match.group(1).split(","):
+        raw_id = raw_id.strip()
+        if not raw_id:
+            continue
+        try:
+            action_ids.append(int(raw_id))
+        except ValueError:
+            continue
+
     clean_text = text.replace(match.group(0), "").strip()
-    clean_text += "\n\n❓ <b>Требуется подтверждение:</b>"
-    return clean_text, keyboard
+    return clean_text, action_ids, match.group(2)
 
 async def evening_daily_review():
     """Умный вечерний цикл."""
@@ -98,10 +105,30 @@ async def evening_daily_review():
         )
         
         response = await agent.run(prompt)
-        final_text, keyboard = _extract_approval(
+        final_text, approval_ids, batch_id = _extract_approval(
             f"🌙 <b>Вечерний Штаб</b>\n\n{response}"
         )
-        await safe_send_message(bot, user_id, final_text, reply_markup=keyboard)
+        await safe_send_message(bot, user_id, final_text)
+        if approval_ids:
+            pending_actions_repo = container.pending_actions_repo
+            system_state_repo = container.system_state_repo
+            first_id = approval_ids[0]
+            remaining_ids = approval_ids[1:]
+            action = await pending_actions_repo.get_action(first_id)
+            preview = action.preview_text if action else "Черновик создан."
+            approval_text = f"{preview}\n\n❓ <b>Требуется подтверждение:</b>"
+            await safe_send_message(
+                bot,
+                user_id,
+                approval_text,
+                reply_markup=get_confirmation_keyboard(first_id),
+            )
+
+            if batch_id and remaining_ids:
+                await system_state_repo.set_state(
+                    f"approval_queue:{batch_id}",
+                    json.dumps(remaining_ids, ensure_ascii=False),
+                )
         
     except Exception as e:
         logger.error(f"Ошибка в evening_daily_review: {e}")
@@ -117,10 +144,30 @@ async def weekly_review_job():
 
         prompt = get_prompt("strategist.weekly_review_system_event")
         response = await agent.run(prompt)
-        final_text, keyboard = _extract_approval(
+        final_text, approval_ids, batch_id = _extract_approval(
             f"📊 <b>Итоги недели</b>\n\n{response}"
         )
-        await safe_send_message(bot, user_id, final_text, reply_markup=keyboard)
+        await safe_send_message(bot, user_id, final_text)
+        if approval_ids:
+            pending_actions_repo = container.pending_actions_repo
+            system_state_repo = container.system_state_repo
+            first_id = approval_ids[0]
+            remaining_ids = approval_ids[1:]
+            action = await pending_actions_repo.get_action(first_id)
+            preview = action.preview_text if action else "Черновик создан."
+            approval_text = f"{preview}\n\n❓ <b>Требуется подтверждение:</b>"
+            await safe_send_message(
+                bot,
+                user_id,
+                approval_text,
+                reply_markup=get_confirmation_keyboard(first_id),
+            )
+
+            if batch_id and remaining_ids:
+                await system_state_repo.set_state(
+                    f"approval_queue:{batch_id}",
+                    json.dumps(remaining_ids, ensure_ascii=False),
+                )
     except Exception as e:
         logger.error(f"Ошибка в weekly_review_job: {e}")
 
@@ -193,15 +240,34 @@ async def monthly_review_job():
             f"КОНТЕКСТ ДАННЫХ:\n{prompt_context}"
         )
 
-        final_text, keyboard = _extract_approval(
+        final_text, approval_ids, batch_id = _extract_approval(
             f"🗓 <b>Стратегический отчет за месяц</b>\n\n{response}"
         )
         await safe_send_message(
             bot,
             user_id,
             final_text,
-            reply_markup=keyboard
         )
+        if approval_ids:
+            pending_actions_repo = container.pending_actions_repo
+            system_state_repo = container.system_state_repo
+            first_id = approval_ids[0]
+            remaining_ids = approval_ids[1:]
+            action = await pending_actions_repo.get_action(first_id)
+            preview = action.preview_text if action else "Черновик создан."
+            approval_text = f"{preview}\n\n❓ <b>Требуется подтверждение:</b>"
+            await safe_send_message(
+                bot,
+                user_id,
+                approval_text,
+                reply_markup=get_confirmation_keyboard(first_id),
+            )
+
+            if batch_id and remaining_ids:
+                await system_state_repo.set_state(
+                    f"approval_queue:{batch_id}",
+                    json.dumps(remaining_ids, ensure_ascii=False),
+                )
 
     except Exception as e:
         logger.error(f"Monthly review failed: {e}")

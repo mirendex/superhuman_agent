@@ -236,7 +236,8 @@ class ToolExecutor:
         self,
         tool_name: str,
         args: Dict[str, Any],
-        bypass_safety: bool = False # Флаг для выполнения подтвержденных действий
+        bypass_safety: bool = False, # Флаг для выполнения подтвержденных действий
+        batch_id: str | None = None,
     ) -> ToolExecutionResult:
         """
         Выполняет инструмент по имени.
@@ -283,7 +284,8 @@ class ToolExecutor:
                     user_id=container.user_id,
                     tool_name=tool_name,
                     args=args,
-                    preview=str(preview_text)
+                    preview=str(preview_text),
+                    batch_id=batch_id,
                 )
 
                 # 3. Возвращаем результат, требующий подтверждения
@@ -310,3 +312,7 @@ class ToolExecutor:
         except Exception as e:
             logger.error(f"Tool Execution Error ({tool_name}): {e}")
             return ToolExecutionResult(result=f"Error executing {tool_name}: {e}")
+
+    @staticmethod
+    def is_sensitive_tool(tool_name: str) -> bool:
+        return tool_name in SENSITIVE_TOOLS

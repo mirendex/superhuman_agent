@@ -75,6 +75,7 @@ class PendingAction(Base):
     __tablename__ = "pending_actions"
     id = Column(Integer, primary_key=True)
     user_id = Column(String)
+    batch_id = Column(String, nullable=True)
     tool_name = Column(String)
     tool_args_json = Column(Text)
     preview_text = Column(Text)

@@ -7,6 +7,7 @@ import json
 import asyncio
 
 from src.utils.logger import logger
+from sqlalchemy import text
 from typing import List, Optional, Dict, Any, Callable
 
 from src.database.core import create_engine_and_session, init_db
@@ -127,6 +128,7 @@ class AgentMemory:
     async def _init_db(self):
         """Инициализация таблиц БД."""
         await init_db(self._engine)
+        await self._ensure_pending_actions_batch_id()
         await self._init_defaults()
 
         if self.facts_repo is None:
@@ -142,6 +144,14 @@ class AgentMemory:
         """Инициализация значений по умолчанию."""
         await self.profile_repo.ensure_default_profile()
         await self.system_state_repo.ensure_state("planning_phase", "IDLE")
+
+    async def _ensure_pending_actions_batch_id(self) -> None:
+        """Ленивое обновление схемы для pending_actions.batch_id (без миграций)."""
+        async with self._engine.begin() as conn:
+            result = await conn.execute(text("PRAGMA table_info(pending_actions)"))
+            columns = [row[1] for row in result.fetchall()]
+            if "batch_id" not in columns:
+                await conn.execute(text("ALTER TABLE pending_actions ADD COLUMN batch_id VARCHAR"))
 
     # --- VECTOR UTILS ---
     async def _get_embedding(self, text: str, use_cache: bool = True) -> List[float]:

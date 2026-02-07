@@ -8,6 +8,7 @@ from typing import Optional
 class PendingActionData:
     id: int
     user_id: str
+    batch_id: str | None
     tool_name: str
     tool_args: dict
     preview_text: str

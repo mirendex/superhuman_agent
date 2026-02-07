@@ -1,4 +1,5 @@
 import asyncio
+import json
 from loguru import logger
 from aiogram import Router, F
 from aiogram.types import Message
@@ -30,15 +31,28 @@ async def handle_text(message: Message):
         )
 
         keyboard = None
-        if result.approval_action_id is not None:
-            keyboard = get_confirmation_keyboard(result.approval_action_id)
+        response_text = result.response
+
+        if result.approval_action_ids:
+            first_id = result.approval_action_ids[0]
+            remaining_ids = result.approval_action_ids[1:]
+            action = await container.pending_actions_repo.get_action(first_id)
+            preview = action.preview_text if action else "Черновик создан."
+            response_text = f"{preview}\n\n❓ <b>Требуется подтверждение:</b>"
+            keyboard = get_confirmation_keyboard(first_id)
+
+            if result.approval_batch_id and remaining_ids:
+                await system_state_repo.set_state(
+                    f"approval_queue:{result.approval_batch_id}",
+                    json.dumps(remaining_ids, ensure_ascii=False),
+                )
         elif result.planning_phase:
             show_approve = result.planning_phase != "PHASE_0_INTERVIEW"
             keyboard = get_planning_keyboard(show_approve=show_approve)
 
-        edited = await progress.finish_with_response(result.response, reply_markup=keyboard)
+        edited = await progress.finish_with_response(response_text, reply_markup=keyboard)
         if not edited:
-            await safe_reply(message, result.response, reply_markup=keyboard)
+            await safe_reply(message, response_text, reply_markup=keyboard)
 
         asyncio.create_task(agent.schedule_background_compression())
 
