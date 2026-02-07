@@ -7,7 +7,7 @@ from aiogram.exceptions import TelegramBadRequest
 
 from src.infrastructure.container import get_container
 from src.keyboards import get_confirmation_keyboard
-from src.agents.core_agent import LifeOSAgent
+from src.utils.formatting import TelegramFormatter
 from src.services.agent_response_processor import AgentResponseProcessor
 
 async def keep_typing(chat_id: int, bot: Bot):
@@ -122,7 +122,7 @@ async def continue_in_same_message(message: Message, base_text: str, system_prom
             await message.edit_text(final_text, parse_mode="HTML", reply_markup=keyboard)
         except TelegramBadRequest:
             # Fallback на plain text если HTML сломался
-            clean_text = LifeOSAgent.strip_html(final_text)
+            clean_text = TelegramFormatter.strip_html(final_text)
             await message.edit_text(clean_text, parse_mode=None, reply_markup=keyboard)
         
         # Фоновое сжатие

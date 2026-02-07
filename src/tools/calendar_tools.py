@@ -513,36 +513,64 @@ class GoogleCalendarManager:
                     changes.append(f"📝 Название: {event_summary} -> {data.summary}")
                 else:
                     changes.append(f"📝 Событие: {event_summary}")
-                if data.start_time:
-                    old_start_raw = current_event.get('start', {}).get('dateTime', current_event.get('start', {}).get('date', '???'))
-                    try:
-                        old_start_dt = pendulum.parse(old_start_raw).in_timezone(self.user_tz)
-                        old_start_str = old_start_dt.format("DD.MM HH:mm")
-                    except Exception:
-                        old_start_str = str(old_start_raw)
 
+                old_start_raw = current_event.get('start', {}).get('dateTime', current_event.get('start', {}).get('date', '???'))
+                old_end_raw = current_event.get('end', {}).get('dateTime', current_event.get('end', {}).get('date', '???'))
+                old_start_dt = None
+                old_end_dt = None
+                try:
+                    old_start_dt = pendulum.parse(old_start_raw).in_timezone(self.user_tz)
+                except Exception:
+                    pass
+                try:
+                    old_end_dt = pendulum.parse(old_end_raw).in_timezone(self.user_tz)
+                except Exception:
+                    pass
+
+                new_start_dt = old_start_dt
+                if data.start_time:
                     try:
                         new_start_dt = self._parse_user_datetime(data.start_time)
-                        new_start_str = new_start_dt.format("DD.MM HH:mm")
                     except Exception:
-                        new_start_str = data.start_time
+                        new_start_dt = old_start_dt
 
+                old_start_str = old_start_dt.format("DD.MM HH:mm") if old_start_dt else str(old_start_raw)
+                new_start_str = new_start_dt.format("DD.MM HH:mm") if new_start_dt else str(old_start_raw)
+
+                if data.start_time and old_start_str != new_start_str:
                     changes.append(f"⏰ Время: {old_start_str} -> {new_start_str}")
-                if data.end_time and not data.start_time:
-                    old_end_raw = current_event.get('end', {}).get('dateTime', current_event.get('end', {}).get('date', '???'))
-                    try:
-                        old_end_dt = pendulum.parse(old_end_raw).in_timezone(self.user_tz)
-                        old_end_str = old_end_dt.format("DD.MM HH:mm")
-                    except Exception:
-                        old_end_str = str(old_end_raw)
 
+                old_duration = None
+                if old_start_dt and old_end_dt:
+                    old_duration = old_end_dt.diff(old_start_dt).in_minutes()
+
+                new_end_dt = old_end_dt
+                if data.end_time:
                     try:
                         new_end_dt = self._parse_user_datetime(data.end_time)
-                        new_end_str = new_end_dt.format("DD.MM HH:mm")
                     except Exception:
-                        new_end_str = data.end_time
+                        new_end_dt = old_end_dt
+                elif data.duration_minutes is not None and (new_start_dt or old_start_dt):
+                    base_start = new_start_dt or old_start_dt
+                    if base_start:
+                        new_end_dt = base_start.add(minutes=data.duration_minutes)
+                elif data.start_time and old_duration is not None and new_start_dt:
+                    new_end_dt = new_start_dt.add(minutes=old_duration)
 
+                old_end_str = old_end_dt.format("DD.MM HH:mm") if old_end_dt else str(old_end_raw)
+                new_end_str = new_end_dt.format("DD.MM HH:mm") if new_end_dt else str(old_end_raw)
+
+                if new_end_dt and old_end_dt and old_end_str != new_end_str:
                     changes.append(f"⏰ Конец: {old_end_str} -> {new_end_str}")
+                if data.duration_minutes is not None and old_duration is not None and old_duration != data.duration_minutes:
+                    changes.append(f"⏱ Длительность: {old_duration} мин -> {data.duration_minutes} мин")
+
+                if data.color_category:
+                    changes.append(f"🎨 Категория -> {data.color_category}")
+
+                if len(changes) == 1:
+                    changes.append("ℹ️ Изменений не обнаружено")
+
                 return f"✏️ <b>Редактирование события</b>\n" + "\n".join(changes)
 
             patch_body = {}
