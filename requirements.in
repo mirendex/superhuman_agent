@@ -11,6 +11,8 @@ aiogram>=3.3.0
 google-api-python-client
 google-auth-httplib2
 google-auth-oauthlib
+httplib2>=0.31.2
+pyparsing>=3.3.2
 
 # --- Database & Memory ---
 sqlalchemy>=2.0.0
