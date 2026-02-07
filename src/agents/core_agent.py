@@ -491,7 +491,8 @@ class LifeOSAgent:
 
                     # --- NEW: HANDLE CONFIRMATION REQUEST ---
                     if exec_result.requires_approval:
-                        approval_ids.append(exec_result.approval_id)
+                        if exec_result.approval_id not in approval_ids:
+                            approval_ids.append(exec_result.approval_id)
                         continue
 
                     res = exec_result.result

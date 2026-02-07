@@ -280,6 +280,19 @@ class ToolExecutor:
 
                 # 2. Сохраняем в БД через Container -> Memory
                 container = get_container()
+                duplicate_id = await container.pending_actions_repo.find_duplicate_action(
+                    user_id=container.user_id,
+                    tool_name=tool_name,
+                    args=args,
+                    batch_id=batch_id,
+                )
+                if duplicate_id:
+                    return ToolExecutionResult(
+                        result=f"Action Drafted. ID: {duplicate_id}",
+                        requires_approval=True,
+                        approval_id=duplicate_id,
+                    )
+
                 action_id = await container.pending_actions_repo.save_action(
                     user_id=container.user_id,
                     tool_name=tool_name,

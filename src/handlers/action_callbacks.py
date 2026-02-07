@@ -115,6 +115,8 @@ async def handle_action_confirm(
                 r"✏️\s*<b>Редактирование события</b>\n.*?(?=\n\n|\Z)",
                 r"🗑️\s*<b>Удаление события</b>\n.*?(?=\n\n|\Z)",
                 r"📅\s*<b>Черновик события</b>\n.*?(?=\n\n|\Z)",
+                r"📝\s*<b>Черновик задачи</b>\n.*?(?=\n\n|\Z)",
+                r"✏️\s*<b>Обновление задачи</b>\n.*?(?=\n\n|\Z)",
             ]
             cleaned_block = cleaned_html
             for pattern in draft_patterns:
@@ -199,6 +201,12 @@ async def handle_action_cancel(
     container = get_container()
     pending_actions_repo = container.pending_actions_repo
 
+    # Убираем кнопки, чтобы избежать повторных нажатий
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+
     action_id = callback_data.action_id
 
     pending_action = await load_pending_action(pending_actions_repo, action_id)
@@ -223,6 +231,8 @@ async def handle_action_cancel(
             r"✏️\s*<b>Редактирование события</b>\n.*?(?=\n\n❓|\Z)",
             r"🗑️\s*<b>Удаление события</b>\n.*?(?=\n\n❓|\Z)",
             r"📅\s*<b>Черновик события</b>\n.*?(?=\n\n❓|\Z)",
+            r"📝\s*<b>Черновик задачи</b>\n.*?(?=\n\n❓|\Z)",
+            r"✏️\s*<b>Обновление задачи</b>\n.*?(?=\n\n❓|\Z)",
         ]
         cleaned_html = current_html
         for pattern in draft_patterns:

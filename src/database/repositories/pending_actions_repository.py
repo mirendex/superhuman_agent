@@ -54,6 +54,30 @@ class PendingActionsRepository(BaseRepository):
             result = await s.execute(select(PendingAction).filter_by(batch_id=batch_id))
             return len(result.scalars().all())
 
+    async def find_duplicate_action(
+        self,
+        user_id: str,
+        tool_name: str,
+        args: dict,
+        batch_id: str | None = None,
+    ) -> Optional[int]:
+        async with self._session() as s:
+            query = select(PendingAction).filter_by(user_id=str(user_id), tool_name=tool_name)
+            if batch_id is not None:
+                query = query.filter_by(batch_id=batch_id)
+            result = await s.execute(query)
+            actions = result.scalars().all()
+
+            for action in actions:
+                try:
+                    existing_args = json.loads(action.tool_args_json)
+                except json.JSONDecodeError:
+                    continue
+                if existing_args == args:
+                    return action.id
+
+        return None
+
     async def delete_action(self, action_id: int) -> None:
         async with self._session() as s:
             await s.execute(delete(PendingAction).filter_by(id=action_id))
