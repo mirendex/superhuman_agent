@@ -11,7 +11,8 @@ from src.infrastructure.telemetry import logger, trace_span
 from src.infrastructure.security import SecurityGuardrails
 from src.infrastructure.container import get_container, ServiceContainer
 from src.prompts import get_prompt
-from src.tools.calendar_tools import GoogleCalendarManager
+from src.tools.calendar_tools import GoogleCalendarManager, GoogleTasksManager
+from src.tools.health_tools import GoogleFitManager
 from src.tools.executor import ToolExecutor
 from src.tools.definitions import get_tools_for_intent, IDLE_TOOLS
 from src.utils.html_cleaner import sanitize_html
@@ -335,6 +336,36 @@ class LifeOSAgent:
             await self.system_state_repo.set_state("planning_phase", "IDLE")
             deleted_count = await self.facts_repo.delete_planning_artifacts()
             return f"❌ Создание стратегии отменено. Все временные данные удалены ({deleted_count}). Календарь не затронут."
+
+        if user_text.strip() == "/full_reset":
+            await self._container.ensure_db_initialized()
+
+            await self.messages_repo.clear_history()
+            await self.system_state_repo.reset_all({"planning_phase": "IDLE"})
+
+            deleted_facts = 0
+            if self.facts_repo:
+                deleted_facts = await self.facts_repo.delete_all_except_categories(["strategy_tactics"])
+
+            await self._container.profile_repo.reset_profile()
+            await self.pending_actions_repo.clear_all()
+            await self._container.nutrition_repo.clear_all()
+            await self._container.reviews_repo.clear_all()
+
+            if self._container.has_auth_service():
+                self._container.auth_service.reset_google_connection()
+
+            GoogleCalendarManager.disable_connection()
+            GoogleTasksManager.disable_connection()
+            GoogleFitManager.disable_connection()
+
+            return (
+                "🧹 Полный сброс выполнен.\n"
+                "— Настройки и память очищены\n"
+                "— Google отключён\n"
+                "— Стратегии и глобальные цели сохранены\n"
+                f"(Удалено фактов: {deleted_facts})"
+            )
             
         if user_text.strip() == "/reset":
             await self.messages_repo.clear_history()

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import List, Optional, Tuple, Callable, Any
 
-from sqlalchemy import select, delete
+from sqlalchemy import select, delete, or_
 
 from src.database.models import UserFact
 from src.database.dto import FactDTO
@@ -86,6 +86,29 @@ class FactsRepository(BaseRepository):
         if not fact_ids:
             return 0
         async with self._session() as s:
+            await s.execute(delete(UserFact).where(UserFact.id.in_(fact_ids)))
+            await s.commit()
+
+        await self._vector_store.delete_facts(fact_ids)
+        return len(fact_ids)
+
+    async def delete_all_except_categories(self, keep_categories: List[str]) -> int:
+        keep_categories = keep_categories or []
+        async with self._session() as s:
+            if keep_categories:
+                condition = or_(
+                    UserFact.category.is_(None),
+                    UserFact.category.notin_(keep_categories)
+                )
+                stmt = select(UserFact.id).where(condition)
+            else:
+                stmt = select(UserFact.id)
+
+            result = await s.execute(stmt)
+            fact_ids = [row[0] for row in result.all()]
+            if not fact_ids:
+                return 0
+
             await s.execute(delete(UserFact).where(UserFact.id.in_(fact_ids)))
             await s.commit()
 

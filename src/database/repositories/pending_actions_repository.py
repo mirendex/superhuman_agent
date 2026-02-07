@@ -44,3 +44,9 @@ class PendingActionsRepository(BaseRepository):
         async with self._session() as s:
             await s.execute(delete(PendingAction).filter_by(id=action_id))
             await s.commit()
+
+    async def clear_all(self) -> int:
+        async with self._session() as s:
+            result = await s.execute(delete(PendingAction))
+            await s.commit()
+            return result.rowcount or 0

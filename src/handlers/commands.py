@@ -16,7 +16,8 @@ async def cmd_start(message: Message):
         "<b>Команды:</b>\n"
         "/auth — авторизация Google\n"
         "/authstatus — статус подключения\n"
-        "/reset — сброс контекста\n\n"
+        "/reset — сброс контекста\n"
+        "/full_reset — полный сброс (без удаления стратегий)\n\n"
         "Просто напиши мне что нужно сделать!"
     )
 
@@ -25,6 +26,13 @@ async def cmd_reset(message: Message):
     container = get_container()
     agent = container.core_agent
     response = await agent.run("/reset")
+    await message.answer(response)
+
+@router.message(Command("full_reset"))
+async def cmd_full_reset(message: Message):
+    container = get_container()
+    agent = container.core_agent
+    response = await agent.run("/full_reset")
     await message.answer(response)
 
 @router.message(Command("auth"))

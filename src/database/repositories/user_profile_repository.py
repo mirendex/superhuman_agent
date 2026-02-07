@@ -66,6 +66,19 @@ class UserProfileRepository(BaseRepository):
 
             await s.commit()
 
+    async def reset_profile(self) -> None:
+        async with self._session() as s:
+            result = await s.execute(select(UserProfile))
+            profile = result.scalars().first()
+            if not profile:
+                return
+
+            profile.height = 0
+            profile.weight = 0.0
+            profile.equipment = "[]"
+            profile.preferences = json.dumps({}, ensure_ascii=False)
+            await s.commit()
+
     async def get_preference(self, key: str, default: Any = None) -> Any:
         profile = await self.get(UserProfile)
         if not profile or not profile.preferences:

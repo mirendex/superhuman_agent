@@ -60,3 +60,9 @@ class NutritionRepository(BaseRepository):
                 await s.commit()
                 return data
             return None
+
+    async def clear_all(self) -> int:
+        async with self._session() as s:
+            result = await s.execute(delete(PendingNutritionLog))
+            await s.commit()
+            return result.rowcount or 0

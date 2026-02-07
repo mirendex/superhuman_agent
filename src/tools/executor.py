@@ -89,6 +89,26 @@ SENSITIVE_TOOLS = {
     "update_task"
 }
 
+# Инструменты, требующие подключенного Google
+GOOGLE_TOOLS = {
+    "list_calendar_events",
+    "create_calendar_event",
+    "update_calendar_event",
+    "delete_calendar_event",
+    "batch_update_schedule",
+    "shift_day_schedule",
+    "find_calendar_slots",
+    "get_calendar_density",
+    "list_tasks",
+    "create_task",
+    "update_task",
+    "delete_task",
+    "complete_task",
+    "list_task_lists",
+    "get_health_data",
+    "log_nutrition",
+}
+
 class ToolExecutionResult:
     """Результат выполнения инструмента."""
     
@@ -234,6 +254,21 @@ class ToolExecutor:
         if tool_name not in self._tools:
             logger.warning(f"Unknown tool requested: {tool_name}")
             return ToolExecutionResult(result=f"Unknown Tool: {tool_name}")
+
+        # --- GOOGLE AUTH CHECK ---
+        if tool_name in GOOGLE_TOOLS:
+            container = get_container()
+            if container.has_auth_service() and container.auth_service.needs_authorization():
+                if container.auth_service.has_pending_auth():
+                    return ToolExecutionResult(
+                        result=(
+                            "🔴 Google не подключен. Заверши авторизацию: "
+                            "отправь код командой /authcode КОД."
+                        )
+                    )
+                return ToolExecutionResult(
+                    result="🔴 Google не подключен. Используй /auth для подключения."
+                )
 
         # --- HUMAN-IN-THE-LOOP INTERCEPTION ---
         if tool_name in SENSITIVE_TOOLS and not bypass_safety:

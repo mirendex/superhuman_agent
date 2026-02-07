@@ -132,19 +132,40 @@ class GoogleCalendarManager:
             cls._instance._initialized = False
         return cls._instance
 
+    @classmethod
+    def reset_instance(cls) -> None:
+        cls._instance = None
+
+    @classmethod
+    def disable_connection(cls) -> None:
+        if cls._instance is None:
+            return
+        cls._instance.creds = None
+        cls._instance.service = MagicMock()
+
     def __init__(self):
         if self._initialized:
+            self._refresh_credentials()
             return
             
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
+        self._refresh_credentials()
+            
+        self._initialized = True
+
+    def _refresh_credentials(self) -> None:
         self.creds = GoogleAuthService.get_credentials()
-        
+
         if self.creds:
             self.service = build('calendar', 'v3', credentials=self.creds)
         else:
             self.service = MagicMock()  # Режим для тестов/CI без токенов
-            
-        self._initialized = True
+
+    def _auth_required_message(self) -> str | None:
+        self._refresh_credentials()
+        if not self.creds:
+            return "🔴 Google не подключен. Используй /auth для подключения."
+        return None
 
     async def _execute_async(self, request):
         """Выполняет синхронный Google API запрос в executor, не блокируя event loop."""
@@ -170,6 +191,9 @@ class GoogleCalendarManager:
     # --- 1. СПИСОК СОБЫТИЙ (С УМНЫМ ФОРМАТИРОВАНИЕМ) ---
     async def list_events(self, date_str: str, days: int = 1) -> str:
         try:
+            auth_msg = self._auth_required_message()
+            if auth_msg:
+                return auth_msg
             now = pendulum.now(tz=self.user_tz)
             target_start = pendulum.parse(date_str, tz=self.user_tz).start_of('day')
             fetch_start = target_start.subtract(hours=24)
@@ -264,6 +288,9 @@ class GoogleCalendarManager:
             max_events: Максимум событий (обрезает остальные)
         """
         try:
+            auth_msg = self._auth_required_message()
+            if auth_msg:
+                return auth_msg
             start = pendulum.parse(date, tz=self.user_tz).start_of('day')
             end = start.add(days=days).end_of('day')
             events = await self._get_raw_events(start, end)
@@ -726,19 +753,34 @@ class GoogleTasksManager:
             cls._instance._initialized = False
         return cls._instance
 
+    @classmethod
+    def reset_instance(cls) -> None:
+        cls._instance = None
+
+    @classmethod
+    def disable_connection(cls) -> None:
+        if cls._instance is None:
+            return
+        cls._instance.creds = None
+        cls._instance.service = MagicMock()
+
     def __init__(self):
         if self._initialized:
+            self._refresh_credentials()
             return
             
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
+        self._refresh_credentials()
+            
+        self._initialized = True
+
+    def _refresh_credentials(self) -> None:
         self.creds = GoogleAuthService.get_credentials()
-        
+
         if self.creds:
             self.service = build('tasks', 'v1', credentials=self.creds)
         else:
             self.service = MagicMock()
-            
-        self._initialized = True
 
     async def _execute_async(self, request):
         loop = asyncio.get_running_loop()

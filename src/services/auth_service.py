@@ -18,3 +18,6 @@ class AuthService:
 
     def invalidate_credentials(self) -> None:
         GoogleAuthService.invalidate_credentials()
+
+    def reset_google_connection(self) -> None:
+        GoogleAuthService.reset_auth()

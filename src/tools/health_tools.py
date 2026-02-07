@@ -40,21 +40,36 @@ class GoogleFitManager:
             cls._instance._initialized = False
         return cls._instance
 
+    @classmethod
+    def reset_instance(cls) -> None:
+        cls._instance = None
+
+    @classmethod
+    def disable_connection(cls) -> None:
+        if cls._instance is None:
+            return
+        cls._instance.creds = None
+        cls._instance.service = MagicMock()
+
     def __init__(self):
         if self._initialized:
+            self._refresh_credentials()
             return
             
         # Таймзона важна для корректного отображения времени
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
+        self._refresh_credentials()
+            
+        self._initialized = True
+
+    def _refresh_credentials(self) -> None:
         self.creds = GoogleAuthService.get_credentials()
-        
+
         # Если авторизация удалась — строим сервис, если нет — создаем "пустышку" (Mock)
         if self.creds:
             self.service = build('fitness', 'v1', credentials=self.creds)
         else:
             self.service = MagicMock()  # CI/CD режим
-            
-        self._initialized = True
 
     async def _execute_async(self, request):
         """Выполняет синхронный Google API запрос в executor, не блокируя event loop."""

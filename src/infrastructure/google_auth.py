@@ -90,6 +90,14 @@ class GoogleAuthService:
         """
         cls._creds = None
         logger.info("🔄 Google credentials cache invalidated")
+
+    @classmethod
+    def reset_auth(cls) -> None:
+        """Полностью сбрасывает авторизацию и удаляет локальный токен."""
+        cls._creds = None
+        cls._pending_flow = None
+        cls._remove_token_file()
+        logger.info("🧹 Google auth reset (token removed)")
     
     @classmethod
     def _authenticate(cls, scopes: List[str], _retry_count: int = 0) -> Optional[Credentials]:

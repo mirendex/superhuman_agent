@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import List
 
-from sqlalchemy import select
+from sqlalchemy import select, delete
 
 from src.database.models import WeeklyReviewLog
 from src.database.dto import WeeklyReviewDTO
@@ -55,3 +55,9 @@ class ReviewsRepository(BaseRepository):
             )
             for r in reviews
         ]
+
+    async def clear_all(self) -> int:
+        async with self._session() as s:
+            result = await s.execute(delete(WeeklyReviewLog))
+            await s.commit()
+            return result.rowcount or 0
