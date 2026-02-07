@@ -74,7 +74,10 @@ class StrategistAgent:
             default_headers={"HTTP-Referer": "https://github.com/LifeOS", "X-Title": "LifeOS Strategist"}
         )
         self._container = container or get_container()
-        self.health_critic = HealthCoachAgent()
+        try:
+            self.health_critic = self._container.health_coach
+        except Exception:
+            self.health_critic = HealthCoachAgent()
 
     @property
     def memory(self):

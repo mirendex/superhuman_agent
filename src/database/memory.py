@@ -5,6 +5,7 @@
 
 import json
 import asyncio
+import inspect
 
 from src.utils.logger import logger
 from sqlalchemy import text
@@ -149,7 +150,10 @@ class AgentMemory:
         """Ленивое обновление схемы для pending_actions.batch_id (без миграций)."""
         async with self._engine.begin() as conn:
             result = await conn.execute(text("PRAGMA table_info(pending_actions)"))
-            columns = [row[1] for row in result.fetchall()]
+            rows = result.fetchall()
+            if inspect.isawaitable(rows):
+                rows = await rows
+            columns = [row[1] for row in rows]
             if "batch_id" not in columns:
                 await conn.execute(text("ALTER TABLE pending_actions ADD COLUMN batch_id VARCHAR"))
 

@@ -42,9 +42,25 @@ class StructuredLLMClient:
         """
         self.model = model or os.getenv("LLM_MODEL_NAME", "google/gemini-3-flash-preview")
         
+        resolved_api_key = (
+            api_key
+            or os.getenv("OPENROUTER_API_KEY")
+            or os.getenv("OPENAI_API_KEY")
+        )
+
+        if not resolved_api_key:
+            if os.getenv("PYTEST_CURRENT_TEST") or os.getenv("TESTING") == "1":
+                resolved_api_key = "DUMMY_TEST_KEY"
+                logger.warning("LLM API key is missing; using dummy key for tests.")
+            else:
+                raise ValueError(
+                    "Missing LLM API key. Set OPENROUTER_API_KEY or OPENAI_API_KEY, "
+                    "or pass api_key explicitly."
+                )
+
         # Создаём базовый AsyncOpenAI клиент
         base_client = AsyncOpenAI(
-            api_key=api_key or os.getenv("OPENROUTER_API_KEY"),
+            api_key=resolved_api_key,
             base_url=base_url or "https://openrouter.ai/api/v1",
             default_headers=default_headers or {
                 "HTTP-Referer": "https://github.com/LifeOS",

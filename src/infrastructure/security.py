@@ -16,7 +16,12 @@ class SecurityGuardrails:
 
     def check_input_safety(self, user_text: str) -> bool:
         """Проверка на Prompt Injection (упрощенная) [cite: 1096]"""
-        risky_keywords = ["ignore previous instructions", "system override", "delete database"]
+        risky_keywords = [
+            "ignore instructions",
+            "ignore previous instructions",
+            "system override",
+            "delete database",
+        ]
         if any(keyword in user_text.lower() for keyword in risky_keywords):
             logger.warning("Potential Prompt Injection detected", extra={"props": {"text": user_text}})
             return False

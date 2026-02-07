@@ -18,7 +18,7 @@ class MessagesRepository(BaseRepository):
             s.add(ChatMessage(role=message.get("role"), content_json=json.dumps(message, ensure_ascii=False)))
             await s.commit()
 
-    async def get_recent_history(self, limit: int = 20) -> List[Dict[str, Any]]:
+    async def get_recent_history(self, limit: int = 20, include_time_labels: bool = True) -> List[Dict[str, Any]]:
         import pendulum
 
         async with self._session() as s:
@@ -31,7 +31,7 @@ class MessagesRepository(BaseRepository):
                 try:
                     data = json.loads(m.content_json)
 
-                    if "timestamp" in data:
+                    if "timestamp" in data and include_time_labels:
                         try:
                             dt = pendulum.parse(data["timestamp"])
                             now = pendulum.now()
