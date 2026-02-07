@@ -233,6 +233,10 @@ class ServiceContainer:
             raise RuntimeError("PendingActionsRepository not registered.")
         return self._pending_actions_repo
 
+    @pending_actions_repo.setter
+    def pending_actions_repo(self, repo: "PendingActionsRepository") -> None:
+        self._pending_actions_repo = repo
+
     @property
     def goals_repo(self) -> "GoalsRepository":
         if self._goals_repo is None:
@@ -285,6 +289,10 @@ class ServiceContainer:
         if self._auth_service is None:
             raise RuntimeError("AuthService not registered. Call container.register_auth_service() first.")
         return self._auth_service
+
+    @auth_service.setter
+    def auth_service(self, service: "AuthService") -> None:
+        self._auth_service = service
     
     @property
     def user_id(self) -> str:
@@ -292,6 +300,10 @@ class ServiceContainer:
         if self._user_id is None:
             raise RuntimeError("User not registered. Call container.register_user() first.")
         return self._user_id
+
+    @user_id.setter
+    def user_id(self, user_id: str) -> None:
+        self._user_id = user_id
     
     @property
     def user_tz(self) -> str:

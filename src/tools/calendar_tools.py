@@ -148,7 +148,7 @@ class GoogleCalendarManager:
             self._refresh_credentials()
             return
             
-        self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
+        self.user_tz = os.getenv("USER_TIMEZONE", "UTC")
         self._refresh_credentials()
             
         self._initialized = True
@@ -254,7 +254,11 @@ class GoogleCalendarManager:
                     elif "дорог" in lower_sum or "транспорт" in lower_sum: icon = "🚗"
                     elif "english" in lower_sum or "англ" in lower_sum: icon = "🇬🇧"
                     
-                    if end_dt < now:
+                    if start_dt.date() != now.date():
+                        status_icon = "🕒"
+                        state_mark = ""
+                        time_str = f"{start_dt.format('HH:mm')}-{end_dt.format('HH:mm')}"
+                    elif end_dt < now:
                         status_icon = "✅"
                         state_mark = "[ЗАВЕРШЕНО]"
                         time_str = f"~{start_dt.format('HH:mm')}-{end_dt.format('HH:mm')}~"
@@ -390,8 +394,9 @@ class GoogleCalendarManager:
                     current_pointer = end_blk.add(minutes=MANDATORY_BUFFER)
 
             final_gap = day_end.diff(current_pointer).in_minutes()
-            if final_gap >= (data.duration_minutes + MANDATORY_BUFFER) and is_in_part(current_pointer):
-                available_slots.append(f"{current_pointer.format('HH:mm')} - ...")
+            if final_gap >= data.duration_minutes and is_in_part(current_pointer):
+                slot_end = current_pointer.add(minutes=data.duration_minutes)
+                available_slots.append(f"{current_pointer.format('HH:mm')} - {slot_end.format('HH:mm')}")
 
             if not available_slots:
                 return f"❌ Нет места на {data.date}."

@@ -21,10 +21,16 @@ class OpenAIEmbeddingService(EmbeddingProtocol):
         model: str = "text-embedding-3-small",
         cache_max_size: int = 100,
     ) -> None:
-        self._client = client or AsyncOpenAI(
-            api_key=os.getenv("OPENROUTER_API_KEY"),
-            base_url="https://openrouter.ai/api/v1",
-        )
+        api_key = os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY")
+        if client is not None:
+            self._client = client
+        elif api_key:
+            self._client = AsyncOpenAI(
+                api_key=api_key,
+                base_url="https://openrouter.ai/api/v1",
+            )
+        else:
+            self._client = None
         self._model = model
         self._cache_max_size = cache_max_size
         self._cache: Dict[str, List[float]] = {}
@@ -32,6 +38,9 @@ class OpenAIEmbeddingService(EmbeddingProtocol):
     async def get_embedding(self, text: str, use_cache: bool = True) -> List[float]:
         if not text:
             return []
+
+        if self._client is None:
+            raise EmbeddingError("Embedding API key not configured")
 
         cache_key = text[:200]
         if use_cache and cache_key in self._cache:
