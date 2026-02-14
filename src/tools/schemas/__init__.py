@@ -5,6 +5,7 @@ from .tasks import TASKS_TOOLS
 from .notifications import NOTIFICATIONS_TOOLS
 from .strategy import STRATEGY_TOOLS
 from .memory import MEMORY_TOOLS
+from .checkins import CHECKIN_TOOLS
 
 __all__ = [
     "BASE_TOOLS",
@@ -14,4 +15,5 @@ __all__ = [
     "NOTIFICATIONS_TOOLS",
     "STRATEGY_TOOLS",
     "MEMORY_TOOLS",
+    "CHECKIN_TOOLS",
 ]

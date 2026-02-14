@@ -22,6 +22,7 @@ from src.database.repositories import (
     PendingActionsRepository,
     GoalsRepository,
     ReviewsRepository,
+    CheckinsRepository,
 )
 from src.database.dto import (
     TextResult,
@@ -72,6 +73,7 @@ class AgentMemory:
         pending_actions_repo: Optional[PendingActionsRepository] = None,
         goals_repo: Optional[GoalsRepository] = None,
         reviews_repo: Optional[ReviewsRepository] = None,
+        checkins_repo: Optional[CheckinsRepository] = None,
         profile_service: Optional[UserProfileService] = None,
     ):
         if session_maker is None:
@@ -98,6 +100,7 @@ class AgentMemory:
         self.pending_actions_repo = pending_actions_repo or PendingActionsRepository(self._session_maker)
         self.goals_repo = goals_repo or GoalsRepository(self._session_maker)
         self.reviews_repo = reviews_repo or ReviewsRepository(self._session_maker)
+        self.checkins_repo = checkins_repo or CheckinsRepository(self._session_maker)
         self.facts_repo: Optional[FactsRepository] = facts_repo
         self.profile_service = profile_service or UserProfileService(self.profile_repo)
 

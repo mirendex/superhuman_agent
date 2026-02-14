@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, Integer, String, Text, DateTime, Float, JSON
+from sqlalchemy import Column, Integer, String, Text, DateTime, Float, JSON, Boolean
 from sqlalchemy.orm import declarative_base
 
 Base = declarative_base()
@@ -79,4 +79,16 @@ class PendingAction(Base):
     tool_name = Column(String)
     tool_args_json = Column(Text)
     preview_text = Column(Text)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class AgentCheckIn(Base):
+    """Расписание самоактивации агента."""
+
+    __tablename__ = "agent_checkins"
+
+    id = Column(Integer, primary_key=True)
+    cron_schedule = Column(String)
+    context = Column(Text)
+    is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))

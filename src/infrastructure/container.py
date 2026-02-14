@@ -39,6 +39,7 @@ if TYPE_CHECKING:
         PendingActionsRepository,
         GoalsRepository,
         ReviewsRepository,
+        CheckinsRepository,
     )
     from src.services.token_service import TokenService
 
@@ -77,6 +78,7 @@ class ServiceContainer:
         self._pending_actions_repo: Optional["PendingActionsRepository"] = None
         self._goals_repo: Optional["GoalsRepository"] = None
         self._reviews_repo: Optional["ReviewsRepository"] = None
+        self._checkins_repo: Optional["CheckinsRepository"] = None
         self._token_service: Optional["TokenService"] = None
         self._strategist: Optional["StrategistAgent"] = None
         self._health_coach: Optional["HealthCoachAgent"] = None
@@ -115,6 +117,7 @@ class ServiceContainer:
         pending_actions_repo: Optional["PendingActionsRepository"] = None,
         goals_repo: Optional["GoalsRepository"] = None,
         reviews_repo: Optional["ReviewsRepository"] = None,
+        checkins_repo: Optional["CheckinsRepository"] = None,
         token_service: Optional["TokenService"] = None,
     ) -> "ServiceContainer":
         """Регистрирует репозитории и связанные сервисы."""
@@ -134,6 +137,8 @@ class ServiceContainer:
             self._goals_repo = goals_repo
         if reviews_repo is not None:
             self._reviews_repo = reviews_repo
+        if checkins_repo is not None:
+            self._checkins_repo = checkins_repo
         if token_service is not None:
             self._token_service = token_service
         return self
@@ -248,6 +253,12 @@ class ServiceContainer:
         if self._reviews_repo is None:
             raise RuntimeError("ReviewsRepository not registered.")
         return self._reviews_repo
+
+    @property
+    def checkins_repo(self) -> "CheckinsRepository":
+        if self._checkins_repo is None:
+            raise RuntimeError("CheckinsRepository not registered.")
+        return self._checkins_repo
 
     @property
     def token_service(self) -> "TokenService":

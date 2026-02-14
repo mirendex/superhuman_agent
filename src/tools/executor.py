@@ -50,6 +50,12 @@ from src.tools.notification_tools import (
     cancel_notification_tool,
     schedule_checkin_tool,  # <--- Добавлено
 )
+from src.tools.checkin_tools import (
+    list_checkins_tool,
+    create_checkin_tool,
+    update_checkin_tool,
+    delete_checkin_tool,
+)
 
 if TYPE_CHECKING:
     from src.protocols import HealthCoachProtocol
@@ -75,6 +81,10 @@ TOOL_PROGRESS_MESSAGES: Dict[str, tuple[str, str]] = {
     "consult_health_specialist": ("🧑‍⚕️ Консультируюсь со специалистом...", "🏥"),
     "get_current_strategy_json": ("🎯 Загружаю стратегию...", "📊"),
     "update_strategy": ("🎯 Обновляю стратегию...", "🚀"),
+    "list_checkins": ("⏰ Загружаю чекины...", "📋"),
+    "create_checkin": ("➕ Создаю чекин...", "⏰"),
+    "update_checkin": ("✏️ Обновляю чекин...", "🔄"),
+    "delete_checkin": ("🗑️ Удаляю чекин...", "❌"),
 }
 
 # Опасные инструменты, требующие подтверждения
@@ -180,6 +190,11 @@ class ToolExecutor:
             "list_notifications": self._wrap_sync(list_scheduled_notifications_tool),
             "cancel_notification": self._wrap_sync(cancel_notification_tool),
             "schedule_checkin": self._wrap_async(schedule_checkin_tool),  # <--- Добавлено
+            # Check-ins (persistent schedules)
+            "list_checkins": self._wrap_async(list_checkins_tool),
+            "create_checkin": self._wrap_async(create_checkin_tool),
+            "update_checkin": self._wrap_async(update_checkin_tool),
+            "delete_checkin": self._wrap_async(delete_checkin_tool),
             # Health Specialist
             "consult_health_specialist": self._consult_health_specialist,
         }

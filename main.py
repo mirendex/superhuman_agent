@@ -96,6 +96,7 @@ async def main():
         pending_actions_repo=memory.pending_actions_repo,
         goals_repo=memory.goals_repo,
         reviews_repo=memory.reviews_repo,
+        checkins_repo=memory.checkins_repo,
         token_service=memory.token_service,
     )
     container.register_strategist(strategist)
