@@ -179,6 +179,29 @@ async def test_create_event_auto_resolve(mock_calendar_service):
     # Should be shifted to 15:30
     assert "15:30:00" in body['start']['dateTime']
 
+
+@pytest.mark.asyncio
+async def test_create_event_date_only_becomes_all_day(mock_calendar_service):
+    manager, service = mock_calendar_service
+
+    service.events().list().execute.return_value = {"items": []}
+
+    args = {
+        "summary": "Holiday",
+        "start_time": "2024-01-01",
+        "color_category": "rest",
+        "auto_resolve": True
+    }
+
+    result = await manager.create_event(args)
+
+    assert "весь день" in result.lower()
+    service.events().insert.assert_called_once()
+    body = service.events().insert.call_args[1]['body']
+    assert body['start']['date'] == "2024-01-01"
+    assert body['end']['date'] == "2024-01-02"
+    assert 'dateTime' not in body['start']
+
 @pytest.mark.asyncio
 async def test_shift_day_schedule(mock_calendar_service):
     manager, service = mock_calendar_service

@@ -53,8 +53,8 @@ CategoryType = Literal[
 
 class CalendarEventSchema(BaseModel):
     summary: str = Field(..., description="Название задачи")
-    start_time: str = Field(..., description="ISO: YYYY-MM-DDTHH:MM:SS")
-    duration_minutes: int = Field(..., description="Длительность (мин)")
+    start_time: str = Field(..., description="ISO: YYYY-MM-DDTHH:MM:SS или YYYY-MM-DD (на весь день)")
+    duration_minutes: Optional[int] = Field(None, description="Длительность (мин). Если не указана, по умолчанию 60")
     color_category: CategoryType = Field(
         ..., 
         description="Категория: work, english, college, rest, chores, banana, sleep, transport, nutrition, sport"
@@ -417,11 +417,16 @@ class GoogleCalendarManager:
             result = pendulum.parse(clean_time, tz=self.user_tz)
         return result
 
+    def _is_date_only(self, time_str: str) -> bool:
+        value = (time_str or "").strip()
+        return "T" not in value and " " not in value
+
     async def create_event(self, args: dict, dry_run: bool = False):
         try:
             data = CalendarEventSchema(**args)
+            is_all_day = self._is_date_only(data.start_time)
             start_dt = self._parse_user_datetime(data.start_time)
-            duration = data.duration_minutes
+            duration = 24 * 60 if is_all_day else (data.duration_minutes or 60)
 
             async def check_conflict_robust(s_dt, d_min):
                 e_dt = s_dt.add(minutes=d_min)
@@ -453,8 +458,12 @@ class GoogleCalendarManager:
                         "message": f"❌ Конфликт: {conflict_reason}. Используй find_slots."
                     }, ensure_ascii=False)
                 found = False
-                for offset in range(15, 181, 15):
-                    test_start = start_dt.add(minutes=offset)
+                offsets = [
+                    start_dt.add(days=day_offset) for day_offset in range(1, 31)
+                ] if is_all_day else [
+                    start_dt.add(minutes=offset) for offset in range(15, 181, 15)
+                ]
+                for test_start in offsets:
                     if not await check_conflict_robust(test_start, duration):
                         actual_start = test_start
                         found = True
@@ -467,6 +476,14 @@ class GoogleCalendarManager:
 
             # --- DRY RUN CHECK ---
             if dry_run:
+                if is_all_day:
+                    moved_note = f" (⚠️ Сдвиг на {actual_start.format('DD.MM')})" if moved else ""
+                    return (
+                        f"📅 <b>Черновик события</b>\n"
+                        f"📝 <b>{data.summary}</b>\n"
+                        f"🛑 Весь день: {actual_start.format('DD.MM')}\n"
+                        f"🎨 Категория: {data.color_category}{moved_note}"
+                    )
                 moved_note = f" (⚠️ Сдвиг на {actual_start.format('HH:mm')})" if moved else ""
                 return (
                     f"📅 <b>Черновик события</b>\n"
@@ -479,16 +496,20 @@ class GoogleCalendarManager:
             event_body = {
                 'summary': data.summary,
                 'description': "Created by LifeOS AI",
-                'start': {'dateTime': actual_start.isoformat(), 'timeZone': self.user_tz},
-                'end': {'dateTime': end_dt.isoformat(), 'timeZone': self.user_tz},
                 'colorId': color_id
             }
+            if is_all_day:
+                event_body['start'] = {'date': actual_start.format('YYYY-MM-DD')}
+                event_body['end'] = {'date': end_dt.format('YYYY-MM-DD')}
+            else:
+                event_body['start'] = {'dateTime': actual_start.isoformat(), 'timeZone': self.user_tz}
+                event_body['end'] = {'dateTime': end_dt.isoformat(), 'timeZone': self.user_tz}
             request = self.service.events().insert(calendarId='primary', body=event_body)
             await self._execute_async(request)
 
-            msg = f"✅ Записано: {data.summary} на {actual_start.format('DD.MM HH:mm')}"
+            msg = f"✅ Записано: {data.summary} на {actual_start.format('DD.MM')} (весь день)" if is_all_day else f"✅ Записано: {data.summary} на {actual_start.format('DD.MM HH:mm')}"
             if moved:
-                msg += f" (⚠️ Сдвинуто на {actual_start.format('HH:mm')}, т.к. было занято)"
+                msg += f" (⚠️ Сдвинуто на {actual_start.format('DD.MM')}, т.к. было занято)" if is_all_day else f" (⚠️ Сдвинуто на {actual_start.format('HH:mm')}, т.к. было занято)"
 
             return msg
 

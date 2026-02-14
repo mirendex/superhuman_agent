@@ -25,8 +25,8 @@ CALENDAR_TOOLS = [
                 "type": "object",
                 "properties": {
                     "summary": {"type": "string", "description": "Название события."},
-                    "start_time": {"type": "string", "description": "ISO (YYYY-MM-DDTHH:MM:SS)."},
-                    "duration_minutes": {"type": "integer", "description": "Длительность (обычно 60)."},
+                    "start_time": {"type": "string", "description": "ISO (YYYY-MM-DDTHH:MM:SS) или YYYY-MM-DD для события на весь день."},
+                    "duration_minutes": {"type": "integer", "description": "Длительность (обычно 60). Для YYYY-MM-DD можно не указывать."},
                     "color_category": {
                         "type": "string",
                         "description": (
@@ -49,7 +49,7 @@ CALENDAR_TOOLS = [
                         "description": "Если true, при конфликте сдвинет время."
                     }
                 },
-                "required": ["summary", "start_time", "duration_minutes", "color_category"]
+                "required": ["summary", "start_time", "color_category"]
             }
         }
     },
