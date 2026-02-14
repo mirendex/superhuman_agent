@@ -104,6 +104,14 @@ class ServiceContainer:
     def register_memory(self, memory: "AgentMemory") -> "ServiceContainer":
         """Регистрирует AgentMemory."""
         self._memory = memory
+
+        # Backward-compatible автопривязка критичного репозитория:
+        # в некоторых сценариях register_repositories() может не вызываться явно.
+        # Тогда checkins_repo должен быть доступен сразу после register_memory().
+        checkins_repo = getattr(memory, "checkins_repo", None)
+        if checkins_repo is not None and self._checkins_repo is None:
+            self._checkins_repo = checkins_repo
+
         return self
 
     def register_repositories(

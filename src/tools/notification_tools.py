@@ -368,7 +368,12 @@ def _parse_relative_time(now: pendulum.DateTime, time_str: str) -> pendulum.Date
 
 async def schedule_notification_tool(args: dict) -> str:
     """
-    Инструмент для планирования напоминания (обёртка для обратной совместимости).
+    Инструмент для планирования ПРОСТОГО напоминания пользователю
+    (обёртка для обратной совместимости).
+
+    ВАЖНО:
+    - Используется для односторонних reminders: вода, лекарства, таймер, встреча.
+    - НЕ используется для интерактивного follow-up от агента (для этого schedule_checkin_tool).
     
     Параметры:
     - message: Текст напоминания
@@ -409,6 +414,11 @@ def cancel_notification_tool(args: dict) -> str:
 async def schedule_checkin_tool(args: dict) -> str:
     """
     Инструмент для планирования чек-ина агента.
+
+        ВАЖНО:
+        - Используется только когда агент должен сам вернуться в диалог
+            и спросить результат/сделать follow-up.
+        - НЕ замена обычному пользовательскому reminder (для него schedule_notification_tool).
     
     Параметры:
     - context: Контекст для пробуждения (напоминание агенту)

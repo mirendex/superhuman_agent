@@ -162,6 +162,8 @@ async def evaluate_case(test_case, agent, judge_client):
 
 async def main():
     print("🚀 Initializing test environment...")
+    passed_count = 0
+    total_count = 0
     
     # Инициализация контейнера и зависимостей
     container = init_container()
@@ -185,6 +187,7 @@ async def main():
         pending_actions_repo=memory.pending_actions_repo,
         goals_repo=memory.goals_repo,
         reviews_repo=memory.reviews_repo,
+        checkins_repo=memory.checkins_repo,
         token_service=memory.token_service,
     )
     container.register_strategist(strategist)
@@ -202,14 +205,12 @@ async def main():
             base_url="https://openrouter.ai/api/v1"
         )
 
-    exit_code = 0
-
     try:
         # Загружаем датасет
         dataset_path = _dataset_path()
         if not os.path.exists(dataset_path):
             print(f"Dataset not found at {dataset_path}")
-            return
+            return 0, 1
 
         with open(dataset_path, "r", encoding="utf-8") as f:
             dataset = json.load(f)
@@ -224,14 +225,11 @@ async def main():
         
         passed_count = len([r for r in results if r.get('pass')])
         total_count = len(results)
-        print(f"\nTotal: {passed_count}/{total_count} Passed.")
-        
-        if passed_count < total_count:
-            exit_code = 1
 
     except Exception as e:
         print(f"CRITICAL ERROR: {e}")
-        exit_code = 1
+        if total_count == 0:
+            total_count = 1
         
     finally:
         print("🧹 Cleaning up resources...")
@@ -272,14 +270,23 @@ async def main():
 
         print("Done.")
         sys.stdout.flush() # Сбрасываем буфер вывода
-        return exit_code
+    return passed_count, total_count
 
 if __name__ == "__main__":
     if sys.platform == 'win32':
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
     try:
-        exit_code = asyncio.run(main())
-        if exit_code is not None:
-            sys.exit(exit_code)
+        passed, total = asyncio.run(main())
+        print(f"Total: {passed}/{total} Passed.")
+
+        print("🧹 Cleaning up resources...")
+
+        if passed == total:
+            print("✅ All tests passed. Exiting with success.")
+            sys.exit(0)
+        else:
+            print(f"❌ {total - passed} tests failed. Exiting with error.")
+            sys.exit(1)
     except (KeyboardInterrupt, SystemExit):
         pass
