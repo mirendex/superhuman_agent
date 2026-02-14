@@ -188,6 +188,15 @@ class GoogleCalendarManager:
             logger.error(f"Google API Error: {e}")
             return []
 
+    async def get_event(self, event_id: str) -> Optional[Dict]:
+        """Получает полную информацию о событии по ID."""
+        try:
+            request = self.service.events().get(calendarId='primary', eventId=event_id)
+            return await self._execute_async(request)
+        except Exception as e:
+            logger.error(f"Error fetching event {event_id}: {e}")
+            return None
+
     # --- 1. СПИСОК СОБЫТИЙ (С УМНЫМ ФОРМАТИРОВАНИЕМ) ---
     async def list_events(self, date_str: str, days: int = 1) -> str:
         try:
@@ -523,10 +532,41 @@ class GoogleCalendarManager:
             if not args or not args.get("event_id"):
                 return "⚠️ Нужен event_id. Сначала найди событие через list_calendar_events."
             data = UpdateEventSchema(**args)
-            # Получаем текущее событие для показа названия
-            get_request = self.service.events().get(calendarId='primary', eventId=data.event_id)
-            current_event = await self._execute_async(get_request)
+            # Fetch -> Merge -> Update: сначала получаем текущее состояние
+            current_event = await self.get_event(data.event_id)
+            if not current_event:
+                return "Ошибка: Событие с таким ID не найдено или к нему нет доступа."
+
             event_summary = current_event.get('summary', 'Без названия')
+
+            old_start_raw = current_event.get('start', {}).get('dateTime', current_event.get('start', {}).get('date'))
+            old_end_raw = current_event.get('end', {}).get('dateTime', current_event.get('end', {}).get('date'))
+
+            if not old_start_raw or not old_end_raw:
+                return "Ошибка: У события отсутствуют корректные даты start/end."
+
+            old_start_dt = pendulum.parse(old_start_raw).in_timezone(self.user_tz)
+            old_end_dt = pendulum.parse(old_end_raw).in_timezone(self.user_tz)
+            old_duration = old_end_dt.diff(old_start_dt).in_minutes()
+
+            new_start_dt = old_start_dt
+            if data.start_time:
+                new_start_dt = self._parse_user_datetime(data.start_time)
+
+            if data.end_time:
+                new_end_dt = self._parse_user_datetime(data.end_time)
+            elif data.duration_minutes is not None:
+                new_end_dt = new_start_dt.add(minutes=data.duration_minutes)
+            elif data.start_time:
+                new_end_dt = new_start_dt.add(minutes=old_duration)
+            else:
+                new_end_dt = old_end_dt
+
+            if new_end_dt <= new_start_dt:
+                return (
+                    f"Ошибка: Время окончания ({new_end_dt.to_iso8601_string()}) "
+                    f"не может быть раньше или равно времени начала ({new_start_dt.to_iso8601_string()})."
+                )
 
             if dry_run:
                 changes = []
@@ -535,51 +575,14 @@ class GoogleCalendarManager:
                 else:
                     changes.append(f"📝 Событие: {event_summary}")
 
-                old_start_raw = current_event.get('start', {}).get('dateTime', current_event.get('start', {}).get('date', '???'))
-                old_end_raw = current_event.get('end', {}).get('dateTime', current_event.get('end', {}).get('date', '???'))
-                old_start_dt = None
-                old_end_dt = None
-                try:
-                    old_start_dt = pendulum.parse(old_start_raw).in_timezone(self.user_tz)
-                except Exception:
-                    pass
-                try:
-                    old_end_dt = pendulum.parse(old_end_raw).in_timezone(self.user_tz)
-                except Exception:
-                    pass
-
-                new_start_dt = old_start_dt
-                if data.start_time:
-                    try:
-                        new_start_dt = self._parse_user_datetime(data.start_time)
-                    except Exception:
-                        new_start_dt = old_start_dt
-
-                old_start_str = old_start_dt.format("DD.MM HH:mm") if old_start_dt else str(old_start_raw)
-                new_start_str = new_start_dt.format("DD.MM HH:mm") if new_start_dt else str(old_start_raw)
+                old_start_str = old_start_dt.format("DD.MM HH:mm")
+                new_start_str = new_start_dt.format("DD.MM HH:mm")
 
                 if data.start_time and old_start_str != new_start_str:
                     changes.append(f"⏰ Время: {old_start_str} -> {new_start_str}")
 
-                old_duration = None
-                if old_start_dt and old_end_dt:
-                    old_duration = old_end_dt.diff(old_start_dt).in_minutes()
-
-                new_end_dt = old_end_dt
-                if data.end_time:
-                    try:
-                        new_end_dt = self._parse_user_datetime(data.end_time)
-                    except Exception:
-                        new_end_dt = old_end_dt
-                elif data.duration_minutes is not None and (new_start_dt or old_start_dt):
-                    base_start = new_start_dt or old_start_dt
-                    if base_start:
-                        new_end_dt = base_start.add(minutes=data.duration_minutes)
-                elif data.start_time and old_duration is not None and new_start_dt:
-                    new_end_dt = new_start_dt.add(minutes=old_duration)
-
-                old_end_str = old_end_dt.format("DD.MM HH:mm") if old_end_dt else str(old_end_raw)
-                new_end_str = new_end_dt.format("DD.MM HH:mm") if new_end_dt else str(old_end_raw)
+                old_end_str = old_end_dt.format("DD.MM HH:mm")
+                new_end_str = new_end_dt.format("DD.MM HH:mm")
 
                 if new_end_dt and old_end_dt and old_end_str != new_end_str:
                     changes.append(f"⏰ Конец: {old_end_str} -> {new_end_str}")
@@ -597,28 +600,29 @@ class GoogleCalendarManager:
             patch_body = {}
             if data.summary: patch_body['summary'] = data.summary
             if data.color_category: patch_body['colorId'] = COLOR_MAP.get(data.color_category.lower(), "7")
-            if data.start_time:
-                start_dt = self._parse_user_datetime(data.start_time)
-                patch_body['start'] = {'dateTime': start_dt.isoformat(), 'timeZone': self.user_tz}
-                if data.duration_minutes:
-                    duration = data.duration_minutes
+
+            has_time_update = any([
+                data.start_time is not None,
+                data.end_time is not None,
+                data.duration_minutes is not None,
+            ])
+
+            if has_time_update:
+                is_all_day_current = 'date' in current_event.get('start', {}) and 'date' in current_event.get('end', {})
+                start_is_date_only = data.start_time is not None and self._is_date_only(data.start_time)
+                end_is_date_only = data.end_time is not None and self._is_date_only(data.end_time)
+                use_all_day = is_all_day_current and (data.start_time is None or start_is_date_only) and (data.end_time is None or end_is_date_only)
+
+                if use_all_day:
+                    patch_body['start'] = {'date': new_start_dt.format('YYYY-MM-DD')}
+                    patch_body['end'] = {'date': new_end_dt.format('YYYY-MM-DD')}
                 else:
-                    if 'dateTime' in current_event['start'] and 'dateTime' in current_event['end']:
-                        old_start = pendulum.parse(current_event['start']['dateTime'])
-                        old_end = pendulum.parse(current_event['end']['dateTime'])
-                        duration = old_end.diff(old_start).in_minutes()
-                    else:
-                        duration = 60
-                end_dt = start_dt.add(minutes=duration)
-                patch_body['end'] = {'dateTime': end_dt.isoformat(), 'timeZone': self.user_tz}
-            elif data.end_time:
-                end_dt = self._parse_user_datetime(data.end_time)
-                patch_body['end'] = {'dateTime': end_dt.isoformat(), 'timeZone': self.user_tz}
-            elif data.duration_minutes:
-                if 'dateTime' in current_event['start']:
-                    current_start = pendulum.parse(current_event['start']['dateTime']).in_timezone(self.user_tz)
-                    new_end = current_start.add(minutes=data.duration_minutes)
-                    patch_body['end'] = {'dateTime': new_end.isoformat(), 'timeZone': self.user_tz}
+                    patch_body['start'] = {'dateTime': new_start_dt.isoformat(), 'timeZone': self.user_tz}
+                    patch_body['end'] = {'dateTime': new_end_dt.isoformat(), 'timeZone': self.user_tz}
+
+            if not patch_body:
+                return "ℹ️ Изменений не передано."
+
             request = self.service.events().patch(calendarId='primary', eventId=data.event_id, body=patch_body)
             await self._execute_async(request)
             return f"✅ Событие '{event_summary}' обновлено"

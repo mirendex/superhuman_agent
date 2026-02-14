@@ -223,3 +223,46 @@ async def test_shift_day_schedule(mock_calendar_service):
     
     # Check if batch update was created
     service.new_batch_http_request.assert_called()
+
+
+@pytest.mark.asyncio
+async def test_update_event_only_end_time_merges_with_existing_start(mock_calendar_service):
+    manager, service = mock_calendar_service
+
+    service.events().get().execute.return_value = {
+        "id": "evt1",
+        "summary": "Focus",
+        "start": {"dateTime": "2024-01-01T10:00:00+00:00"},
+        "end": {"dateTime": "2024-01-01T11:00:00+00:00"},
+    }
+
+    result = await manager.update_event({
+        "event_id": "evt1",
+        "end_time": "2024-01-01T12:00:00",
+    })
+
+    assert "обновлено" in result
+    service.events().patch.assert_called_once()
+    patch_body = service.events().patch.call_args[1]["body"]
+    assert "2024-01-01T10:00:00" in patch_body["start"]["dateTime"]
+    assert "2024-01-01T12:00:00" in patch_body["end"]["dateTime"]
+
+
+@pytest.mark.asyncio
+async def test_update_event_rejects_invalid_end_before_start(mock_calendar_service):
+    manager, service = mock_calendar_service
+
+    service.events().get().execute.return_value = {
+        "id": "evt1",
+        "summary": "Focus",
+        "start": {"dateTime": "2024-01-01T10:00:00+00:00"},
+        "end": {"dateTime": "2024-01-01T11:00:00+00:00"},
+    }
+
+    result = await manager.update_event({
+        "event_id": "evt1",
+        "end_time": "2024-01-01T09:00:00",
+    })
+
+    assert "не может быть раньше" in result
+    service.events().patch.assert_not_called()
