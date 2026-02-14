@@ -164,6 +164,7 @@ async def main():
     print("🚀 Initializing test environment...")
     passed_count = 0
     total_count = 0
+    exit_code = 0
     
     # Инициализация контейнера и зависимостей
     container = init_container()
@@ -210,7 +211,7 @@ async def main():
         dataset_path = _dataset_path()
         if not os.path.exists(dataset_path):
             print(f"Dataset not found at {dataset_path}")
-            return 0, 1
+            return 1
 
         with open(dataset_path, "r", encoding="utf-8") as f:
             dataset = json.load(f)
@@ -225,11 +226,13 @@ async def main():
         
         passed_count = len([r for r in results if r.get('pass')])
         total_count = len(results)
+        print(f"\nTotal: {passed_count}/{total_count} Passed.")
+        if passed_count < total_count:
+            exit_code = 1
 
     except Exception as e:
         print(f"CRITICAL ERROR: {e}")
-        if total_count == 0:
-            total_count = 1
+        exit_code = 1
         
     finally:
         print("🧹 Cleaning up resources...")
@@ -270,23 +273,26 @@ async def main():
 
         print("Done.")
         sys.stdout.flush() # Сбрасываем буфер вывода
-    return passed_count, total_count
+    return exit_code
 
 if __name__ == "__main__":
     if sys.platform == 'win32':
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-
     try:
-        passed, total = asyncio.run(main())
-        print(f"Total: {passed}/{total} Passed.")
 
-        print("🧹 Cleaning up resources...")
+        exit_code = asyncio.run(main())
+        
+        # === ИСПРАВЛЕНИЕ ЗАВИСАНИЯ ===
+        # Используем os._exit вместо sys.exit.
+        # sys.exit() ждет завершения всех потоков (что вызывает зависание из-за ChromaDB).
+        # os._exit() принудительно завершает процесс и все фоновые потоки немедленно.
+        sys.stdout.flush() # Сбрасываем буфер вывода, чтобы логи не потерялись
+        os._exit(exit_code if exit_code is not None else 0)
 
-        if passed == total:
-            print("✅ All tests passed. Exiting with success.")
-            sys.exit(0)
-        else:
-            print(f"❌ {total - passed} tests failed. Exiting with error.")
-            sys.exit(1)
     except (KeyboardInterrupt, SystemExit):
-        pass
+        # Даже при прерывании используем жесткий выход
+        os._exit(0)
+    except Exception as e:
+        print(f"CRITICAL ERROR in main wrapper: {e}")
+        sys.stdout.flush()
+        os._exit(1)
