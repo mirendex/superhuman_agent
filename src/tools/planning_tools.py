@@ -215,8 +215,11 @@ async def perform_weekly_review_tool(args: dict):
         blockers=result.blockers,
     )
     
+    score_10 = max(1, min(10, round(result.completion_percentage / 10)))
+
     return (
         f"📊 <b>ИТОГИ НЕДЕЛИ</b>\n"
+        f"⭐ <b>Оценка недели:</b> {score_10}/10\n"
         f"Прогресс: {result.completion_percentage}%\n"
         f"🏆 <b>Победы:</b> {result.key_wins}\n"
         f"⚠️ <b>Проблемы:</b> {result.blockers}\n\n"
