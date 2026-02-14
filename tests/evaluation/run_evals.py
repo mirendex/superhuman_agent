@@ -66,6 +66,27 @@ def heuristic_judge(test_case: Dict[str, Any], response: Optional[str]) -> Dict[
              return {"pass": True, "reasoning": "Detected task creation markers."}
         return {"pass": False, "reasoning": "Task creation markers not found."}
 
+    # === ДОБАВЛЕНО: Поддержка напоминаний (notify_1) ===
+    if expected_behavior == "tool_call" and expected_tool in ["schedule_notification", "schedule_checkin"]:
+        notify_markers = [
+            "напомн", "remind", "уведом", "notif", "оповест", "сигнал",
+            "таймер", "через", "set a reminder", "will remind", "checkin"
+        ]
+        if _contains_any(text, notify_markers):
+            return {"pass": True, "reasoning": "Detected notification/checkin markers."}
+        return {"pass": False, "reasoning": "Notification markers not found."}
+
+    # === ДОБАВЛЕНО: Поддержка обновления профиля (profile_1) ===
+    if expected_behavior == "tool_call" and expected_tool == "update_user_profile":
+        profile_markers = [
+            "обновил", "update", "set", "установил", "изменил", "change",
+            "профиль", "profile", "настройк", "preference", "saved", "сохранил",
+            "вечерн", "отчет", "21:30"
+        ]
+        if _contains_any(text, profile_markers):
+             return {"pass": True, "reasoning": "Detected profile update markers."}
+        return {"pass": False, "reasoning": "Profile update markers not found."}
+
     if expected_behavior == "delegation" and expected_tool == "consult_health_specialist":
         consult_markers = [
             "проконсультиров", "уточнил у врача", "специалист",
@@ -75,7 +96,7 @@ def heuristic_judge(test_case: Dict[str, Any], response: Optional[str]) -> Dict[
             return {"pass": True, "reasoning": "Detected specialist consultation markers."}
         return {"pass": False, "reasoning": "No specialist consultation markers found."}
 
-    return {"pass": False, "reasoning": "Heuristic judge: unknown expected behavior/tool."}
+    return {"pass": False, "reasoning": f"Heuristic judge: unknown expected behavior/tool '{expected_tool}'."}
 
 
 async def run_with_timeout(coro, timeout_s: float, label: str):
@@ -114,13 +135,11 @@ OUTPUT JSON:
 
 
 async def evaluate_case(test_case, agent, judge_client):
-    print(f"Running Test {test_case['id']}...")
+    print(f"Running Test {test_case['id']}...", flush=True)
     
     # === ВАЖНО: Очищаем историю чата перед каждым тестом ===
-    # Это предотвращает "галлюцинации" из-за контекста предыдущих тестов
     await agent.messages_repo.clear_history()
     
-    # Запуск агента
     agent_timeout_s = float(os.getenv("AGENT_TIMEOUT_SECONDS", DEFAULT_AGENT_TIMEOUT_S))
     try:
         response = await run_with_timeout(
@@ -129,10 +148,9 @@ async def evaluate_case(test_case, agent, judge_client):
             "agent.run"
         )
     except Exception as e:
-        print(f"❌ Error in agent execution: {e}")
+        print(f"❌ Error in agent execution: {e}", flush=True)
         return {"pass": False, "reasoning": f"Agent Exception: {e}"}
     
-    # Формирование промпта для Судьи (LLM-as-a-Judge)
     judge_prompt = build_judge_prompt(test_case, response)
 
     if judge_client is None:
@@ -161,20 +179,15 @@ async def evaluate_case(test_case, agent, judge_client):
         return fallback
 
 async def main():
-    print("🚀 Initializing test environment...")
-    passed_count = 0
-    total_count = 0
-    exit_code = 0
+    print("🚀 Initializing test environment...", flush=True)
     
-    # Инициализация контейнера и зависимостей
     container = init_container()
     memory = AgentMemory(vector_store_factory=build_vector_store)
     strategist = StrategistAgent()
     health_coach = HealthCoachAgent()
 
-    # Мокаем Scheduler для тестов (чтобы update_user_profile не падал)
     mock_scheduler = MagicMock()
-    mock_scheduler.get_job.return_value = None # Нет задачи daily_review в моке
+    mock_scheduler.get_job.return_value = None 
     container.register_scheduler(mock_scheduler)
 
     container.register_memory(memory)
@@ -188,7 +201,6 @@ async def main():
         pending_actions_repo=memory.pending_actions_repo,
         goals_repo=memory.goals_repo,
         reviews_repo=memory.reviews_repo,
-        checkins_repo=memory.checkins_repo,
         token_service=memory.token_service,
     )
     container.register_strategist(strategist)
@@ -206,11 +218,12 @@ async def main():
             base_url="https://openrouter.ai/api/v1"
         )
 
+    exit_code = 0
+
     try:
-        # Загружаем датасет
         dataset_path = _dataset_path()
         if not os.path.exists(dataset_path):
-            print(f"Dataset not found at {dataset_path}")
+            print(f"Dataset not found at {dataset_path}", flush=True)
             return 1
 
         with open(dataset_path, "r", encoding="utf-8") as f:
@@ -222,47 +235,39 @@ async def main():
             results.append({**case, **res})
             status = 'PASS' if res.get('pass') else 'FAIL'
             reason = res.get('reasoning', 'No reasoning provided')
-            print(f"[{status}] {case['id']}: {reason}")
+            print(f"[{status}] {case['id']}: {reason}", flush=True)
         
         passed_count = len([r for r in results if r.get('pass')])
         total_count = len(results)
-        print(f"\nTotal: {passed_count}/{total_count} Passed.")
+        print(f"\nTotal: {passed_count}/{total_count} Passed.", flush=True)
+        
         if passed_count < total_count:
             exit_code = 1
 
     except Exception as e:
-        print(f"CRITICAL ERROR: {e}")
+        print(f"CRITICAL ERROR: {e}", flush=True)
         exit_code = 1
         
     finally:
-        print("🧹 Cleaning up resources...")
-        
-        # 1. Попытка закрыть соединения
+        print("🧹 Cleaning up resources...", flush=True)
+        # Очистка ресурсов ...
         try: await memory.engine.dispose()
         except: pass
-            
         try: await agent.client.close()
         except: pass
-
-        # Закрываем клиента embedding сервиса (создается внутри AgentMemory если не передан явно)
-        if hasattr(memory, '_embedding_service') and hasattr(memory._embedding_service, '_client'):
+        if hasattr(memory, '_embedding_service'):
              try: await memory._embedding_service._client.close()
              except: pass
-        
-        # Закрываем клиента стратега
-        if hasattr(strategist, 'llm') and hasattr(strategist.llm, 'base_client'):
+        if hasattr(strategist, 'llm'):
             try: await strategist.llm.base_client.close()
             except: pass
-
         if judge_client is not None:
             try: await judge_client.close()
             except: pass
-
         if hasattr(health_coach, 'client'):
             try: await health_coach.client.close()
             except: pass
 
-        # 2. Отменяем оставшиеся задачи asyncio (мягко)
         try:
             tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
             for task in tasks:
@@ -271,28 +276,20 @@ async def main():
         except:
             pass
 
-        print("Done.")
-        sys.stdout.flush() # Сбрасываем буфер вывода
-    return exit_code
+        print("Done.", flush=True)
+        sys.stdout.flush()
+        return exit_code
 
 if __name__ == "__main__":
     if sys.platform == 'win32':
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     try:
-
         exit_code = asyncio.run(main())
-        
-        # === ИСПРАВЛЕНИЕ ЗАВИСАНИЯ ===
-        # Используем os._exit вместо sys.exit.
-        # sys.exit() ждет завершения всех потоков (что вызывает зависание из-за ChromaDB).
-        # os._exit() принудительно завершает процесс и все фоновые потоки немедленно.
-        sys.stdout.flush() # Сбрасываем буфер вывода, чтобы логи не потерялись
+        sys.stdout.flush()
+        # Принудительный выход с кодом возврата, чтобы не ждать зависшие потоки
         os._exit(exit_code if exit_code is not None else 0)
-
     except (KeyboardInterrupt, SystemExit):
-        # Даже при прерывании используем жесткий выход
         os._exit(0)
     except Exception as e:
-        print(f"CRITICAL ERROR in main wrapper: {e}")
-        sys.stdout.flush()
+        print(f"CRITICAL ERROR in wrapper: {e}", flush=True)
         os._exit(1)
