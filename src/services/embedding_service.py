@@ -10,7 +10,7 @@ from src.utils.logger import logger
 
 
 class EmbeddingError(Exception):
-    """Ошибка получения эмбеддинга."""
+    """Embedding retrieval error."""
 
 
 class OpenAIEmbeddingService(EmbeddingProtocol):
@@ -61,5 +61,5 @@ class OpenAIEmbeddingService(EmbeddingProtocol):
 
             return embedding
         except Exception as e:
-            logger.warning("Ошибка получения эмбеддинга", error=str(e))
-            raise EmbeddingError("Не удалось получить эмбеддинг") from e
+            logger.warning("Failed to retrieve embedding", error=str(e))
+            raise EmbeddingError("Could not retrieve embedding") from e

@@ -22,7 +22,7 @@ async def handle_text(message: Message):
     progress = ProgressReporter(message.chat.id, bot)
 
     try:
-        await progress.init_message("Обрабатываю запрос...", "🔄")
+        await progress.init_message("Processing request...", "🔄")
         result = await process_user_text(
             agent,
             system_state_repo,
@@ -37,8 +37,8 @@ async def handle_text(message: Message):
             first_id = result.approval_action_ids[0]
             remaining_ids = result.approval_action_ids[1:]
             action = await container.pending_actions_repo.get_action(first_id)
-            preview = action.preview_text if action else "Черновик создан."
-            response_text = f"{preview}\n\n❓ <b>Требуется подтверждение:</b>"
+            preview = action.preview_text if action else "Draft created."
+            response_text = f"{preview}\n\n❓ <b>Confirmation required:</b>"
             keyboard = get_confirmation_keyboard(first_id)
 
             if result.approval_batch_id and remaining_ids:
@@ -59,6 +59,6 @@ async def handle_text(message: Message):
     except Exception as e:
         logger.error(f"Text error: {e}")
         await progress.cleanup()
-        await message.answer(f"⚠️ Ошибка: {e}", parse_mode=None)
+        await message.answer(f"⚠️ Error: {e}", parse_mode=None)
     finally:
         typing_task.cancel()

@@ -10,18 +10,18 @@ try:
     import tiktoken
 except ImportError as exc:  # pragma: no cover - required dependency
     raise ImportError(
-        "tiktoken не установлен. Установите зависимость для корректного подсчёта токенов."
+        "tiktoken is not installed. Install the dependency for correct token counting."
     ) from exc
 
 
 @lru_cache(maxsize=1)
 def _get_tiktoken_encoder():
-    """Возвращает кэшированный tiktoken encoder."""
+    """Return cached tiktoken encoder."""
     return tiktoken.get_encoding("cl100k_base")
 
 
 class TokenService:
-    """Сервис для подсчёта токенов в тексте."""
+    """Service for counting tokens in text."""
 
     def __init__(self) -> None:
         self._encoder = _get_tiktoken_encoder()

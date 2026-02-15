@@ -22,7 +22,7 @@ class HealthCoachAgent:
                 "type": "function",
                 "function": {
                     "name": "log_nutrition",
-                    "description": "Записать еду (КБЖУ) в Google Fit.",
+                    "description": "Log nutrition (calories/macros) to Google Fit.",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -41,7 +41,7 @@ class HealthCoachAgent:
                 "type": "function",
                 "function": {
                     "name": "get_health_data",
-                    "description": "Получить данные: steps, sleep, recovery (пульс), weight, calories.",
+                    "description": "Get data: steps, sleep, recovery (heart rate), weight, calories.",
                     "parameters": {
                         "type": "object", 
                         "properties": {
@@ -69,25 +69,25 @@ class HealthCoachAgent:
     async def _get_profile_str(self) -> str:
         profile = await self.profile_repo.get_profile()
         if not profile:
-            return "👤 **Профиль** (не заполнен)"
+            return "👤 **Profile** (not filled)"
 
         health_issues = await self.facts_repo.get_recent_health_issues(limit=2)
         recent_facts = await self.facts_repo.get_recent_facts(limit=5)
 
         issues_str = ""
         if health_issues:
-            issues_str = "\n🚑 **АКТИВНЫЕ ПРОБЛЕМЫ**:\n" + "\n".join([f"- {f.text}" for f in health_issues])
+            issues_str = "\n🚑 **ACTIVE ISSUES**:\n" + "\n".join([f"- {f.text}" for f in health_issues])
 
         fact_list = [f"- {f.text}" for f in recent_facts]
         return (
-            f"👤 **Профиль** (Рост {profile.height} см, Вес {profile.weight} кг){issues_str}\n"
-            "🧠 **Последние факты**:\n" + "\n".join(fact_list)
+            f"👤 **Profile** (Height {profile.height} cm, Weight {profile.weight} kg){issues_str}\n"
+            "🧠 **Recent facts**:\n" + "\n".join(fact_list)
         )
 
     def _calculate_bmi_strategy(self, height_cm: int, weight_kg: float) -> dict:
         """
-        Рассчитывает стратегию на основе медицинской нормы (BMI).
-        (Математика остается синхронной)
+        Calculates strategy based on medical BMI ranges.
+        (Math stays synchronous)
         """
         health_config = get_prompt_manager().get_raw("health_coach") or {}
         bmi_strategies = health_config.get("bmi_strategies", {})
@@ -96,9 +96,9 @@ class HealthCoachAgent:
             no_data = bmi_strategies.get("no_data", {})
             return {
                 "mode": no_data.get("mode", "MAINTENANCE"), 
-                "reason": no_data.get("reason", "Нет данных роста/веса"), 
+                "reason": no_data.get("reason", "No height/weight data"), 
                 "target_modifier": no_data.get("target_modifier", 1.0), 
-                "advice": no_data.get("advice", "Обнови профиль.")
+                "advice": no_data.get("advice", "Update your profile.")
             }
             
         height_m = height_cm / 100
@@ -107,7 +107,7 @@ class HealthCoachAgent:
         if bmi < 18.5:
             strategy = bmi_strategies.get("underweight", {})
             return {
-                "mode": strategy.get("mode", "📈 НАБОР (Bulking)"), 
+                "mode": strategy.get("mode", "📈 BULKING"), 
                 "reason": strategy.get("reason", "BMI {bmi:.1f}").format(bmi=bmi),
                 "target_modifier": strategy.get("target_modifier", 1.15),
                 "advice": strategy.get("advice", "")
@@ -115,7 +115,7 @@ class HealthCoachAgent:
         elif bmi > 25.0:
             strategy = bmi_strategies.get("overweight", {})
             return {
-                "mode": strategy.get("mode", "📉 СНИЖЕНИЕ ВЕСА (Cutting)"), 
+                "mode": strategy.get("mode", "📉 CUTTING"), 
                 "reason": strategy.get("reason", "BMI {bmi:.1f}").format(bmi=bmi),
                 "target_modifier": strategy.get("target_modifier", 0.85),
                 "advice": strategy.get("advice", "")
@@ -123,17 +123,17 @@ class HealthCoachAgent:
         else:
             strategy = bmi_strategies.get("normal", {})
             return {
-                "mode": strategy.get("mode", "⚖️ ПОДДЕРЖАНИЕ / РЕКОМПОЗИЦИЯ"), 
+                "mode": strategy.get("mode", "⚖️ MAINTENANCE / RECOMPOSITION"), 
                 "reason": strategy.get("reason", "BMI {bmi:.1f}").format(bmi=bmi),
                 "target_modifier": strategy.get("target_modifier", 1.0),
                 "advice": strategy.get("advice", "")
             }
 
-    # 🔥 FIX: Добавлен async
+    # 🔥 FIX: Added async
     async def _get_daily_calorie_budget(self) -> str:
-        """Считает динамический бюджет калорий на основе BMI."""
+        """Calculates dynamic calorie budget based on BMI."""
         try:
-            # 🔥 FIX: Добавлен await
+            # 🔥 FIX: Added await
             user_data = await self.profile_repo.get_profile()
             height = user_data.height
             weight = user_data.weight
@@ -145,8 +145,7 @@ class HealthCoachAgent:
             end_day = int(now.timestamp() * 1000)
             
             try:
-                # В будущем get_calories_expended может стать async, поэтому лучше подготовиться
-                # Сейчас fit_manager методы асинхронны в вашем коде
+                # Keep async-compatible if implementation changes
                 active_cals_str = await self.fit_manager.get_calories_expended(start_day, end_day)
                 active_cals = int(active_cals_str)
             except:
@@ -161,18 +160,18 @@ class HealthCoachAgent:
             target = int(total_expenditure * strategy['target_modifier'])
             
             return (
-                f"РЕЖИМ (AUTO-BMI): {strategy['mode']}\n"
-                f"📊 Основание: {strategy['reason']}\n"
-                f"🔥 Расход сегодня: ~{total_expenditure} ккал (BMR {bmr} + Активность {active_cals}).\n"
-                f"🎯 ЦЕЛЬ: {target} ккал.\n"
-                f"💡 Совет: {strategy['advice']}"
+                f"MODE (AUTO-BMI): {strategy['mode']}\n"
+                f"📊 Basis: {strategy['reason']}\n"
+                f"🔥 Today's expenditure: ~{total_expenditure} kcal (BMR {bmr} + Activity {active_cals}).\n"
+                f"🎯 TARGET: {target} kcal.\n"
+                f"💡 Advice: {strategy['advice']}"
             )
         except Exception as e:
-            return f"Ошибка расчета бюджета: {e}"
+            return f"Budget calculation error: {e}"
 
-    # 🔥 FIX: Добавлен async
+    # 🔥 FIX: Added async
     async def _get_system_message(self, user_profile: str):
-        # 🔥 FIX: Добавлены await
+        # 🔥 FIX: Added await
         active_goal = await self.memory.get_active_goals_context()
         calorie_context = await self._get_daily_calorie_budget()
         
@@ -185,15 +184,15 @@ class HealthCoachAgent:
         }
 
     async def run_consultation(self, query: str, context_data: str = "") -> str:
-        # 🔥 FIX: Добавлен await
+        # 🔥 FIX: Added await
         profile = await self._get_profile_str()
         
-        # 🔥 FIX: Добавлен await к вызову нашей новой async функции
+        # 🔥 FIX: Added await for async method call
         system_msg = await self._get_system_message(profile)
         
         messages = [
             system_msg,
-            {"role": "user", "content": f"Данные контекста: {context_data}\nВопрос пользователя: {query}"}
+            {"role": "user", "content": f"Context data: {context_data}\nUser question: {query}"}
         ]
 
         try:
@@ -228,7 +227,7 @@ class HealthCoachAgent:
                 if nutrition_result:
                     messages.append({
                         "role": "system",
-                        "content": "Еда записана. Ответь КРАТКО: только 1-2 предложения комментария."
+                        "content": "Food was logged. Reply BRIEFLY: only 1-2 sentences of commentary."
                     })
                     
                     final_resp = await self.client.chat.completions.create(
@@ -244,12 +243,12 @@ class HealthCoachAgent:
             
             return ai_msg.content
         except Exception as e:
-            return f"Ошибка Health Coach: {e}"
+            return f"Health Coach error: {e}"
 
     # --- CRITIC (RED TEAMING) ---
     async def audit_plan(self, plan_text: str) -> str:
-        """Анализирует план Стратега на риски, учитывая BMI."""
-        # 🔥 FIX: Добавлены await
+        """Reviews Strategist plan for risks, considering BMI."""
+        # 🔥 FIX: Added await
         profile = await self._get_profile_str()
         budget_info = await self._get_daily_calorie_budget()
         
@@ -257,14 +256,14 @@ class HealthCoachAgent:
             recovery = await self.fit_manager.get_recovery_status()
             weight_trend = await self.fit_manager.get_weight_trend()
         except:
-            recovery = "Нет данных"
-            weight_trend = "Нет данных"
+            recovery = "No data"
+            weight_trend = "No data"
         
         bio_context = (
-            f"📊 **БИОМЕТРИЯ**:\n"
+            f"📊 **BIOMETRICS**:\n"
             f"- {budget_info}\n"
-            f"- Статус восстановления: {recovery}\n"
-            f"- Вес: {weight_trend}\n"
+            f"- Recovery status: {recovery}\n"
+            f"- Weight: {weight_trend}\n"
         )
         
         prompt = get_prompt("health_coach.audit_prompt",

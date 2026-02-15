@@ -1,21 +1,21 @@
 """
-Централизованная конфигурация логирования с использованием loguru.
-Поддерживает JSON-формат для production и читаемый формат для development.
+Centralized logging configuration using loguru.
+Supports JSON format for production and readable format for development.
 """
 
 import sys
 import os
 from loguru import logger
 
-# Удаляем стандартный handler
+# Remove default handler
 logger.remove()
 
-# Определяем режим работы
+# Determine runtime mode
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
-LOG_FORMAT = os.getenv("LOG_FORMAT", "pretty")  # "json" или "pretty"
+LOG_FORMAT = os.getenv("LOG_FORMAT", "pretty")  # "json" or "pretty"
 
 if LOG_FORMAT == "json":
-    # JSON-формат для production (парсинг, агрегация логов)
+    # JSON format for production (parsing, aggregation)
     logger.add(
         sys.stderr,
         level=LOG_LEVEL,
@@ -23,7 +23,7 @@ if LOG_FORMAT == "json":
         serialize=True,  # JSON output
     )
 else:
-    # Читаемый формат для development
+    # Readable format for development
     logger.add(
         sys.stderr,
         level=LOG_LEVEL,
@@ -31,7 +31,7 @@ else:
         colorize=True,
     )
 
-# Опционально: запись в файл
+# Optional: file sink
 LOG_FILE = os.getenv("LOG_FILE")
 if LOG_FILE:
     logger.add(
@@ -46,14 +46,14 @@ if LOG_FILE:
 
 def get_logger(name: str = None):
     """
-    Возвращает логгер с указанным именем контекста.
-    
+    Return logger with optional bound context name.
+
     Args:
-        name: Имя модуля/контекста для логирования
-        
+        name: Module/context name for logging
+
     Returns:
-        Сконфигурированный логгер
-        
+        Configured logger
+
     Example:
         from src.utils.logger import get_logger
         logger = get_logger(__name__)

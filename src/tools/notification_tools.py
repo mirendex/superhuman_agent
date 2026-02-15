@@ -1,13 +1,13 @@
 """
-Инструменты для проактивных напоминаний.
-Агент может самостоятельно ставить напоминания пользователю.
+Tools for proactive reminders.
+The agent can schedule reminders for the user autonomously.
 
-ВАЖНО: Напоминания сохраняются в SQLite и переживают перезапуск бота.
+IMPORTANT: Reminders are persisted in SQLite and survive bot restarts.
 
-Архитектура:
-- NotificationService: класс с Dependency Injection для scheduler, bot, user_id
-- ServiceContainer: централизованное хранилище зависимостей
-- _send_notification_job(): Глобальная функция-callback для APScheduler (сериализуемая)
+Architecture:
+- NotificationService: DI-based class for scheduler, bot, user_id
+- ServiceContainer: centralized dependency storage
+- _send_notification_job(): global APScheduler callback (serializable)
 """
 
 import os
@@ -31,9 +31,9 @@ if TYPE_CHECKING:
 
 async def _send_notification_job(message: str, job_id: str):
     """
-    Глобальная функция для отправки напоминания.
-    Используется APScheduler, который не может сериализовать методы класса.
-    Получает bot и user_id из ServiceContainer.
+    Global function that sends a reminder.
+    Used by APScheduler, which cannot serialize class methods.
+    Retrieves bot and user_id from ServiceContainer.
     """
     try:
         container = get_container()
@@ -46,7 +46,7 @@ async def _send_notification_job(message: str, job_id: str):
     try:
         await bot.send_message(
             chat_id=user_id, 
-            text=f"🔔 <b>Напоминание</b>\n\n{message}"
+            text=f"🔔 <b>Reminder</b>\n\n{message}"
         )
         logger.info(f"Notification sent: {message[:50]}...")
     except Exception as e:
@@ -54,7 +54,7 @@ async def _send_notification_job(message: str, job_id: str):
 
 
 def _extract_approval(text: str):
-    """Возвращает (text_without_tag, approval_ids, batch_id) при наличии тега подтверждения."""
+    """Return (text_without_tag, approval_ids, batch_id) when approval tag is present."""
     match = re.search(r'\[APPROVAL_REQUIRED:([\d,]+)(?:;BATCH:([A-Za-z0-9_-]+))?\]', text)
     if not match:
         return text, [], None
@@ -75,8 +75,8 @@ def _extract_approval(text: str):
 
 async def _agent_wakeup_job(context: str, job_id: str):
     """
-    Колбэк, который БУДИТ агента.
-    Вместо отправки текста, он запускает мыслительный процесс агента.
+    Callback that wakes the agent up.
+    Instead of sending static text, it triggers agent reasoning.
     """
     try:
         container = get_container()
@@ -84,19 +84,17 @@ async def _agent_wakeup_job(context: str, job_id: str):
         user_id = container.user_id
         bot = container.bot
         
-        # 1. Показываем юзеру, что агент "печатает" (проснулся)
+        # 1. Show typing status so user sees the agent woke up
         await bot.send_chat_action(chat_id=user_id, action="typing")
         
-        # 2. Формируем "Промпт из прошлого"
-        # SYSTEM_WAKEUP - это триггер, который агент не показывает юзеру, но обрабатывает
+        # 2. Build a wake-up prompt
+        # SYSTEM_WAKEUP is an internal trigger processed by the agent
         wakeup_prompt = f"SYSTEM_WAKEUP: {context}"
         
-        # 3. Запускаем агента
-        # Он сгенерирует ответ и сам отправит его пользователю через стандартный механизм
+        # 3. Run the agent
         response = await agent.run(wakeup_prompt)
         
-        # 4. Отправляем ответ (если agent.run сам не отправляет, зависит от реализации)
-        # В вашей архитектуре agent.run возвращает строку, отправляем её:
+        # 4. Send response text (agent.run returns text in this architecture)
         final_text, approval_ids, batch_id = _extract_approval(response)
         await safe_send_message(bot, user_id, final_text)
 
@@ -106,8 +104,8 @@ async def _agent_wakeup_job(context: str, job_id: str):
             first_id = approval_ids[0]
             remaining_ids = approval_ids[1:]
             action = await pending_actions_repo.get_action(first_id)
-            preview = action.preview_text if action else "Черновик создан."
-            approval_text = f"{preview}\n\n❓ <b>Требуется подтверждение:</b>"
+            preview = action.preview_text if action else "Draft created."
+            approval_text = f"{preview}\n\n❓ <b>Confirmation required:</b>"
             await safe_send_message(
                 bot,
                 user_id,
@@ -129,8 +127,8 @@ async def _agent_wakeup_job(context: str, job_id: str):
 
 class NotificationService:
     """
-    Сервис уведомлений с Dependency Injection.
-    Все зависимости передаются через конструктор.
+    Notification service with dependency injection.
+    All dependencies are passed through constructor.
     """
     
     def __init__(
@@ -145,10 +143,10 @@ class NotificationService:
         self._user_id = user_id
         self._user_tz = user_tz or os.getenv("USER_TIMEZONE", "Europe/Berlin")
         
-        # Логируем восстановленные напоминания из базы
+        # Log reminders restored from database
         restored_jobs = [j for j in scheduler.get_jobs() if j.id.startswith("notification_")]
         if restored_jobs:
-            logger.info(f"Восстановлено {len(restored_jobs)} напоминаний из базы")
+            logger.info(f"Restored {len(restored_jobs)} reminders from database")
             for job in restored_jobs:
                 logger.debug(f"  - {job.id}: {job.next_run_time}")
         
@@ -172,11 +170,11 @@ class NotificationService:
 
     async def schedule_notification(self, message: str, time_str: str) -> str:
         """
-        Планирует напоминание.
-        
-        Параметры:
-        - message: Текст напоминания
-        - time_str: Время в формате ISO (YYYY-MM-DDTHH:MM:SS) или относительное (+2h, +30m, +1d)
+        Schedule a reminder.
+
+        Params:
+        - message: Reminder text
+        - time_str: ISO time (YYYY-MM-DDTHH:MM:SS) or relative (+2h, +30m, +1d)
         """
         message = message.strip()
         time_str = time_str.strip()
@@ -188,22 +186,21 @@ class NotificationService:
         
         now = pendulum.now(tz=self._user_tz)
         
-        # Парсим время
+        # Parse time
         try:
             if time_str.startswith("+"):
                 run_time = _parse_relative_time(now, time_str)
             else:
                 run_time = pendulum.parse(time_str, tz=self._user_tz)
         except Exception as e:
-            return f"⚠️ Неверный формат времени: {e}. Используй ISO (2026-01-11T14:30:00) или относительное (+2h, +30m, +1d)."
+            return f"⚠️ Invalid time format: {e}. Use ISO (2026-01-11T14:30:00) or relative (+2h, +30m, +1d)."
         
         if run_time <= now:
-            return "⚠️ Время напоминания должно быть в будущем."
+            return "⚠️ Reminder time must be in the future."
         
         job_id = f"notification_{now.timestamp()}_{hash(message) % 10000}"
         
-        # Используем глобальную функцию _send_notification_job вместо метода класса
-        # Это необходимо для сериализации в SQLAlchemy JobStore
+        # Use global function instead of class method (serialization-safe)
         self._scheduler.add_job(
             _send_notification_job,
             trigger=DateTrigger(run_date=run_time.in_tz(self._user_tz)),
@@ -212,49 +209,48 @@ class NotificationService:
             replace_existing=True
         )
         
-        formatted_time = run_time.format("D MMMM YYYY, HH:mm", locale="ru")
+        formatted_time = run_time.format("D MMMM YYYY, HH:mm", locale="en")
         delta = run_time.diff(now)
         
         if delta.in_hours() >= 1:
-            delta_str = f"через {delta.in_hours()} ч"
+            delta_str = f"in {delta.in_hours()} h"
         else:
-            delta_str = f"через {delta.in_minutes()} мин"
+            delta_str = f"in {delta.in_minutes()} min"
         
         logger.info(f"Scheduled notification: '{message[:30]}...' at {run_time}")
         
-        return f"✅ Напоминание запланировано на {formatted_time} ({delta_str}):\n\n📌 {message}"
+        return f"✅ Reminder scheduled for {formatted_time} ({delta_str}):\n\n📌 {message}"
 
     async def schedule_agent_wakeup(self, context: str, time_str: str) -> str:
         """
-        Планирует пробуждение самого агента.
-        context: То, что агент должен 'вспомнить' при пробуждении.
+        Schedule agent wake-up.
+        context: what the agent should recall when waking up.
         """
         context = context.strip()
         time_str = time_str.strip()
         
         if not context:
-            return "⚠️ Нужно указать контекст для пробуждения (context)."
+            return "⚠️ Wake-up context is required (context)."
         if not time_str:
-            return "⚠️ Нужно указать время (time)."
+            return "⚠️ Time is required (time)."
         
         now = pendulum.now(tz=self._user_tz)
         
-        # Парсим время
+        # Parse time
         try:
             if time_str.startswith("+"):
                 run_time = _parse_relative_time(now, time_str)
             else:
                 run_time = pendulum.parse(time_str, tz=self._user_tz)
         except Exception as e:
-            return f"⚠️ Неверный формат времени: {e}. Используй ISO (2026-01-11T14:30:00) или относительное (+2h, +30m, +1d)."
+            return f"⚠️ Invalid time format: {e}. Use ISO (2026-01-11T14:30:00) or relative (+2h, +30m, +1d)."
         
         if run_time <= now:
-            return "⚠️ Время напоминания должно быть в будущем."
+            return "⚠️ Wake-up time must be in the future."
         
         job_id = f"wakeup_{now.timestamp()}_{hash(context) % 10000}"
         
-        # Используем глобальную функцию _agent_wakeup_job вместо метода класса
-        # Это необходимо для сериализации в SQLAlchemy JobStore
+        # Use global function instead of class method (serialization-safe)
         self._scheduler.add_job(
             _agent_wakeup_job,
             trigger=DateTrigger(run_date=run_time.in_tz(self._user_tz)),
@@ -263,29 +259,29 @@ class NotificationService:
             replace_existing=True
         )
         
-        formatted_time = run_time.format("D MMMM YYYY, HH:mm", locale="ru")
+        formatted_time = run_time.format("D MMMM YYYY, HH:mm", locale="en")
         delta = run_time.diff(now)
         
         if delta.in_hours() >= 1:
-            delta_str = f"через {delta.in_hours()} ч"
+            delta_str = f"in {delta.in_hours()} h"
         else:
-            delta_str = f"через {delta.in_minutes()} мин"
+            delta_str = f"in {delta.in_minutes()} min"
         
         logger.info(f"Scheduled agent wakeup: '{context[:30]}...' at {run_time}")
         
-        return f"⏰ Я поставил себе внутренний будильник на {formatted_time} ({delta_str}):\n\n📌 {context}"
+        return f"⏰ Internal wake-up scheduled for {formatted_time} ({delta_str}):\n\n📌 {context}"
 
     def list_scheduled_notifications(self) -> str:
-        """Показать список запланированных напоминаний."""
+        """Show list of scheduled reminders."""
         jobs = [job for job in self._scheduler.get_jobs() if job.id.startswith("notification_")]
         
         if not jobs:
-            return "📭 Нет запланированных напоминаний."
+            return "📭 No scheduled reminders."
         
-        report = "🔔 <b>Запланированные напоминания:</b>\n\n"
+        report = "🔔 <b>Scheduled reminders:</b>\n\n"
         for job in sorted(jobs, key=lambda j: j.next_run_time):
             run_time = pendulum.instance(job.next_run_time)
-            formatted_time = run_time.format("D MMM HH:mm", locale="ru")
+            formatted_time = run_time.format("D MMM HH:mm", locale="en")
             message = job.args[0] if job.args else "?"
             report += f"⏰ {formatted_time}: {message[:50]}{'...' if len(message) > 50 else ''}\n"
             report += f"   <i>ID: {job.id}</i>\n"
@@ -293,25 +289,25 @@ class NotificationService:
         return report
 
     def cancel_notification(self, job_id: str) -> str:
-        """Отменить запланированное напоминание по ID."""
+        """Cancel scheduled reminder by ID."""
         job_id = job_id.strip()
         
         if not job_id:
-            return "⚠️ Нужно указать ID напоминания (job_id). Используй list_notifications, чтобы увидеть ID."
+            return "⚠️ Reminder ID is required (job_id). Use list_notifications to view IDs."
         
         try:
             self._scheduler.remove_job(job_id)
-            return f"✅ Напоминание отменено (ID: {job_id})"
+            return f"✅ Reminder canceled (ID: {job_id})"
         except Exception as e:
-            return f"⚠️ Не удалось отменить: {e}"
+            return f"⚠️ Failed to cancel: {e}"
 
 
-# --- Service Locator через Container ---
+# --- Service locator via Container ---
 
 def init_notification_system(scheduler: AsyncIOScheduler, bot: "Bot", user_id: str):
     """
-    Инициализация системы уведомлений.
-    Создаёт NotificationService и регистрирует его в контейнере.
+    Initialize notification system.
+    Creates NotificationService and registers it in container.
     """
     service = NotificationService(scheduler, bot, user_id)
     get_container().register_notification_service(service)
@@ -319,8 +315,8 @@ def init_notification_system(scheduler: AsyncIOScheduler, bot: "Bot", user_id: s
 
 def get_notification_service() -> Optional[NotificationService]:
     """
-    Получить инициализированный сервис уведомлений.
-    Возвращает None, если сервис не был инициализирован.
+    Get initialized notification service.
+    Returns None if service has not been initialized.
     """
     try:
         return get_container().notification_service
@@ -328,60 +324,60 @@ def get_notification_service() -> Optional[NotificationService]:
         return None
 
 
-# --- Вспомогательная функция парсинга времени ---
+# --- Helper time parsing function ---
 def _parse_relative_time(now: pendulum.DateTime, time_str: str) -> pendulum.DateTime:
     """
-    Парсит относительное время: +2h, +30m, +1d, +1h30m
+    Parse relative time: +2h, +30m, +1d, +1h30m
     """
     time_str = time_str.lower().replace(" ", "")
     
     if not time_str.startswith("+"):
         raise ValueError("Relative time must start with +")
     
-    time_str = time_str[1:]  # Убираем +
+    time_str = time_str[1:]  # Remove +
     
     hours = 0
     minutes = 0
     days = 0
     
-    # Парсим дни
+    # Parse days
     if "d" in time_str:
         parts = time_str.split("d")
         days = int(parts[0])
         time_str = parts[1] if len(parts) > 1 else ""
     
-    # Парсим часы
+    # Parse hours
     if "h" in time_str:
         parts = time_str.split("h")
         hours = int(parts[0])
         time_str = parts[1] if len(parts) > 1 else ""
     
-    # Парсим минуты
+    # Parse minutes
     if "m" in time_str:
         minutes = int(time_str.replace("m", ""))
     
     return now.add(days=days, hours=hours, minutes=minutes)
 
 
-# --- Функции-обёртки для обратной совместимости ---
-# Эти функции делегируют вызовы к NotificationService
+# --- Wrapper functions for backward compatibility ---
+# These functions delegate calls to NotificationService
 
 async def schedule_notification_tool(args: dict) -> str:
     """
-    Инструмент для планирования ПРОСТОГО напоминания пользователю
-    (обёртка для обратной совместимости).
+    Tool for scheduling a SIMPLE user reminder
+    (backward-compatibility wrapper).
 
-    ВАЖНО:
-    - Используется для односторонних reminders: вода, лекарства, таймер, встреча.
-    - НЕ используется для интерактивного follow-up от агента (для этого schedule_checkin_tool).
-    
-    Параметры:
-    - message: Текст напоминания
-    - time: Время в формате ISO (YYYY-MM-DDTHH:MM:SS) или относительное (+2h, +30m, +1d)
+    IMPORTANT:
+    - Used for one-way reminders: water, meds, timer, meeting.
+    - NOT used for interactive agent follow-ups (use schedule_checkin_tool).
+
+    Params:
+    - message: Reminder text
+    - time: ISO time (YYYY-MM-DDTHH:MM:SS) or relative (+2h, +30m, +1d)
     """
     service = get_notification_service()
     if not service:
-        return "⚠️ Система уведомлений не инициализирована."
+        return "⚠️ Notification system is not initialized."
     
     message = args.get("message", "")
     time_str = args.get("time", "")
@@ -390,22 +386,22 @@ async def schedule_notification_tool(args: dict) -> str:
 
 def list_scheduled_notifications_tool(args: dict) -> str:
     """
-    Показать список запланированных напоминаний (обёртка для обратной совместимости).
+    Show list of scheduled reminders (backward-compatibility wrapper).
     """
     service = get_notification_service()
     if not service:
-        return "⚠️ Система уведомлений не инициализирована."
+        return "⚠️ Notification system is not initialized."
     
     return service.list_scheduled_notifications()
 
 
 def cancel_notification_tool(args: dict) -> str:
     """
-    Отменить запланированное напоминание по ID (обёртка для обратной совместимости).
+    Cancel scheduled reminder by ID (backward-compatibility wrapper).
     """
     service = get_notification_service()
     if not service:
-        return "⚠️ Система уведомлений не инициализирована."
+        return "⚠️ Notification system is not initialized."
     
     job_id = args.get("job_id", "")
     return service.cancel_notification(job_id)
@@ -413,20 +409,20 @@ def cancel_notification_tool(args: dict) -> str:
 
 async def schedule_checkin_tool(args: dict) -> str:
     """
-    Инструмент для планирования чек-ина агента.
+    Tool for scheduling an agent check-in.
 
-        ВАЖНО:
-        - Используется только когда агент должен сам вернуться в диалог
-            и спросить результат/сделать follow-up.
-        - НЕ замена обычному пользовательскому reminder (для него schedule_notification_tool).
-    
-    Параметры:
-    - context: Контекст для пробуждения (напоминание агенту)
-    - time: Время в формате ISO (YYYY-MM-DDTHH:MM:SS) или относительное (+2h, +30m, +1d)
+        IMPORTANT:
+        - Use only when the agent should return to dialog on its own
+          and ask for outcome / perform follow-up.
+        - NOT a replacement for normal user reminders (use schedule_notification_tool).
+
+    Params:
+    - context: Wake-up context (agent reminder)
+    - time: ISO time (YYYY-MM-DDTHH:MM:SS) or relative (+2h, +30m, +1d)
     """
     service = get_notification_service()
     if not service:
-        return "⚠️ Система уведомлений не инициализирована."
+        return "⚠️ Notification system is not initialized."
     
     context = args.get("context", "")
     time_str = args.get("time", "")

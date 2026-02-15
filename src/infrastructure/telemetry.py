@@ -7,7 +7,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Any, Callable
 
-# Настройка структурного логгера
+# Structured logger setup
 class JsonFormatter(logging.Formatter):
     def format(self, record):
         log_obj = {
@@ -28,7 +28,7 @@ handler.setFormatter(JsonFormatter())
 logger.addHandler(handler)
 logger.setLevel(logging.INFO)
 
-# Контекст для Trace ID
+# Context for Trace ID
 _trace_id_ctx: ContextVar[str | None] = ContextVar("trace_id", default=None)
 
 def get_trace_id():
@@ -38,28 +38,28 @@ def set_trace_id(tid):
     _trace_id_ctx.set(tid)
 
 def trace_span(op_name: str):
-    """Декоратор для создания спанов трейсинга [cite: 545]"""
+    """Decorator for creating tracing spans [cite: 545]"""
     def decorator(func: Callable):
         @functools.wraps(func)
         async def wrapper(*args, **kwargs):
             start_time = time.time()
-            # Если trace_id еще нет, создаем новый (начало цепочки)
+            # If trace_id does not exist yet, create a new one (start of chain)
             current_trace = get_trace_id() or str(uuid.uuid4())
             set_trace_id(current_trace)
             
-            # Лог входа (Start Span)
+            # Entry log (Start Span)
             logger.info(f"Start: {op_name}", extra={"props": {
                 "event": "span_start", 
                 "operation": op_name,
                 "trace_id": current_trace,
-                "inputs": str(args)[:200] # Обрезаем для краткости
+                "inputs": str(args)[:200] # Trim for brevity
             }})
             
             try:
                 result = await func(*args, **kwargs)
                 duration = round((time.time() - start_time) * 1000, 2)
                 
-                # Лог успеха (End Span)
+                # Success log (End Span)
                 logger.info(f"End: {op_name}", extra={"props": {
                     "event": "span_end",
                     "operation": op_name,
@@ -70,7 +70,7 @@ def trace_span(op_name: str):
                 return result
             except Exception as e:
                 duration = round((time.time() - start_time) * 1000, 2)
-                # Лог ошибки
+                # Error log
                 logger.error(f"Error in {op_name}: {str(e)}", extra={"props": {
                     "event": "span_error",
                     "operation": op_name,

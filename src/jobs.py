@@ -12,7 +12,7 @@ from src.utils.formatting import safe_send_message
 from src.keyboards import get_confirmation_keyboard
 
 def _extract_approval(text: str):
-    """Возвращает (text_without_tag, approval_ids, batch_id) при наличии тега подтверждения."""
+    """Return (text_without_tag, approval_ids, batch_id) if approval tag exists."""
     match = re.search(r'\[APPROVAL_REQUIRED:([\d,]+)(?:;BATCH:([A-Za-z0-9_-]+))?\]', text)
     if not match:
         return text, [], None
@@ -31,9 +31,9 @@ def _extract_approval(text: str):
     return clean_text, action_ids, match.group(2)
 
 async def evening_daily_review():
-    """Умный вечерний цикл."""
+    """Smart evening cycle."""
     try:
-        logger.info("Запуск Smart Evening Review...")
+        logger.info("Starting Smart Evening Review...")
         
         container = get_container()
         agent = container.core_agent
@@ -45,50 +45,49 @@ async def evening_daily_review():
         today_str = now.to_date_string()
         tomorrow_str = now.add(days=1).to_date_string()
         
-        # Инстанцируем менеджеры здесь
+        # Instantiate managers here
         fit_manager = GoogleFitManager()
         tasks_manager = GoogleTasksManager()
         calendar = GoogleCalendarManager()
         memory = container.memory
         
-        # 1. СБОР ФИЗИОЛОГИИ
+        # 1. PHYSIOLOGY COLLECTION
         sleep_raw = await fit_manager.get_last_night_sleep()
         sleep_hours = 0
-        if "ч" in sleep_raw:
-            try:
-                parts = sleep_raw.split("ч")
-                sleep_hours = int(parts[0].split()[-1])
-            except:
-                sleep_hours = 7
+        try:
+            sleep_match = re.search(r"(\d{1,2})", sleep_raw or "")
+            sleep_hours = int(sleep_match.group(1)) if sleep_match else 7
+        except Exception:
+            sleep_hours = 7
         
         recovery_text = await fit_manager.get_recovery_status()
         nutrition_summary = await fit_manager.get_today_nutrition_summary()
         steps_data = await get_health_data_tool({"metric_type": "steps", "date": "today"})
         
-        # 2. РАСЧЕТ "BODY BATTERY"
+        # 2. "BODY BATTERY" ESTIMATION
         battery_status = "🔋 NORMAL"
         battery_advice = ""
         
         if sleep_hours < 5:
             battery_status = "🪫 CRITICAL LOW"
-            battery_advice = "Критический недосып. Завтра только самое важное. Спать СЕЙЧАС."
+            battery_advice = "Critical sleep deficit. Tomorrow do only top-priority work. Sleep NOW."
         elif sleep_hours < 6.5:
             battery_status = "🔋 LOW CHARGE"
-            battery_advice = "Дефицит сна. Снизь когнитивную нагрузку."
-        elif "повышен" in recovery_text:
+            battery_advice = "Sleep deficit. Reduce cognitive load."
+        elif "elevated" in recovery_text.lower() or "high" in recovery_text.lower():
             battery_status = "⚠️ STRESSED"
-            battery_advice = "Сон в норме, но пульс высокий. Организм борется со стрессом или болезнью."
-        elif "ниже нормы" in recovery_text:
+            battery_advice = "Sleep is acceptable, but pulse is high. Body may be under stress or illness."
+        elif "below normal" in recovery_text.lower() or "lower than normal" in recovery_text.lower():
             battery_status = "⚡ HIGH CHARGE"
-            battery_advice = "Отличное восстановление. Можно брать сложные задачи."
+            battery_advice = "Excellent recovery. You can handle complex tasks."
 
-        # 3. СБОР ЗАДАЧ И КАЛЕНДАРЯ
+        # 3. TASKS AND CALENDAR COLLECTION
         today_calendar = await calendar.list_events(today_str, days=1) 
         tomorrow_calendar = await calendar.list_events(tomorrow_str, days=1)
         pending_tasks = await tasks_manager.list_tasks({"show_completed": False})
         active_goal = await memory.get_active_goals_context()
         
-        # 4. ФОРМИРОВАНИЕ ПРОМПТА
+        # 4. PROMPT ASSEMBLY
         prompt = get_prompt(
             "core_agent.evening_daily_review",
             battery_status=battery_status,
@@ -106,7 +105,7 @@ async def evening_daily_review():
         
         response = await agent.run(prompt)
         final_text, approval_ids, batch_id = _extract_approval(
-            f"🌙 <b>Вечерний Штаб</b>\n\n{response}"
+            f"🌙 <b>Evening Command Brief</b>\n\n{response}"
         )
         await safe_send_message(bot, user_id, final_text)
         if approval_ids:
@@ -115,8 +114,8 @@ async def evening_daily_review():
             first_id = approval_ids[0]
             remaining_ids = approval_ids[1:]
             action = await pending_actions_repo.get_action(first_id)
-            preview = action.preview_text if action else "Черновик создан."
-            approval_text = f"{preview}\n\n❓ <b>Требуется подтверждение:</b>"
+            preview = action.preview_text if action else "Draft created."
+            approval_text = f"{preview}\n\n❓ <b>Confirmation required:</b>"
             await safe_send_message(
                 bot,
                 user_id,
@@ -131,12 +130,12 @@ async def evening_daily_review():
                 )
         
     except Exception as e:
-        logger.error(f"Ошибка в evening_daily_review: {e}")
+        logger.error(f"Error in evening_daily_review: {e}")
 
 async def weekly_review_job():
-    """Еженедельное ревью."""
+    """Weekly review job."""
     try:
-        logger.info("Запуск weekly_review_job...")
+        logger.info("Starting weekly_review_job...")
         container = get_container()
         agent = container.core_agent
         bot = container.bot
@@ -145,7 +144,7 @@ async def weekly_review_job():
         prompt = get_prompt("strategist.weekly_review_system_event")
         response = await agent.run(prompt)
         final_text, approval_ids, batch_id = _extract_approval(
-            f"📊 <b>Итоги недели</b>\n\n{response}"
+            f"📊 <b>Weekly Results</b>\n\n{response}"
         )
         await safe_send_message(bot, user_id, final_text)
         if approval_ids:
@@ -154,8 +153,8 @@ async def weekly_review_job():
             first_id = approval_ids[0]
             remaining_ids = approval_ids[1:]
             action = await pending_actions_repo.get_action(first_id)
-            preview = action.preview_text if action else "Черновик создан."
-            approval_text = f"{preview}\n\n❓ <b>Требуется подтверждение:</b>"
+            preview = action.preview_text if action else "Draft created."
+            approval_text = f"{preview}\n\n❓ <b>Confirmation required:</b>"
             await safe_send_message(
                 bot,
                 user_id,
@@ -169,29 +168,29 @@ async def weekly_review_job():
                     json.dumps(remaining_ids, ensure_ascii=False),
                 )
     except Exception as e:
-        logger.error(f"Ошибка в weekly_review_job: {e}")
+        logger.error(f"Error in weekly_review_job: {e}")
 
 async def monthly_review_job():
-    """Ежемесячное стратегическое ревью."""
+    """Monthly strategic review job."""
     try:
-        logger.info("Запуск Monthly Review...")
+        logger.info("Starting Monthly Review...")
         container = get_container()
         agent = container.strategist
         bot = container.bot
         user_id = container.user_id
 
-        # 1. Определяем временные рамки (прошлый месяц)
+        # 1. Define time range (previous month)
         now = pendulum.now(container.user_tz)
         start_of_last_month = now.subtract(months=1).start_of('month')
         end_of_last_month = now.subtract(months=1).end_of('month')
         days_in_month = start_of_last_month.days_in_month
 
-        # 2. Инициализируем инструменты
+        # 2. Initialize tools
         calendar = GoogleCalendarManager()
         tasks_manager = GoogleTasksManager()
         fit_manager = GoogleFitManager()
 
-        # 3. СБОР ФАКТОВ (Context Injection)
+        # 3. FACT COLLECTION (Context Injection)
         events = await calendar.list_events(
             start_of_last_month.to_date_string(),
             days=days_in_month
@@ -202,46 +201,46 @@ async def monthly_review_job():
         avg_sleep = await fit_manager.get_avg_sleep(days=days_in_month)
         avg_steps = await fit_manager.get_avg_steps(days=days_in_month)
         health_stats = (
-            f"Средний сон: {avg_sleep}\n"
-            f"Средние шаги: {avg_steps}"
+            f"Average sleep: {avg_sleep}\n"
+            f"Average steps: {avg_steps}"
         )
 
         current_goals = await container.memory.get_active_goals_context()
         roadmap_json = await container.goals_repo.get_active_goal()
         roadmap_str = (
             json.dumps(roadmap_json.to_dict(), ensure_ascii=False, indent=2)
-            if roadmap_json else "Нет активной дорожной карты."
+            if roadmap_json else "No active roadmap."
         )
 
-        # 4. Формирование "толстого" контекста
+        # 4. Build rich context
         prompt_context = f"""
-ОТЧЕТНЫЙ ПЕРИОД: {start_of_last_month.to_date_string()} — {end_of_last_month.to_date_string()}
+    REPORT PERIOD: {start_of_last_month.to_date_string()} — {end_of_last_month.to_date_string()}
 
-1. СТРАТЕГИЧЕСКИЕ ЦЕЛИ (Что планировали):
+    1. STRATEGIC GOALS (what was planned):
 {current_goals.text}
 
-2. ДОРОЖНАЯ КАРТА (План):
+    2. ROADMAP (plan):
 {roadmap_str}
 
-3. КАЛЕНДАРЬ (Куда ушло время):
+    3. CALENDAR (where time went):
 {events}
 
-4. ВЫПОЛНЕННЫЕ ЗАДАЧИ (Результат):
+    4. COMPLETED TASKS (output):
 {all_tasks}
 
-5. ЗДОРОВЬЕ:
+    5. HEALTH:
 {health_stats}
 """
 
-        # 5. Запуск мыслительного процесса
+        # 5. Run reasoning pass
         system_prompt = get_prompt("strategist.monthly_review_system_event")
         response = await agent._ask_llm_text(
             system_prompt,
-            f"КОНТЕКСТ ДАННЫХ:\n{prompt_context}"
+            f"DATA CONTEXT:\n{prompt_context}"
         )
 
         final_text, approval_ids, batch_id = _extract_approval(
-            f"🗓 <b>Стратегический отчет за месяц</b>\n\n{response}"
+            f"🗓 <b>Monthly Strategic Report</b>\n\n{response}"
         )
         await safe_send_message(
             bot,
@@ -254,8 +253,8 @@ async def monthly_review_job():
             first_id = approval_ids[0]
             remaining_ids = approval_ids[1:]
             action = await pending_actions_repo.get_action(first_id)
-            preview = action.preview_text if action else "Черновик создан."
-            approval_text = f"{preview}\n\n❓ <b>Требуется подтверждение:</b>"
+            preview = action.preview_text if action else "Draft created."
+            approval_text = f"{preview}\n\n❓ <b>Confirmation required:</b>"
             await safe_send_message(
                 bot,
                 user_id,
@@ -274,7 +273,7 @@ async def monthly_review_job():
 
 async def send_motivation_now(event_name: str):
     """
-    ИСПОЛНИТЕЛЬ: Запускается в точное время события.
+    EXECUTOR: Runs at exact event time.
     """
     try:
         container = get_container()
@@ -292,24 +291,24 @@ async def send_motivation_now(event_name: str):
         prompt = get_prompt(
             "core_agent.morning_motivation",
             current_time=now.format('HH:mm'),
-            first_event_time=now.format('HH:mm'), # Событие происходит прямо сейчас
+            first_event_time=now.format('HH:mm'), # Event is happening right now
             first_event_name=event_name,
             active_goal=active_goal.text,
             today_events=today_events
         )
 
         response = await agent.run(prompt)
-        await bot.send_message(user_id, f"☀️ <b>Доброе утро!</b>\n\n{response}")
+        await bot.send_message(user_id, f"☀️ <b>Good morning!</b>\n\n{response}")
     except Exception as e:
-        logger.error(f"Ошибка отправки мотивации: {e}")
+        logger.error(f"Motivation send error: {e}")
 
 async def plan_morning_motivation():
     """
-    ПЛАНИРОВЩИК: Запускается в 04:00.
-    Ищет первое событие (05:00-08:00) и ставит таймер.
+    PLANNER: Runs at 04:00.
+    Finds first event (05:00-08:00) and schedules timer.
     """
     try:
-        logger.info("📅 Планирование утреннего подъёма...")
+        logger.info("📅 Planning morning wake-up...")
         container = get_container()
         user_tz = container.user_tz
         scheduler = container.scheduler
@@ -317,35 +316,37 @@ async def plan_morning_motivation():
         
         now = pendulum.now(user_tz)
         
-        # Окно поиска: 05:00 - 08:00
+        # Search window: 05:00 - 08:00
         search_start = now.replace(hour=5, minute=0, second=0, microsecond=0)
         search_end = now.replace(hour=8, minute=0, second=0, microsecond=0)
         
-        # Получаем точные данные событий
+        # Fetch raw event data
         raw_events = await calendar._get_raw_events(search_start, search_end)
         
         target_event = None
         target_time = None
         
         for event in raw_events:
-            if 'dateTime' not in event.get('start', {}): continue
+            if 'dateTime' not in event.get('start', {}):
+                continue
                 
             summary = event.get('summary', '').lower()
-            if 'сон' in summary or 'sleep' in summary: continue
+            if 'sleep' in summary:
+                continue
                 
             start_dt = pendulum.parse(event['start']['dateTime']).in_timezone(user_tz)
             
-            # Если событие в целевом окне
+            # If event is inside target window
             if search_start <= start_dt <= search_end:
-                # Ищем самое раннее
+                # Keep earliest event
                 if target_time is None or start_dt < target_time:
                     target_time = start_dt
-                    target_event = event.get('summary', 'Ранний подъём')
+                    target_event = event.get('summary', 'Early wake-up')
 
         if target_time:
-            logger.info(f"⏰ Найдено событие '{target_event}' на {target_time.format('HH:mm')}. Ставлю таймер.")
+            logger.info(f"⏰ Found event '{target_event}' at {target_time.format('HH:mm')}. Scheduling timer.")
             
-            # Ставим одноразовую задачу на точное время
+            # Schedule one-time job at exact time
             scheduler.add_job(
                 send_motivation_now,
                 trigger=DateTrigger(run_date=target_time),
@@ -354,7 +355,7 @@ async def plan_morning_motivation():
                 replace_existing=True
             )
         else:
-            logger.info("🔕 В промежуток 05:00-08:00 событий нет. Мотивация не запланирована.")
+            logger.info("🔕 No events in 05:00-08:00 window. Motivation not scheduled.")
             
     except Exception as e:
-        logger.error(f"Ошибка планирования мотивации: {e}")
+        logger.error(f"Morning motivation scheduling error: {e}")

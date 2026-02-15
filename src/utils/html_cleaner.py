@@ -3,36 +3,36 @@ from bs4 import BeautifulSoup
 
 from src.infrastructure.telemetry import logger
 
-# Разрешенные HTML-теги для Telegram
+# Allowed HTML tags for Telegram
 ALLOWED_TAGS = {"b", "i", "u", "s", "code", "pre", "a", "tg-spoiler"}
 
 
 def sanitize_html(text: str) -> str:
     """
-    Конвертирует Markdown в HTML и валидирует теги для Telegram.
-    Использует BeautifulSoup для надежного парсинга HTML.
+    Convert Markdown to HTML and validate tags for Telegram.
+    Uses BeautifulSoup for robust HTML parsing.
     """
     if not text:
         return ""
 
-    # 0. Удаляем thinking/thought строки (артефакты некоторых моделей)
+    # 0. Remove thinking/thought lines (artifacts from some models)
     text = re.sub(r"^thought:\s*", "", text, flags=re.IGNORECASE | re.MULTILINE)
     text = re.sub(r"^thinking:\s*", "", text, flags=re.IGNORECASE | re.MULTILINE)
 
-    # 1. Очистка галлюцинаций (названия инструментов, лишние ID)
+    # 1. Cleanup hallucinations (tool names, extra IDs)
     text = re.sub(r"resolve_overlaps", "", text, flags=re.IGNORECASE)
     text = re.sub(r"shift_day_schedule", "", text, flags=re.IGNORECASE)
     text = re.sub(r"[\[\(]ID:.*?[\]\)]", "", text, flags=re.IGNORECASE)
 
-    # 2. Markdown -> HTML конвертация
-    text = re.sub(r"^\s*[-*_]{3,}\s*$", "", text, flags=re.MULTILINE)  # Убираем hr
-    text = re.sub(r"^\s*#{1,6}\s+(.*?)\s*$", r"\n<b>\1</b>", text, flags=re.MULTILINE)  # Заголовки
-    text = re.sub(r"^\s*[\-\*]\s+", "• ", text, flags=re.MULTILINE)  # Списки
+    # 2. Markdown -> HTML conversion
+    text = re.sub(r"^\s*[-*_]{3,}\s*$", "", text, flags=re.MULTILINE)  # Remove hr
+    text = re.sub(r"^\s*#{1,6}\s+(.*?)\s*$", r"\n<b>\1</b>", text, flags=re.MULTILINE)  # Headers
+    text = re.sub(r"^\s*[\-\*]\s+", "• ", text, flags=re.MULTILINE)  # Lists
     text = re.sub(r"\*\*(.*?)\*\*", r"<b>\1</b>", text)  # Bold
     text = re.sub(r"(?<!\*)\*(.*?)\*(?!\*)", r"<i>\1</i>", text)  # Italic
-    text = re.sub(r"\n{3,}", "\n\n", text)  # Убираем лишние переносы
+    text = re.sub(r"\n{3,}", "\n\n", text)  # Remove extra line breaks
 
-    # 3. Валидация HTML через BeautifulSoup
+    # 3. Validate HTML via BeautifulSoup
     text = fix_html_tags(text)
 
     return text.strip()
@@ -40,45 +40,45 @@ def sanitize_html(text: str) -> str:
 
 def fix_html_tags(text: str) -> str:
     """
-    Удаляет невалидные теги и исправляет вложенность с помощью BeautifulSoup.
-    Оставляет только разрешенные в Telegram теги.
+    Remove invalid tags and fix nesting via BeautifulSoup.
+    Keep only Telegram-allowed tags.
     """
     try:
         soup = BeautifulSoup(text, "html.parser")
 
-        # Удаляем специальные thinking-теги полностью вместе с содержимым
+        # Remove special thinking tags with their content
         for thinking_tag in soup.find_all(["think", "thinking"]):
             thinking_tag.decompose()
 
-        # Рекурсивно обрабатываем все теги
-        for tag in soup.find_all(True):  # True = все теги
+        # Recursively process all tags
+        for tag in soup.find_all(True):  # True = all tags
             if tag.name not in ALLOWED_TAGS:
-                # Заменяем неразрешенный тег его содержимым (unwrap)
+                # Replace disallowed tag with its content (unwrap)
                 tag.unwrap()
             else:
-                # Для разрешенных тегов: удаляем все атрибуты кроме href для <a>
+                # For allowed tags: remove all attrs except href for <a>
                 if tag.name == "a":
-                    # Оставляем только href
+                    # Keep only href
                     allowed_attrs = {"href": tag.get("href")} if tag.get("href") else {}
                     tag.attrs = allowed_attrs
                 else:
-                    # Удаляем все атрибуты
+                    # Remove all attributes
                     tag.attrs = {}
 
-        # Преобразуем обратно в строку
-        # decode_contents() возвращает содержимое без внешнего тега
+        # Convert back to string
+        # decode_contents() returns content without wrapper tag
         result = soup.decode_contents()
 
         return result
 
     except Exception as e:
-        # Если парсинг не удался, возвращаем текст без HTML
+        # If parsing fails, return plain text
         logger.warning(f"HTML parsing failed: {e}")
         return strip_html(text)
 
 
 def strip_html(text: str) -> str:
-    """Удаляет все HTML-теги для fallback plain text отправки."""
+    """Remove all HTML tags for plain-text fallback sending."""
     if not text:
         return ""
     try:

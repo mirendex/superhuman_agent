@@ -1,10 +1,10 @@
 """
-ToolExecutor - Выполнитель инструментов.
+ToolExecutor - tool execution engine.
 
-Отвечает за маппинг имен функций на их реализации и выполнение.
-Разгружает LifeOSAgent._handle_chat_mode от громоздкой логики if/elif.
+Responsible for mapping function names to implementations and running them.
+Keeps LifeOSAgent._handle_chat_mode free from bulky if/elif chains.
 
-Использование:
+Usage:
     executor = ToolExecutor(health_coach=health_coach)
     result = await executor.execute("list_calendar_events", {"date": "2026-01-15"})
 """
@@ -14,7 +14,7 @@ from typing import Any, Dict, Optional, Callable, Awaitable, TYPE_CHECKING
 from src.infrastructure.telemetry import logger
 from src.infrastructure.container import get_container
 
-# Импортируем все tool-функции
+# Import all tool functions
 from src.tools.calendar_tools import (
     list_calendar_events_tool,
     create_calendar_event_tool,
@@ -37,7 +37,7 @@ from src.tools.planning_tools import (
     update_strategy_tool,
 )
 from src.tools.profile_tools import (
-    update_user_profile_tool,  # <--- Добавить это
+    update_user_profile_tool,
     save_user_fact_tool,
     get_knowledge_base_tool,
     manage_memory_tool,
@@ -48,7 +48,7 @@ from src.tools.notification_tools import (
     schedule_notification_tool,
     list_scheduled_notifications_tool,
     cancel_notification_tool,
-    schedule_checkin_tool,  # <--- Добавлено
+    schedule_checkin_tool,
 )
 from src.tools.checkin_tools import (
     list_checkins_tool,
@@ -61,33 +61,33 @@ if TYPE_CHECKING:
     from src.protocols import HealthCoachProtocol
 
 
-# Прогресс-сообщения для UI
+# UI progress messages
 TOOL_PROGRESS_MESSAGES: Dict[str, tuple[str, str]] = {
-    "list_calendar_events": ("📅 Смотрю календарь...", "🔍"),
-    "create_calendar_event": ("➕ Создаю событие...", "📝"),
-    "update_calendar_event": ("✏️ Обновляю событие...", "🔄"),
-    "delete_calendar_event": ("🗑️ Удаляю событие...", "❌"),
-    "batch_update_schedule": ("📦 Пакетное обновление...", "⚡"),
-    "shift_day_schedule": ("⏰ Сдвигаю расписание...", "🕒"),
-    "find_calendar_slots": ("🔎 Ищу свободное время...", "📅"),
-    "get_health_data": ("📊 Получаю данные здоровья...", "❤️"),
-    "log_nutrition": ("🍽️ Записываю питание...", "🍎"),
-    "save_user_fact": ("🧠 Запоминаю информацию...", "💾"),
-    "get_knowledge_base": ("📚 Ищу в базе знаний...", "🔍"),
-    "list_tasks": ("✅ Загружаю задачи...", "📝"),
-    "create_task": ("➕ Создаю задачу...", "✅"),
-    "update_task": ("✏️ Обновляю задачу...", "🔄"),
-    "schedule_notification": ("🔔 Создаю напоминание...", "⏰"),
-    "consult_health_specialist": ("🧑‍⚕️ Консультируюсь со специалистом...", "🏥"),
-    "get_current_strategy_json": ("🎯 Загружаю стратегию...", "📊"),
-    "update_strategy": ("🎯 Обновляю стратегию...", "🚀"),
-    "list_checkins": ("⏰ Загружаю чекины...", "📋"),
-    "create_checkin": ("➕ Создаю чекин...", "⏰"),
-    "update_checkin": ("✏️ Обновляю чекин...", "🔄"),
-    "delete_checkin": ("🗑️ Удаляю чекин...", "❌"),
+    "list_calendar_events": ("📅 Checking calendar...", "🔍"),
+    "create_calendar_event": ("➕ Creating event...", "📝"),
+    "update_calendar_event": ("✏️ Updating event...", "🔄"),
+    "delete_calendar_event": ("🗑️ Deleting event...", "❌"),
+    "batch_update_schedule": ("📦 Batch update...", "⚡"),
+    "shift_day_schedule": ("⏰ Shifting schedule...", "🕒"),
+    "find_calendar_slots": ("🔎 Finding free time...", "📅"),
+    "get_health_data": ("📊 Fetching health data...", "❤️"),
+    "log_nutrition": ("🍽️ Logging nutrition...", "🍎"),
+    "save_user_fact": ("🧠 Saving info...", "💾"),
+    "get_knowledge_base": ("📚 Searching knowledge base...", "🔍"),
+    "list_tasks": ("✅ Loading tasks...", "📝"),
+    "create_task": ("➕ Creating task...", "✅"),
+    "update_task": ("✏️ Updating task...", "🔄"),
+    "schedule_notification": ("🔔 Creating reminder...", "⏰"),
+    "consult_health_specialist": ("🧑‍⚕️ Consulting specialist...", "🏥"),
+    "get_current_strategy_json": ("🎯 Loading strategy...", "📊"),
+    "update_strategy": ("🎯 Updating strategy...", "🚀"),
+    "list_checkins": ("⏰ Loading check-ins...", "📋"),
+    "create_checkin": ("➕ Creating check-in...", "⏰"),
+    "update_checkin": ("✏️ Updating check-in...", "🔄"),
+    "delete_checkin": ("🗑️ Deleting check-in...", "❌"),
 }
 
-# Опасные инструменты, требующие подтверждения
+# Sensitive tools requiring confirmation
 SENSITIVE_TOOLS = {
     "create_calendar_event",
     "delete_calendar_event",
@@ -99,7 +99,7 @@ SENSITIVE_TOOLS = {
     "update_task"
 }
 
-# Инструменты, требующие подключенного Google
+# Tools requiring connected Google integration
 GOOGLE_TOOLS = {
     "list_calendar_events",
     "create_calendar_event",
@@ -120,14 +120,14 @@ GOOGLE_TOOLS = {
 }
 
 class ToolExecutionResult:
-    """Результат выполнения инструмента."""
+    """Tool execution result."""
     
     def __init__(
         self,
         result: str,
         requires_short_response: bool = False,
         short_response_prompt: Optional[str] = None,
-        # Новые поля для Human-in-the-Loop
+        # Human-in-the-Loop fields
         requires_approval: bool = False,
         approval_id: Optional[int] = None
     ):
@@ -143,21 +143,21 @@ class ToolExecutionResult:
 
 class ToolExecutor:
     """
-    Исполнитель инструментов агента.
-    
-    Централизует выполнение всех tool-функций. Убирает из агента
-    громоздкий if/elif блок и делает расширение инструментов простым.
+    Agent tool executor.
+
+    Centralizes all tool execution and keeps agent code clean.
+    Makes extension with new tools straightforward.
     """
     
     def __init__(self, health_coach: Optional["HealthCoachProtocol"] = None):
         """
         Args:
-            health_coach: Экземпляр HealthCoach для медицинских консультаций.
+            health_coach: HealthCoach instance for medical consultations.
         """
         self._health_coach = health_coach
         
-        # Маппинг имен инструментов на их реализации
-        # Для sync-функций используем обертку
+        # Map tool names to implementations
+        # Use wrapper for sync functions
         self._tools: Dict[str, Callable[[Dict[str, Any]], Awaitable[Any]]] = {
             # Calendar
             "list_calendar_events": self._wrap_async(list_calendar_events_tool),
@@ -174,14 +174,14 @@ class ToolExecutor:
             "delete_task": self._wrap_async(delete_task_tool),
             "complete_task": self._wrap_async(complete_task_tool),
             # Profile & Memory
-            "update_user_profile": self._wrap_async(update_user_profile_tool), # <--- Добавить это
+            "update_user_profile": self._wrap_async(update_user_profile_tool),
             "save_user_fact": self._wrap_async(save_user_fact_tool),
             "get_knowledge_base": self._wrap_async(get_knowledge_base_tool),
             "manage_memory": self._wrap_async(manage_memory_tool),
             "forget_topic": self._wrap_async(forget_topic_tool),
             # Health
             "get_health_data": self._wrap_async(get_health_data_tool),
-            "log_nutrition": self._log_nutrition,  # Специальная обработка
+            "log_nutrition": self._log_nutrition,  # Special handling
             # Strategy
             "get_current_strategy_json": self._wrap_async(get_current_strategy_json_tool),
             "update_strategy": self._wrap_async(update_strategy_tool),
@@ -189,7 +189,7 @@ class ToolExecutor:
             "schedule_notification": self._wrap_async(schedule_notification_tool),
             "list_notifications": self._wrap_sync(list_scheduled_notifications_tool),
             "cancel_notification": self._wrap_sync(cancel_notification_tool),
-            "schedule_checkin": self._wrap_async(schedule_checkin_tool),  # <--- Добавлено
+            "schedule_checkin": self._wrap_async(schedule_checkin_tool),
             # Check-ins (persistent schedules)
             "list_checkins": self._wrap_async(list_checkins_tool),
             "create_checkin": self._wrap_async(create_checkin_tool),
@@ -213,21 +213,21 @@ class ToolExecutor:
     
     async def _log_nutrition(self, args: Dict[str, Any]) -> ToolExecutionResult:
         """
-        Специальный обработчик для log_nutrition.
-        Возвращает результат с флагом для короткого комментария.
+        Special handler for log_nutrition.
+        Returns result with a flag for short follow-up comment.
         """
         result = await log_nutrition_tool(args)
         return ToolExecutionResult(
             result=result,
             requires_short_response=True,
             short_response_prompt=(
-                "Еда записана. Дай ТОЛЬКО 1 предложение-комментарий "
-                "(вписывается ли в режим дня). КБЖУ уже показано — НЕ ПОВТОРЯЙ."
+                "Food logged. Give ONLY one short comment sentence "
+                "(whether it fits the day plan). Calories/macros are already shown — DO NOT repeat."
             )
         )
     
     async def _consult_health_specialist(self, args: Dict[str, Any]) -> str:
-        """Консультация с HealthCoach."""
+        """Consult HealthCoach."""
         if self._health_coach is None:
             raise RuntimeError(
                 "HealthCoach not provided to ToolExecutor. "
@@ -238,34 +238,34 @@ class ToolExecutor:
     
     def get_progress_message(self, tool_name: str) -> Optional[tuple[str, str]]:
         """
-        Возвращает прогресс-сообщение для инструмента (message, emoji).
-        Возвращает None если сообщение не определено.
+        Return progress message for a tool (message, emoji).
+        Returns None if no message is configured.
         """
         return TOOL_PROGRESS_MESSAGES.get(tool_name)
     
     def is_known_tool(self, tool_name: str) -> bool:
-        """Проверяет, известен ли инструмент."""
+        """Check whether tool name is known."""
         return tool_name in self._tools
     
     async def execute(
         self,
         tool_name: str,
         args: Dict[str, Any],
-        bypass_safety: bool = False, # Флаг для выполнения подтвержденных действий
+        bypass_safety: bool = False, # Flag for confirmed-action execution
         batch_id: str | None = None,
     ) -> ToolExecutionResult:
         """
-        Выполняет инструмент по имени.
-        
+        Execute tool by name.
+
         Args:
-            tool_name: Имя инструмента (например, "list_calendar_events")
-            args: Аргументы инструмента
-            
+            tool_name: Tool name (e.g. "list_calendar_events")
+            args: Tool arguments
+
         Returns:
-            ToolExecutionResult с результатом выполнения
-            
+            ToolExecutionResult with execution result
+
         Raises:
-            ValueError: Если инструмент неизвестен
+            ValueError: If tool is unknown
         """
         if tool_name not in self._tools:
             logger.warning(f"Unknown tool requested: {tool_name}")
@@ -278,22 +278,22 @@ class ToolExecutor:
                 if container.auth_service.has_pending_auth():
                     return ToolExecutionResult(
                         result=(
-                            "🔴 Google не подключен. Заверши авторизацию: "
-                            "отправь код командой /authcode КОД."
+                            "🔴 Google is not connected. Complete authorization: "
+                            "send code with /authcode YOUR_CODE."
                         )
                     )
                 return ToolExecutionResult(
-                    result="🔴 Google не подключен. Используй /auth для подключения."
+                    result="🔴 Google is not connected. Use /auth to connect."
                 )
 
         # --- HUMAN-IN-THE-LOOP INTERCEPTION ---
         if tool_name in SENSITIVE_TOOLS and not bypass_safety:
             logger.info(f"🛡️ Intercepting sensitive tool: {tool_name}")
             try:
-                # 1. Запускаем инструмент в режиме Dry Run (получаем превью)
+                # 1. Run tool in Dry Run mode (get preview)
                 preview_text = await self._tools[tool_name](args, dry_run=True)
 
-                # 2. Сохраняем в БД через Container -> Memory
+                # 2. Save draft via Container -> pending_actions_repo
                 container = get_container()
                 duplicate_id = await container.pending_actions_repo.find_duplicate_action(
                     user_id=container.user_id,
@@ -316,7 +316,7 @@ class ToolExecutor:
                     batch_id=batch_id,
                 )
 
-                # 3. Возвращаем результат, требующий подтверждения
+                # 3. Return result that requires approval
                 return ToolExecutionResult(
                     result=f"Action Drafted. ID: {action_id}",
                     requires_approval=True,

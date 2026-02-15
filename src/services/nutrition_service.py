@@ -36,9 +36,9 @@ async def process_nutrition_photo(
     try:
         analysis = json.loads(analysis_json)
     except json.JSONDecodeError as exc:
-        raise ValueError("Некорректный JSON от NutritionExpert") from exc
+        raise ValueError("Invalid JSON from NutritionExpert") from exc
 
-    dish_name = analysis.get("dish_name", "Неизвестное блюдо")
+    dish_name = analysis.get("dish_name", "Unknown dish")
     calories = analysis.get("calories", 0)
     portion_grams = analysis.get("portion_grams", 0)
 
@@ -58,16 +58,16 @@ async def process_nutrition_photo(
     system_msg = {
         "role": "system",
         "content": (
-            "Ты — опытный нутрициолог LifeOS. Твоя задача — дать краткий совет (1-2 предложения) перед приемом пищи."
-            "Будь объективен. Если это вредно — скажи мягко, но честно."
+            "You are an experienced LifeOS nutrition specialist. Give short pre-meal advice (1-2 sentences)."
+            "Be objective. If it is unhealthy, say so gently but honestly."
         ),
     }
     user_msg = {
         "role": "user",
         "content": (
-            f"Я хочу съесть: {dish_name} ({calories} ккал, Б{nutrition_data['protein']} Ж{nutrition_data['fat']} У{nutrition_data['carbs']}).\n"
-            f"Сегодня уже съедено: {today_summary}.\n\n"
-            "Дай совет: вписывается ли это в рацион? На что обратить внимание?"
+            f"I want to eat: {dish_name} ({calories} kcal, P{nutrition_data['protein']} F{nutrition_data['fat']} C{nutrition_data['carbs']}).\n"
+            f"Already eaten today: {today_summary}.\n\n"
+            "Please advise: does this fit the diet and what should I watch out for?"
         ),
     }
 
@@ -79,16 +79,16 @@ async def process_nutrition_photo(
     advice = llm_response.choices[0].message.content.strip()
 
     kbju_text = (
-        f"⚖️ <b>{portion_grams}</b> г\n"
-        f"🔥 <b>{calories}</b> ккал\n"
-        f"🥩 Б: {nutrition_data['protein']}г | 🧈 Ж: {nutrition_data['fat']}г | 🍞 У: {nutrition_data['carbs']}г"
+        f"⚖️ <b>{portion_grams}</b> g\n"
+        f"🔥 <b>{calories}</b> kcal\n"
+        f"🥩 P: {nutrition_data['protein']}g | 🧈 F: {nutrition_data['fat']}g | 🍞 C: {nutrition_data['carbs']}g"
     )
 
     response_text = (
         f"🍽 <b>{dish_name}</b>\n"
         f"{kbju_text}\n\n"
         f"💡 <i>{advice}</i>\n\n"
-        "📝 <b>Записать в журнал?</b>"
+        "📝 <b>Save to nutrition log?</b>"
     )
 
     return NutritionPhotoResult(

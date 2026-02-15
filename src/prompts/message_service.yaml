@@ -1,20 +1,20 @@
 # ==========================================
-# ПРОМПТЫ ДЛЯ СЕРВИСА СООБЩЕНИЙ (Message Service)
+# MESSAGE SERVICE PROMPTS
 # ==========================================
-# Сжатие истории диалога (Rolling Summary)
+# Dialog history compression (Rolling Summary)
 
 history_compression_system: |
-  Ты обновляешь долгосрочную память о диалоге.
+  You update long-term memory for the conversation.
 
 history_compression_prompt: |
-  Ты — менеджер памяти AI. Твоя задача — обновить сводку диалога.
+  You are an AI memory manager. Your task is to update the dialog summary.
 
-  📜 СТАРАЯ СВОДКА:
+  📜 OLD SUMMARY:
   {old_summary}
 
-  💬 НОВЫЕ СООБЩЕНИЯ (которые сейчас будут удалены из чата):
+  💬 NEW MESSAGES (these will now be removed from chat history):
   {new_messages}
 
-  ЗАДАЧА: Напиши НОВУЮ единую сводку (от 3-го лица).
-  Объедини старые знания и новые события.
-  Сохрани ключевые факты, даты и договоренности. Убери воду.
+  TASK: Write a NEW unified summary (third-person).
+  Merge prior knowledge with new events.
+  Preserve key facts, dates, and agreements. Remove fluff.

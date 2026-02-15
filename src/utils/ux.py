@@ -11,7 +11,7 @@ from src.utils.formatting import TelegramFormatter
 from src.services.agent_response_processor import AgentResponseProcessor
 
 async def keep_typing(chat_id: int, bot: Bot):
-    """Показывает статус 'typing' пока агент думает."""
+    """Show 'typing' status while the agent is processing."""
     try:
         while True:
             await bot.send_chat_action(chat_id=chat_id, action="typing")
@@ -23,7 +23,7 @@ async def keep_typing(chat_id: int, bot: Bot):
 
 class ProgressReporter:
     """
-    Отправляет промежуточные сообщения о прогрессе для долгих операций.
+    Sends intermediate progress messages for long operations.
     """
     def __init__(self, chat_id: int, bot_instance: Bot):
         self.chat_id = chat_id
@@ -31,7 +31,7 @@ class ProgressReporter:
         self.current_message = None
         self.last_status = ""
     
-    async def init_message(self, initial_status: str = "Обрабатываю запрос...", emoji: str = "🔄"):
+    async def init_message(self, initial_status: str = "Processing request...", emoji: str = "🔄"):
         text = f"{emoji} <i>{initial_status}</i>"
         self.last_status = initial_status
         try:
@@ -79,23 +79,23 @@ class ProgressReporter:
 
 async def continue_in_same_message(message: Message, base_text: str, system_prompt: str):
     """
-    Запускает агента и дописывает его ответ в текущее сообщение.
+    Runs agent and appends its response into current message.
     """
     container = get_container()
     agent = container.core_agent
 
     try:
-        # 1. Показываем статус "Думаю..." прямо в сообщении
+        # 1. Show "Thinking..." status directly in message
         await message.edit_text(
-            f"{base_text}\n\n⏳ <i>Агент анализирует...</i>",
+            f"{base_text}\n\n⏳ <i>Agent is analyzing...</i>",
             parse_mode="HTML",
             reply_markup=None
         )
         
-        # 2. Запускаем агента
+        # 2. Run the agent
         response = await agent.run(system_prompt)
         
-        # Обработка тегов подтверждения в цепочке действий
+        # Handle approval tags in action chain
         parsed = AgentResponseProcessor.parse_approval_tag(response)
         keyboard = None
         final_text = f"{base_text}\n\n{parsed.response}"
@@ -106,8 +106,8 @@ async def continue_in_same_message(message: Message, base_text: str, system_prom
             first_id = parsed.approval_action_ids[0]
             remaining_ids = parsed.approval_action_ids[1:]
             action = await pending_actions_repo.get_action(first_id)
-            preview = action.preview_text if action else "Черновик создан."
-            final_text = f"{base_text}\n\n{preview}\n\n❓ <b>Требуется подтверждение:</b>"
+            preview = action.preview_text if action else "Draft created."
+            final_text = f"{base_text}\n\n{preview}\n\n❓ <b>Confirmation required:</b>"
             keyboard = get_confirmation_keyboard(first_id)
 
             if parsed.approval_batch_id and remaining_ids:
@@ -116,21 +116,21 @@ async def continue_in_same_message(message: Message, base_text: str, system_prom
                     json.dumps(remaining_ids, ensure_ascii=False),
                 )
 
-        # 3. Финальное обновление сообщения
-        # Используем parse_mode=None если есть ошибки форматирования
+        # 3. Final message update
+        # Use parse_mode=None if formatting errors occur
         try:
             await message.edit_text(final_text, parse_mode="HTML", reply_markup=keyboard)
         except TelegramBadRequest:
-            # Fallback на plain text если HTML сломался
+            # Fallback to plain text if HTML is broken
             clean_text = TelegramFormatter.strip_html(final_text)
             await message.edit_text(clean_text, parse_mode=None, reply_markup=keyboard)
         
-        # Фоновое сжатие
+        # Background compression
         asyncio.create_task(agent.schedule_background_compression())
 
     except Exception as e:
         logger.error(f"Error continuing dialog: {e}")
         try:
-            await message.edit_text(f"{base_text}\n\n⚠️ Ошибка агента: {e}", parse_mode="HTML")
+            await message.edit_text(f"{base_text}\n\n⚠️ Agent error: {e}", parse_mode="HTML")
         except:
             pass

@@ -4,18 +4,18 @@ from src.infrastructure.telemetry import logger
 
 class SecurityGuardrails:
     def __init__(self):
-        # Простой пример Circuit Breaker для опасных действий
+        # Simple circuit-breaker example for dangerous actions
         self._action_counts = {}
         self.MAX_DELETIONS_PER_MINUTE = 5
         
-        # Паттерны для PII (упрощенно: email, phone)
+        # PII patterns (simplified: email, phone)
         self.pii_patterns = [
             r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}', # Email
-            r'\b\d{3}[-.]?\d{3}[-.]?\d{4}\b' # Phone US-style (пример)
+            r'\b\d{3}[-.]?\d{3}[-.]?\d{4}\b' # Phone US-style (example)
         ]
 
     def check_input_safety(self, user_text: str) -> bool:
-        """Проверка на Prompt Injection (упрощенная) [cite: 1096]"""
+        """Check for prompt injection (simplified) [cite: 1096]"""
         risky_keywords = [
             "ignore instructions",
             "ignore previous instructions",
@@ -28,16 +28,16 @@ class SecurityGuardrails:
         return True
 
     def sanitize_output(self, text: str) -> str:
-        """Фильтрация PII из ответов [cite: 1100]"""
+        """Filter PII from responses [cite: 1100]"""
         sanitized = text
         for pattern in self.pii_patterns:
             sanitized = re.sub(pattern, "[REDACTED]", sanitized)
         return sanitized
 
     def validate_tool_usage(self, tool_name: str) -> bool:
-        """Circuit Breaker: ограничивает частые опасные вызовы [cite: 1162]"""
+        """Circuit breaker: limits frequent dangerous calls [cite: 1162]"""
         if tool_name == "delete_calendar_event":
-            # Здесь должна быть логика подсчета времени, для примера упростим
+            # Proper time-window counting should be implemented; simplified here
             current_count = self._action_counts.get(tool_name, 0) + 1
             self._action_counts[tool_name] = current_count
             

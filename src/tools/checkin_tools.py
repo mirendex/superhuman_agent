@@ -10,9 +10,9 @@ async def list_checkins_tool(args: dict):
     checkins = await repo.get_all()
 
     if not checkins:
-        return "🔕 Нет запланированных активностей."
+        return "🔕 No scheduled activities."
 
-    report = "⏰ <b>Запланированные активности (Check-ins):</b>\n"
+    report = "⏰ <b>Scheduled activities (Check-ins):</b>\n"
     for checkin in checkins:
         status = "✅" if checkin.is_active else "❌"
         report += f"{status} [ID: {checkin.id}] <b>{checkin.cron_schedule}</b>: {checkin.context}\n"
@@ -26,14 +26,14 @@ async def create_checkin_tool(args: dict):
     context = (args.get("context") or "").strip()
 
     if not schedule:
-        return "⚠️ Нужно указать schedule."
+        return "⚠️ schedule is required."
     if not context:
-        return "⚠️ Нужно указать context."
+        return "⚠️ context is required."
 
     new_checkin = await repo.add_checkin(schedule, context)
     return (
-        f"✅ Создан новый чекин [ID: {new_checkin.id}] на <b>{schedule}</b>.\n"
-        f"Задача: {context}"
+        f"✅ New check-in created [ID: {new_checkin.id}] with schedule <b>{schedule}</b>.\n"
+        f"Context: {context}"
     )
 
 
@@ -43,12 +43,12 @@ async def delete_checkin_tool(args: dict):
     try:
         checkin_id = int(args.get("checkin_id"))
     except (TypeError, ValueError):
-        return "⚠️ checkin_id должен быть целым числом."
+        return "⚠️ checkin_id must be an integer."
 
     success = await repo.delete_checkin(checkin_id)
     if success:
-        return f"🗑 Чекин {checkin_id} удален."
-    return f"⚠️ Чекин {checkin_id} не найден."
+        return f"🗑 Check-in {checkin_id} deleted."
+    return f"⚠️ Check-in {checkin_id} not found."
 
 
 async def update_checkin_tool(args: dict):
@@ -57,7 +57,7 @@ async def update_checkin_tool(args: dict):
     try:
         checkin_id = int(args.get("checkin_id"))
     except (TypeError, ValueError):
-        return "⚠️ checkin_id должен быть целым числом."
+        return "⚠️ checkin_id must be an integer."
 
     updates = {}
 
@@ -69,9 +69,9 @@ async def update_checkin_tool(args: dict):
         updates["is_active"] = bool(args["is_active"])
 
     if not updates:
-        return "⚠️ Нет данных для обновления."
+        return "⚠️ No update data provided."
 
     success = await repo.update_checkin(checkin_id, **updates)
     if success:
-        return f"✏️ Чекин {checkin_id} обновлен."
-    return f"⚠️ Ошибка обновления чекина {checkin_id}."
+        return f"✏️ Check-in {checkin_id} updated."
+    return f"⚠️ Failed to update check-in {checkin_id}."

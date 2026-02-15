@@ -360,20 +360,20 @@ class AgentMemory:
                     raw_text = raw_text[:raw_text.rfind('}') + 1]
                 data = json.loads(raw_text)
                 weeks = data.get('weeks', [])
-                month_name = data.get('month_name', 'Текущий месяц')
+                month_name = data.get('month_name', 'Current month')
 
                 if weeks:
-                    report += f"\n⚔️ **ТАКТИКА ({month_name})**:\n"
+                    report += f"\n⚔️ **TACTICS ({month_name})**:\n"
 
                     current_week_idx = self._find_current_week_index(weeks, now)
 
                     for i, w in enumerate(weeks):
-                        week_dates = w.get('week_dates', f'Неделя {i+1}')
+                        week_dates = w.get('week_dates', f'Week {i+1}')
                         week_goal = w.get('week_goal', '')
 
                         if i == current_week_idx:
-                            report += f"📅 **{week_dates}** ← ТЕКУЩАЯ\n"
-                            report += f"   🎯 Цель: {week_goal}\n"
+                            report += f"📅 **{week_dates}** ← CURRENT\n"
+                            report += f"   🎯 Goal: {week_goal}\n"
                             for task in w.get('key_tasks', []):
                                 report += f"   ▫️ {task}\n"
                         else:
@@ -381,12 +381,12 @@ class AgentMemory:
                             report += f"{status} {week_dates}: {week_goal}\n"
 
             except Exception as e:
-                report += f"\n(Ошибка чтения тактики: {e})"
+                report += f"\n(Tactics read error: {e})"
 
         return TextResult(report)
     
     def _find_current_week_index(self, weeks: list, now) -> int:
-        """Находит индекс текущей недели по датам."""
+        """Find the current week index by date range."""
         import re
         
         current_day = now.day
@@ -421,11 +421,11 @@ class AgentMemory:
         return 0
 
     async def get_month_reviews(self) -> TextResult:
-        """Получает обзоры за месяц."""
+        """Get month review summaries."""
         await self._ensure_initialized()
         reviews = await self.reviews_repo.get_recent_reviews(limit=4)
         if not reviews:
-            return TextResult("Нет данных за месяц.")
+            return TextResult("No monthly data.")
         report = ""
         for r in reversed(reviews):
             report += f"Week ({r.week_start_date}): {r.completion_percentage}% done. Wins: {r.key_wins}. Issues: {r.blockers}\n"

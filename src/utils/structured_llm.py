@@ -1,8 +1,8 @@
 """
-Утилита для получения структурированных ответов от LLM.
+Utility for obtaining structured responses from LLM.
 
-Использует библиотеку instructor для гарантированного
-получения валидного JSON согласно Pydantic схемам.
+Uses instructor library to guarantee valid JSON
+according to Pydantic schemas.
 """
 
 import os
@@ -18,12 +18,12 @@ T = TypeVar('T', bound=BaseModel)
 
 class StructuredLLMClient:
     """
-    Клиент для получения структурированных ответов от LLM.
-    
-    Использует instructor для:
-    - Автоматической валидации по Pydantic схемам
-    - Retry при невалидных ответах
-    - Поддержки различных провайдеров (OpenAI, OpenRouter)
+    Client for structured LLM responses.
+
+    Uses instructor for:
+    - Automatic Pydantic validation
+    - Retry on invalid outputs
+    - Multi-provider support (OpenAI, OpenRouter)
     """
     
     def __init__(
@@ -35,10 +35,10 @@ class StructuredLLMClient:
     ):
         """
         Args:
-            api_key: API ключ (по умолчанию из OPENROUTER_API_KEY)
-            base_url: URL API (по умолчанию OpenRouter)
-            model: Модель по умолчанию (из LLM_MODEL_NAME или google/gemini-3-flash-preview)
-            default_headers: Дополнительные заголовки
+            api_key: API key (default from OPENROUTER_API_KEY)
+            base_url: API URL (default OpenRouter)
+            model: Default model (from LLM_MODEL_NAME or google/gemini-3-flash-preview)
+            default_headers: Additional headers
         """
         self.model = model or os.getenv("LLM_MODEL_NAME", "google/gemini-3-flash-preview")
         
@@ -58,7 +58,7 @@ class StructuredLLMClient:
                     "or pass api_key explicitly."
                 )
 
-        # Создаём базовый AsyncOpenAI клиент
+        # Create base AsyncOpenAI client
         base_client = AsyncOpenAI(
             api_key=resolved_api_key,
             base_url=base_url or "https://openrouter.ai/api/v1",
@@ -69,8 +69,8 @@ class StructuredLLMClient:
         )
         self.base_client = base_client
         
-        # Оборачиваем в instructor для structured outputs
-        # mode=instructor.Mode.JSON гарантирует JSON ответ
+        # Wrap with instructor for structured outputs
+        # mode=instructor.Mode.JSON enforces JSON responses
         self.client = instructor.from_openai(base_client, mode=instructor.Mode.JSON)
     
     @retry(
@@ -88,17 +88,17 @@ class StructuredLLMClient:
         temperature: float = 0.7
     ) -> Optional[T]:
         """
-        Создаёт структурированный ответ согласно Pydantic модели.
-        
+        Create structured response according to a Pydantic model.
+
         Args:
-            response_model: Pydantic класс для валидации ответа
-            messages: Список сообщений (system, user, assistant)
-            model: Модель (опционально, по умолчанию из конструктора)
-            max_retries: Кол-во попыток при ошибке валидации
-            temperature: Температура генерации
-        
+            response_model: Pydantic class used for response validation
+            messages: List of messages (system, user, assistant)
+            model: Model (optional, defaults to constructor model)
+            max_retries: Retry count for validation failures
+            temperature: Generation temperature
+
         Returns:
-            Валидированный объект response_model или None при ошибке
+            Validated response_model instance or None on error
         
         Example:
             >>> class UserIntent(BaseModel):
@@ -107,7 +107,7 @@ class StructuredLLMClient:
             >>> 
             >>> intent = await client.create(
             ...     response_model=UserIntent,
-            ...     messages=[{"role": "user", "content": "Да, утверждаю"}]
+            ...     messages=[{"role": "user", "content": "Yes, I approve"}]
             ... )
             >>> print(intent.action)  # "APPROVE"
         """
@@ -129,8 +129,8 @@ class StructuredLLMClient:
         temperature: float = 0.7
     ) -> Optional[T]:
         """
-        Создаёт структурированный ответ согласно Pydantic модели.
-        Возвращает None при ошибке.
+        Create structured response according to Pydantic model.
+        Returns None on error.
         """
         try:
             return await self._create_with_retry(
@@ -158,15 +158,15 @@ class StructuredLLMClient:
         max_tokens: Optional[int] = None
     ) -> str:
         """
-        Получает обычный текстовый ответ (без структурирования).
-        
+        Get plain text response (without structuring).
+
         Args:
-            messages: Список сообщений
-            model: Модель (опционально)
-            temperature: Температура генерации
-        
+            messages: Message list
+            model: Model (optional)
+            temperature: Generation temperature
+
         Returns:
-            Текст ответа или сообщение об ошибке
+            Response text or error message
         """
         resp = await self.base_client.chat.completions.create(
             model=model or self.model,
@@ -184,8 +184,8 @@ class StructuredLLMClient:
         max_tokens: Optional[int] = None
     ) -> str:
         """
-        Получает обычный текстовый ответ (без структурирования).
-        Возвращает текст или сообщение об ошибке.
+        Get plain text response (without structuring).
+        Returns text or error message.
         """
         try:
             return await self._create_text_with_retry(
@@ -196,7 +196,7 @@ class StructuredLLMClient:
             )
         except Exception as e:
             logger.error(f"LLM Text Error: {e}")
-            return "⚠️ Ошибка API."
+            return "⚠️ API error."
 
     @retry(
         retry=retry_if_exception_type((APIConnectionError, RateLimitError)),
@@ -206,22 +206,22 @@ class StructuredLLMClient:
     )
     async def create_chat(self, **kwargs) -> Any:
         """
-        Универсальный метод для raw chat.completions.create
-        (поддержка tools, response_format, max_tokens и т.д.).
+        Universal wrapper for raw chat.completions.create
+        (supports tools, response_format, max_tokens, etc.).
         """
         return await self.base_client.chat.completions.create(**kwargs)
 
 
-# Singleton экземпляр для простого использования
+# Singleton instance for convenient use
 _default_client: Optional[StructuredLLMClient] = None
 
 
 def get_structured_client() -> StructuredLLMClient:
     """
-    Возвращает singleton экземпляр StructuredLLMClient.
-    
+    Return singleton StructuredLLMClient instance.
+
     Returns:
-        Настроенный клиент для structured outputs
+        Configured client for structured outputs
     """
     global _default_client
     if _default_client is None:

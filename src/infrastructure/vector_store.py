@@ -87,9 +87,9 @@ class ChromaVectorStore:
                 name="user_facts",
                 metadata={"hnsw:space": "cosine"},
             )
-            logger.info("ChromaDB инициализирован", path=chroma_path)
+            logger.info("ChromaDB initialized", path=chroma_path)
         except Exception as e:
-            logger.warning("Ошибка инициализации ChromaDB", error=str(e))
+            logger.warning("ChromaDB initialization error", error=str(e))
             self._client = None
             self._collection = None
 
@@ -104,7 +104,7 @@ class ChromaVectorStore:
                 metadatas=[{"category": category}],
             )
         except Exception as e:
-            logger.warning("Ошибка синхронизации с ChromaDB", error=str(e))
+            logger.warning("ChromaDB sync error", error=str(e))
 
     async def update_fact(self, fact_id: int, embedding: List[float], text: str, category: str) -> None:
         if not self._collection or not embedding:
@@ -117,7 +117,7 @@ class ChromaVectorStore:
                 metadatas=[{"category": category}],
             )
         except Exception as e:
-            logger.warning("Ошибка обновления в ChromaDB", fact_id=fact_id, error=str(e))
+            logger.warning("ChromaDB update error", fact_id=fact_id, error=str(e))
 
     async def delete_fact(self, fact_id: int) -> None:
         if not self._collection:
@@ -125,7 +125,7 @@ class ChromaVectorStore:
         try:
             self._collection.delete(ids=[str(fact_id)])
         except Exception as e:
-            logger.warning("Ошибка удаления из ChromaDB", fact_id=fact_id, error=str(e))
+            logger.warning("ChromaDB delete error", fact_id=fact_id, error=str(e))
 
     async def delete_facts(self, fact_ids: List[int]) -> None:
         if not self._collection or not fact_ids:
@@ -133,7 +133,7 @@ class ChromaVectorStore:
         try:
             self._collection.delete(ids=[str(fid) for fid in fact_ids])
         except Exception as e:
-            logger.warning("Ошибка пакетного удаления из ChromaDB", ids_count=len(fact_ids), error=str(e))
+            logger.warning("ChromaDB batch delete error", ids_count=len(fact_ids), error=str(e))
 
     async def search(
         self,
@@ -182,7 +182,7 @@ class ChromaVectorStore:
                     entries.append((fact_id, doc, float(similarity)))
             return entries
         except Exception as e:
-            logger.warning("Ошибка поиска в ChromaDB", error=str(e))
+            logger.warning("ChromaDB search error", error=str(e))
             return []
 
 
@@ -261,6 +261,6 @@ def build_vector_store(
         return ChromaVectorStore(db_path)
 
     if use_chroma and not CHROMADB_AVAILABLE:
-        logger.info("ChromaDB не установлен, используется SQLite + numpy для векторного поиска")
+        logger.info("ChromaDB not installed; using SQLite + numpy for vector search")
 
     return NumpyVectorStore(session_maker)

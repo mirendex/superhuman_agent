@@ -1,23 +1,23 @@
 # ==========================================
-# ПРОМПТЫ ДЛЯ АНАЛИЗА ПИТАНИЯ (Nutrition Expert)
+# NUTRITION ANALYSIS PROMPTS
 # ==========================================
-# Анализ фото еды и расчет КБЖУ.
+# Food photo analysis and calorie/macro estimation.
 
-# Промпт для анализа фото еды
+# Food photo analysis prompt
 food_analysis_prompt: |
-  Проанализируй фото еды.
+  Analyze the food photo.
   
-  ЗАДАЧА:
-  1. Определи блюдо/продукты на фото
-  2. Оцени порцию (примерный вес в граммах)
-  3. Рассчитай КБЖУ (калории, белки, жиры, углеводы)
-  4. Дай краткий совет (полезность, баланс макронутриентов)
+  TASK:
+  1. Identify dish/food items in the image
+  2. Estimate portion size (approximate grams)
+  3. Calculate calories/macros (protein, fat, carbs)
+  4. Provide a short advice note (health value, macro balance)
   
-  ВЕРНИ СТРОГИЙ JSON:
+  RETURN STRICT JSON:
   {{
-      "dish_name": "Название блюда (например 'Овсянка с ягодами')",
-      "summary": "Краткое описание на русском с советом (1-2 предложения)",
-      "meal_type": "breakfast | lunch | dinner | snack (определи по времени и типу блюда: 04:00-11:59 → breakfast, 12:00-16:59 → lunch, 17:00-21:59 → dinner, 22:00-03:59 → snack)",
+      "dish_name": "Dish name (e.g. 'Oatmeal with berries')",
+      "summary": "Short English description with advice (1-2 sentences)",
+      "meal_type": "breakfast | lunch | dinner | snack (infer by time and dish type: 04:00-11:59 → breakfast, 12:00-16:59 → lunch, 17:00-21:59 → dinner, 22:00-03:59 → snack)",
       "portion_grams": 250,
       "calories": 350,
       "protein": 12,
@@ -25,31 +25,31 @@ food_analysis_prompt: |
       "carbs": 45
   }}
   
-  ВАЖНО:
-  - Будь реалистичен с размером порции (оценивай по визуальному размеру)
-  - Калории должны соответствовать указанным БЖУ: белки*4 + жиры*9 + углеводы*4 ≈ калории
-  - Если на фото несколько блюд — суммируй их
+  IMPORTANT:
+  - Be realistic with portion size (estimate visually)
+  - Calories should match macros: protein*4 + fat*9 + carbs*4 ≈ calories
+  - If there are multiple dishes, sum them
 
-# Промпт для оценки дневного рациона
+# Prompt for daily nutrition assessment
 daily_summary_prompt: |
-  Проанализируй дневной рацион пользователя.
+  Analyze the user's daily nutrition.
   
-  ЗАПИСИ ЗА ДЕНЬ:
+  DAILY LOG:
   {meals_log}
   
-  ЦЕЛЕВОЙ РЕЖИМ: {calorie_target}
+  TARGET MODE: {calorie_target}
   
-  Оцени:
-  1. Достигнута ли цель по калориям?
-  2. Баланс макронутриентов (белки/жиры/углеводы)
-  3. Что можно улучшить?
+  Evaluate:
+  1. Was calorie goal reached?
+  2. Macro balance (protein/fat/carbs)
+  3. What can be improved?
 
-# Промпт для рекомендации следующего приема пищи
+# Prompt for next meal recommendation
 meal_recommendation_prompt: |
-  На основе уже съеденного сегодня:
+  Based on what has been eaten today:
   {eaten_today}
   
-  Целевой бюджет: {remaining_calories} ккал
-  Нужно добрать: белка {remaining_protein}г, углеводов {remaining_carbs}г
+  Target remaining budget: {remaining_calories} kcal
+  Still needed: protein {remaining_protein}g, carbs {remaining_carbs}g
   
-  Предложи оптимальный вариант следующего приема пищи.
+  Suggest the optimal next meal.

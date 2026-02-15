@@ -13,11 +13,11 @@ def extract_profile_updates_from_text(text: str) -> Dict[str, Any]:
 
     updates: Dict[str, Any] = {}
 
-    height_match = re.search(r"(?:рост|height)[\s:-]*(\d{2,3})", text, re.IGNORECASE)
+    height_match = re.search(r"(?:height)[\s:-]*(\d{2,3})", text, re.IGNORECASE)
     if height_match:
         updates["height"] = int(height_match.group(1))
 
-    weight_match = re.search(r"(?:вес|weight)[\s:-]*(\d{2,3}(?:[.,]\d)?)", text, re.IGNORECASE)
+    weight_match = re.search(r"(?:weight)[\s:-]*(\d{2,3}(?:[.,]\d)?)", text, re.IGNORECASE)
     if weight_match:
         updates["weight"] = float(weight_match.group(1).replace(",", "."))
 
@@ -29,7 +29,7 @@ class UserProfileService:
         self._profile_repo = profile_repo
 
     async def sync_profile_from_text(self, text: str) -> Optional[Dict[str, Any]]:
-        """Извлекает биометрию из текста и обновляет профиль."""
+        """Extract biometrics from text and update profile."""
         try:
             updates = extract_profile_updates_from_text(text)
             if not updates:

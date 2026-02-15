@@ -48,7 +48,7 @@ async def compress_history(
     conversation_text = "\n".join(conversation_lines)
 
     old_summary = await get_last_summary_fact()
-    old_summary_text = old_summary[1] if old_summary else "Нет предыдущей истории."
+    old_summary_text = old_summary[1] if old_summary else "No previous history."
     old_summary_id = old_summary[0] if old_summary else None
 
     try:
@@ -79,7 +79,7 @@ async def compress_history(
             )
             new_summary = resp.choices[0].message.content.strip()
     except Exception as e:
-        logger.warning("Ошибка LLM при сжатии истории", error=str(e))
+        logger.warning("LLM error during history compression", error=str(e))
         return False
 
     if old_summary_id:
@@ -89,7 +89,7 @@ async def compress_history(
     await save_summary_fact(new_summary)
 
     logger.info(
-        "История сжата (Rolling Update)",
+        "History compressed (Rolling Update)",
         msgs_deleted=len(to_compress),
         old_len=len(old_summary_text),
         new_len=len(new_summary),

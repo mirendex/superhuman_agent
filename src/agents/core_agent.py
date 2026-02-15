@@ -18,7 +18,7 @@ from src.tools.executor import ToolExecutor
 from src.tools.definitions import get_tools_for_intent, IDLE_TOOLS
 from src.utils.html_cleaner import sanitize_html
 
-# Используем Protocol для type hints - избегаем циклических импортов
+# Use Protocol for type hints to avoid cyclic imports
 if TYPE_CHECKING:
     from src.protocols import (
         MemoryProtocol,
@@ -34,38 +34,38 @@ if TYPE_CHECKING:
     from src.services.token_service import TokenService
 
 # ==========================================
-# ОСНОВНОЙ АГЕНТ
+# CORE AGENT
 # ==========================================
 
 class LifeOSAgent:
     """
-    Основной агент LifeOS.
-    
-    Принимает зависимости через ServiceContainer. Не создаёт их самостоятельно.
-    Если зависимости не внедрены - падает с понятной ошибкой.
+    Main LifeOS agent.
+
+    Receives dependencies via ServiceContainer and does not create them itself.
+    If dependencies are missing, it fails with a clear error.
     """
     
-    # Токен-ориентированное управление историей
-    # Агрессивные лимиты для экономии токенов
-    CONTEXT_WINDOW_TOKENS = 32_000  # Консервативный лимит для избежания "тупления"
-    TOKEN_COMPRESSION_THRESHOLD = 0.30  # Сжимаем рано (при 30% заполнении ~9600 токенов)
-    HISTORY_KEEP_RECENT = 4  # Последние 4 сообщения (2 пары user/assistant)
-    RESERVED_TOKENS_FOR_RESPONSE = 4_000  # Резерв для ответа модели
-    MAX_HISTORY_MESSAGES = 10  # Жёсткий лимит (было 15)
+    # Token-oriented history management
+    # Aggressive limits to reduce token usage
+    CONTEXT_WINDOW_TOKENS = 32_000  # Conservative limit to avoid degradation
+    TOKEN_COMPRESSION_THRESHOLD = 0.30  # Compress early (30% fill ~= 9600 tokens)
+    HISTORY_KEEP_RECENT = 4  # Last 4 messages (2 user/assistant pairs)
+    RESERVED_TOKENS_FOR_RESPONSE = 4_000  # Reserved for model response
+    MAX_HISTORY_MESSAGES = 10  # Hard cap (was 15)
     
-    # Фоновое сжатие истории
-    _compression_lock: asyncio.Lock = None  # Инициализируется в __init__
+    # Background history compression
+    _compression_lock: asyncio.Lock = None  # Initialized in __init__
     _compression_task: Optional[asyncio.Task] = None
     
     def __init__(self, container: ServiceContainer):
         """
-        Инициализация агента.
-        
+        Agent initialization.
+
         Args:
-            container: ServiceContainer с зависимостями. ОБЯЗАТЕЛЕН.
-            
+            container: ServiceContainer with dependencies. REQUIRED.
+
         Raises:
-            ValueError: Если container не передан.
+            ValueError: If container is not provided.
         """
         if container is None:
             raise ValueError(
@@ -84,22 +84,22 @@ class LifeOSAgent:
         self.calendar_manager = GoogleCalendarManager()
         self.security = SecurityGuardrails()
         
-        # ToolExecutor для выполнения инструментов
-        # Инициализируется лениво при первом вызове (после полной инициализации контейнера)
+        # ToolExecutor for tool execution
+        # Lazily initialized on first use (after full container init)
         self._tool_executor: Optional[ToolExecutor] = None
         
-        # Фоновое сжатие истории (не блокирует ответ пользователю)
+        # Background history compression (non-blocking for user response)
         self._compression_lock = asyncio.Lock()
         self._compression_task: Optional[asyncio.Task] = None
-        self._compression_needed = False  # Флаг: нужно ли сжатие после ответа
+        self._compression_needed = False  # Flag: compression needed after response
     
     @property
     def memory(self) -> "MemoryProtocol":
         """
-        Возвращает Memory из контейнера.
-        
+        Return Memory from container.
+
         Raises:
-            RuntimeError: Если Memory не зарегистрирован в контейнере.
+            RuntimeError: If Memory is not registered in container.
         """
         return self._container.memory
 
@@ -126,57 +126,55 @@ class LifeOSAgent:
     @property
     def client(self) -> AsyncOpenAI:
         """
-        Backward-compatible доступ к LLM клиенту.
-        Нужен для компонентов, ожидающих `agent.client`.
+        Backward-compatible access to LLM client.
+        Needed for components expecting `agent.client`.
         """
         return self.llm.base_client
     
     @property
     def health_coach(self) -> "HealthCoachProtocol":
         """
-        Возвращает HealthCoach из контейнера.
-        
+        Return HealthCoach from container.
+
         Raises:
-            RuntimeError: Если HealthCoach не зарегистрирован в контейнере.
+            RuntimeError: If HealthCoach is not registered in container.
         """
         return self._container.health_coach
     
     @property
     def strategist(self) -> "StrategistProtocol":
         """
-        Возвращает Strategist из контейнера.
-        
+        Return Strategist from container.
+
         Raises:
-            RuntimeError: Если Strategist не зарегистрирован в контейнере.
+            RuntimeError: If Strategist is not registered in container.
         """
         return self._container.strategist
     
     @property
     def tool_executor(self) -> ToolExecutor:
-        """
-        Возвращает ToolExecutor (создаётся лениво при первом обращении).
-        """
+        """Return ToolExecutor (lazy-initialized on first access)."""
         if self._tool_executor is None:
             self._tool_executor = ToolExecutor(health_coach=self.health_coach)
         return self._tool_executor
 
     # ==========================================
-    # ФОНОВОЕ СЖАТИЕ ИСТОРИИ (Background Compression)
+    # BACKGROUND HISTORY COMPRESSION
     # ==========================================
     
     async def _check_compression_needed(self) -> None:
         """
-        Быстрая проверка нужно ли сжатие (не блокирует).
-        Только устанавливает флаг - сжатие запускается отдельно.
+        Fast non-blocking check whether compression is needed.
+        Only sets a flag; compression starts separately.
         """
         try:
             message_count = await self.messages_repo.get_message_count()
             if message_count >= self.MAX_HISTORY_MESSAGES:
                 self._compression_needed = True
-                logger.info(f"📊 История: {message_count} сообщений — сжатие запланировано (фоновое)")
+                logger.info(f"📊 History: {message_count} messages — compression scheduled (background)")
                 return
             
-            # Проверка по токенам (быстрая операция)
+            # Token-based check (fast operation)
             history_tokens = await self.messages_repo.count_history_tokens(self.token_service.count_tokens)
             max_history_tokens = int(
                 (self.CONTEXT_WINDOW_TOKENS - self.RESERVED_TOKENS_FOR_RESPONSE) 
@@ -185,32 +183,32 @@ class LifeOSAgent:
             
             if history_tokens >= max_history_tokens:
                 self._compression_needed = True
-                logger.info(f"📊 История: {history_tokens:,} токенов (лимит: {max_history_tokens:,}) — сжатие запланировано (фоновое)")
+                logger.info(f"📊 History: {history_tokens:,} tokens (limit: {max_history_tokens:,}) — compression scheduled (background)")
         except Exception as e:
-            logger.warning(f"Ошибка проверки сжатия: {e}")
+            logger.warning(f"Compression check error: {e}")
     
     async def schedule_background_compression(self) -> None:
         """
-        Запускает сжатие истории в фоновом режиме.
-        Вызывать ПОСЛЕ отправки ответа пользователю.
-        
-        Особенности:
-        - Не блокирует основной поток
-        - Использует lock для предотвращения параллельных сжатий
-        - Логирует результат
+        Start history compression in background mode.
+        Call AFTER sending response to user.
+
+        Features:
+        - Non-blocking main flow
+        - Uses lock to prevent parallel compression
+        - Logs result
         """
         if not self._compression_needed:
             return
         
-        # Сбрасываем флаг сразу
+        # Reset flag immediately
         self._compression_needed = False
         
-        # Если уже есть активная задача сжатия — не запускаем новую
+        # If compression task is already active, do not start another
         if self._compression_task and not self._compression_task.done():
-            logger.debug("Сжатие уже выполняется, пропускаем")
+            logger.debug("Compression already running, skipping")
             return
         
-        # Запускаем фоновую задачу
+        # Start background task
         self._compression_task = asyncio.create_task(
             self._do_background_compression(),
             name="history_compression"
@@ -218,12 +216,12 @@ class LifeOSAgent:
     
     async def _do_background_compression(self) -> None:
         """
-        Выполняет сжатие истории (внутренний метод).
-        Использует lock для thread-safety.
+        Execute history compression (internal method).
+        Uses lock for thread-safety.
         """
         async with self._compression_lock:
             try:
-                logger.info("🗜️ Запуск фонового сжатия истории...")
+                logger.info("🗜️ Starting background history compression...")
                 start_time = asyncio.get_event_loop().time()
                 
                 success = await self.memory.compress_history(
@@ -235,12 +233,12 @@ class LifeOSAgent:
                 elapsed = asyncio.get_event_loop().time() - start_time
                 
                 if success:
-                    logger.info(f"✅ Фоновое сжатие завершено за {elapsed:.1f}с")
+                    logger.info(f"✅ Background compression finished in {elapsed:.1f}s")
                 else:
-                    logger.debug(f"Сжатие не требуется (мало сообщений)")
+                    logger.debug("Compression not required (few messages)")
                     
             except Exception as e:
-                logger.warning(f"❌ Ошибка фонового сжатия: {e}")
+                logger.warning(f"❌ Background compression error: {e}")
 
     @trace_span("llm_call")
     async def _safe_api_call(self, **kwargs):
@@ -261,22 +259,22 @@ class LifeOSAgent:
             return data.get("intent", "CHAT")
         except: return "CHAT"
 
-    # --- ОБНОВЛЕННЫЙ МЕТОД В КЛАССЕ LifeOSAgent ---
+    # --- Updated method in LifeOSAgent ---
     async def _construct_context(self) -> str:
         now = pendulum.now(self.user_tz)
         
-        # 1. Загружаем данные параллельно
+        # 1. Load data in parallel
         profile_task = self.memory.get_profile_str()
         goals_task = self.memory.get_active_goals_context()
-        summary_task = self.memory.get_last_conversation_summary() # <--- Читаем сводку
+        summary_task = self.memory.get_last_conversation_summary()
         
         profile, goals, summary = await asyncio.gather(profile_task, goals_task, summary_task)
         
-        if 0 <= now.hour < 5: part_of_day = "ГЛУБОКАЯ НОЧЬ"
-        elif 5 <= now.hour < 12: part_of_day = "УТРО"
-        elif 12 <= now.hour < 18: part_of_day = "ДЕНЬ"
-        elif 18 <= now.hour < 23: part_of_day = "ВЕЧЕР"
-        else: part_of_day = "НОЧЬ"
+        if 0 <= now.hour < 5: part_of_day = "DEEP NIGHT"
+        elif 5 <= now.hour < 12: part_of_day = "MORNING"
+        elif 12 <= now.hour < 18: part_of_day = "DAY"
+        elif 18 <= now.hour < 23: part_of_day = "EVENING"
+        else: part_of_day = "NIGHT"
         
         time_str = f"{now.to_datetime_string()} | {now.format('h:mm A')} | {part_of_day}"
 
@@ -287,16 +285,16 @@ class LifeOSAgent:
                 max_events=12
             )
         except: 
-            today_ev = "Нет данных."
+            today_ev = "No data."
         
-        # 2. Собираем контекст. Сводку ставим высоко, чтобы задать предысторию.
+        # 2. Build context. Place summary near top to preserve prior narrative.
         context_parts = [
-            f"📅 СЕЙЧАС: {time_str} (День недели: {now.format('dddd', locale='ru')})",
+            f"📅 NOW: {time_str} (Weekday: {now.format('dddd', locale='en')})",
             f"TZ: {self.user_tz}",
-            summary.text,      # <--- Вставляем "РАНЕЕ В ДИАЛОГЕ"
+            summary.text,
             profile.text,
             goals.text,
-            f"📆 КАЛЕНДАРЬ (Ближайшие 48ч):{today_ev}"
+            f"📆 CALENDAR (Next 48h):{today_ev}"
         ]
         
         return "\n".join([p for p in context_parts if p])
@@ -304,39 +302,39 @@ class LifeOSAgent:
     @trace_span("agent_run")
     async def run(self, user_text: str, progress_callback: Optional[Callable[[str, str], Awaitable[None]]] = None):
         """
-        Основная точка входа для обработки сообщения пользователя.
-        
+        Main entry point for handling user messages.
+
         Args:
-            user_text: Текст сообщения пользователя
-            progress_callback: Асинхронная функция для отправки прогресс-сообщений.
-                                Сигнатура: async def callback(status: str, emoji: str) -> None
+            user_text: User message text
+            progress_callback: Async callback for progress updates.
+                                Signature: async def callback(status: str, emoji: str) -> None
         """
         
-        # Вспомогательная функция для отправки прогресса
+        # Helper function for progress updates
         async def report_progress(status: str, emoji: str = "⏳"):
             if progress_callback:
                 await progress_callback(status, emoji)
         
-        # 0. Сохраняем сообщение пользователя в историю
+        # 0. Save user message into history
         await self.messages_repo.add_message({
             "role": "user", 
             "content": user_text,
             "timestamp": pendulum.now().to_iso8601_string()
         })
         
-        # 0a. Проверяем нужно ли фоновое сжатие (БЕЗ БЛОКИРОВКИ)
-        # Сжатие будет выполнено ПОСЛЕ ответа пользователю через schedule_background_compression()
+        # 0a. Check if background compression is needed (NON-BLOCKING)
+        # Compression will run AFTER responding via schedule_background_compression()
         await self._check_compression_needed()
         
-        # 1. Проверка безопасности
+        # 1. Safety check
         if not self.security.check_input_safety(user_text):
             return "⚠️ Blocked by safety filters."
 
-        # 2. ПЕРЕХВАТ СИСТЕМНЫХ КОМАНД СБРОСА
+        # 2. INTERCEPT SYSTEM RESET COMMANDS
         if user_text.strip() == "/reset_planning":
             await self.system_state_repo.set_state("planning_phase", "IDLE")
             deleted_count = await self.facts_repo.delete_planning_artifacts()
-            return f"❌ Создание стратегии отменено. Все временные данные удалены ({deleted_count}). Календарь не затронут."
+            return f"❌ Strategy creation cancelled. All temporary data removed ({deleted_count}). Calendar was not changed."
 
         if user_text.strip() == "/full_reset":
             await self._container.ensure_db_initialized()
@@ -361,44 +359,44 @@ class LifeOSAgent:
             GoogleFitManager.disable_connection()
 
             return (
-                "🧹 Полный сброс выполнен.\n"
-                "— Настройки и память очищены\n"
-                "— Google отключён\n"
-                "— Стратегии и глобальные цели сохранены\n"
-                f"(Удалено фактов: {deleted_facts})"
+                "🧹 Full reset completed.\n"
+                "— Settings and memory cleared\n"
+                "— Google disconnected\n"
+                "— Strategies and global goals preserved\n"
+                f"(Facts removed: {deleted_facts})"
             )
             
         if user_text.strip() == "/reset":
             await self.messages_repo.clear_history()
             await self.system_state_repo.set_state("planning_phase", "IDLE")
-            return "🧹 Чат очищен."
+            return "🧹 Chat cleared."
             
-        # 3. Обработка системных событий
-        if user_text.startswith("SYSTEM_EVENT:") or user_text.startswith("SYSTEM_WAKEUP:"):  # <--- Добавлено SYSTEM_WAKEUP
+        # 3. Handle system events
+        if user_text.startswith("SYSTEM_EVENT:") or user_text.startswith("SYSTEM_WAKEUP:"):
             return await self._handle_chat_mode(user_text, report_progress, intent="CALENDAR")
         
-        # 4. Классификация намерения и определение фазы
+        # 4. Intent classification and phase detection
         intent = await self._classify_intent(user_text)
         current_phase = await self.system_state_repo.get_state("planning_phase", "IDLE")
 
-        # --- ЛОГИКА МАРШРУТИЗАЦИИ ---
+        # --- ROUTING LOGIC ---
         
-        # Если мы в процессе планирования, ЛЮБОЕ сообщение (кроме явной отмены) отправляем Стратегу.
+        # If planning is active, route ANY message (except explicit cancel) to Strategist.
         if current_phase != "IDLE":
-             await report_progress("🧠 Работаю над стратегией...", "🎯")
+             await report_progress("🧠 Working on your strategy...", "🎯")
              return sanitize_html(await self.strategist.run_conversation(user_text, progress_callback))
 
-        # Запуск новой цели -> переход к Стратегу
+        # New goal flow -> hand over to Strategist
         if intent == "NEW_GOAL":
-            await report_progress("🎯 Запускаю планирование цели...", "🚀")
+            await report_progress("🎯 Starting goal planning...", "🚀")
             await self.system_state_repo.set_state("planning_phase", "PHASE_0_INTERVIEW")
             await self.memory.save_fact(f"TEMP_GOAL_CONTEXT: {user_text}", "planning_temp")
             return sanitize_html(await self.strategist.run_conversation(user_text, progress_callback))
             
-        # Обычный чат / Команды
+        # Regular chat / command flow
         extra_instruction = ""
         if intent == "STRATEGY_UPDATE":
-            extra_instruction = "\n\nSYSTEM ENFORCEMENT: Пользователь меняет долгосрочные планы. Вызови update_strategy и почисти память от черновиков."
+            extra_instruction = "\n\nSYSTEM ENFORCEMENT: User is updating long-term plans. Call update_strategy and clear draft artifacts from memory."
         
         return self.security.sanitize_output(
             await self._handle_chat_mode(user_text + extra_instruction, report_progress, intent=intent)
@@ -411,26 +409,26 @@ class LifeOSAgent:
         intent: str = "CALENDAR"
     ) -> str:
         """
-        Режим 'Умного помощника' с доступом к инструментам.
-        
+        Smart assistant mode with tool access.
+
         Args:
-            user_text: Текст пользователя
-            report_progress: Callback для прогресса
-            intent: Классифицированный intent для динамической загрузки инструментов
+            user_text: User text
+            report_progress: Progress callback
+            intent: Classified intent for dynamic tool loading
         """
         context_str = await self._construct_context()
         
-        # Загружаем системный промпт из YAML
+        # Load system prompt from YAML
         system_prompt = get_prompt("core_agent.system_prompt", context=context_str)
 
         messages = [
             {"role": "system", "content": system_prompt},
         ] + await self.messages_repo.get_recent_history(10) + [{"role": "user", "content": user_text}]
         
-        # 💡 Динамическая загрузка инструментов на основе intent
-        # Экономит ~60-70% токенов на описание инструментов
+        # 💡 Dynamic tool loading based on intent
+        # Saves ~60-70% of tool description tokens
         tools = get_tools_for_intent(intent)
-        logger.info(f"Intent: {intent} -> загружено {len(tools)} инструментов (вместо {len(IDLE_TOOLS)})")
+        logger.info(f"Intent: {intent} -> loaded {len(tools)} tools (instead of {len(IDLE_TOOLS)})")
 
         turn_count = 0
         max_turns = 10
@@ -449,7 +447,7 @@ class LifeOSAgent:
             ai_msg = response.choices[0].message
             
             if not ai_msg.tool_calls:
-                content = ai_msg.content or "Готово."
+                content = ai_msg.content or "Done."
                 content, inline_checkins = self._extract_inline_checkins(content)
                 for checkin in inline_checkins:
                     try:
@@ -461,7 +459,7 @@ class LifeOSAgent:
 
             messages.append(ai_msg)
             
-            # Stuck Detector (Предохранитель от зацикливания)
+            # Stuck detector (loop safeguard)
             if turn_count == 5:
                 logger.warning("Agent is stuck loop > 5. Injecting guidance.")
                 messages.append({
@@ -472,7 +470,7 @@ class LifeOSAgent:
             for tool in ai_msg.tool_calls:
                 fn_name = tool.function.name
 
-                # Детектор повторного использования инструмента в рамках одного ответа
+                # Detect repeated tool usage within one response
                 tool_usage[fn_name] = tool_usage.get(fn_name, 0) + 1
                 if tool_usage[fn_name] == 3:
                     logger.warning(f"Tool loop detected for {fn_name}. Injecting warning.")
@@ -494,14 +492,14 @@ class LifeOSAgent:
                     if self.tool_executor.is_sensitive_tool(fn_name) and current_batch_id is None:
                         current_batch_id = uuid.uuid4().hex
                     
-                    # 🔄 Прогресс-сообщения через ToolExecutor
+                    # 🔄 Progress updates via ToolExecutor
                     if report_progress:
                         progress_msg = self.tool_executor.get_progress_message(fn_name)
                         if progress_msg:
                             msg, emoji = progress_msg
                             await report_progress(msg, emoji)
                     
-                    # ✨ Выполнение через ToolExecutor (вместо громоздкого if/elif)
+                    # ✨ Execute via ToolExecutor (instead of bulky if/elif)
                     exec_result = await self.tool_executor.execute(fn_name, args, batch_id=current_batch_id)
 
                     # --- NEW: HANDLE CONFIRMATION REQUEST ---
@@ -512,7 +510,7 @@ class LifeOSAgent:
 
                     res = exec_result.result
                     
-                    # Специальная обработка для log_nutrition (требует короткий комментарий)
+                    # Special handling for log_nutrition (requires short comment)
                     if exec_result.requires_short_response:
                         messages.append({"role": "tool", "tool_call_id": tool.id, "name": fn_name, "content": str(res)})
                         messages.append({
@@ -548,7 +546,7 @@ class LifeOSAgent:
                         json.dumps({"approved": [], "rejected": []}, ensure_ascii=False),
                     )
 
-                summary_header = f"Нужно подтверждение для {len(approval_ids)} действий."
+                summary_header = f"Confirmation required for {len(approval_ids)} actions."
                 if previews:
                     preview_block = "\n\n".join([f"{i+1}. {p}" for i, p in enumerate(previews)])
                     summary_text = f"{summary_header}\n\n{preview_block}"
@@ -561,14 +559,14 @@ class LifeOSAgent:
             
             turn_count += 1
 
-        return "⚠️ Слишком много шагов."
+        return "⚠️ Too many steps."
 
 
     def _extract_inline_checkins(self, text: str) -> tuple[str, list[dict]]:
         """
-        Извлекает inline-теги чек-инов из текста и возвращает очищенный текст.
-        Формат тега: [schedule_checkin(YYYY-MM-DD HH:MM, "контекст")]
-        или [scheduled_checkin(...)].
+        Extract inline check-in tags and return cleaned text.
+        Tag format: [schedule_checkin(YYYY-MM-DD HH:MM, "context")]
+        or [scheduled_checkin(...)].
         """
         if not text:
             return text, []

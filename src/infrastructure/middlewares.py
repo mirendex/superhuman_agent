@@ -1,7 +1,7 @@
 """
-Middleware для aiogram 3.x.
+Middleware for aiogram 3.x.
 
-Централизованная обработка: авторизация, логирование и т.д.
+Centralized handling: authorization, logging, etc.
 """
 
 import os
@@ -13,10 +13,9 @@ from loguru import logger
 
 class AccessControlMiddleware(BaseMiddleware):
     """
-    Middleware для ограничения доступа к боту.
-    
-    Пропускает только сообщения от пользователя с ID,
-    указанным в переменной окружения ALLOWED_USER_ID.
+    Middleware for bot access restriction.
+
+    Allows only events from a user ID specified in ALLOWED_USER_ID.
     """
     
     def __init__(self):
@@ -31,33 +30,33 @@ class AccessControlMiddleware(BaseMiddleware):
         data: Dict[str, Any]
     ) -> Any:
         """
-        Проверяет доступ пользователя перед вызовом handler.
-        
+        Validate user access before invoking handler.
+
         Returns:
-            Результат handler или None (если доступ запрещён)
+            Handler result or None (if access denied)
         """
         user_id = None
         
-        # Извлекаем user_id в зависимости от типа события
+        # Extract user_id based on event type
         if isinstance(event, Message):
             user_id = str(event.from_user.id) if event.from_user else None
         elif isinstance(event, CallbackQuery):
             user_id = str(event.from_user.id) if event.from_user else None
         
-        # Проверка доступа
+        # Access check
         if user_id != self.allowed_user_id:
             logger.debug(f"Access denied for user {user_id}")
-            return None  # Молча игнорируем
+            return None  # Silently ignore
         
-        # Доступ разрешён — передаём управление handler'у
+        # Access granted -> pass control to handler
         return await handler(event, data)
 
 
 class LoggingMiddleware(BaseMiddleware):
     """
-    Middleware для логирования входящих событий.
-    
-    Логирует тип события и время обработки.
+    Middleware for incoming event logging.
+
+    Logs event type and processing time.
     """
     
     async def __call__(

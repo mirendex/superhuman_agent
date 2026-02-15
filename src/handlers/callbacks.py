@@ -21,25 +21,25 @@ async def handle_nutrition_callbacks(
     
     if action == "cancel":
         await cancel_pending_nutrition(nutrition_repo, user_id)
-        await callback.message.edit_text("❌ Запись отменена.", reply_markup=None)
-        await callback.answer("Отменено")
+        await callback.message.edit_text("❌ Entry canceled.", reply_markup=None)
+        await callback.answer("Canceled")
         
     elif action == "confirm":
         data = await confirm_pending_nutrition_and_log(nutrition_repo, user_id)
         if not data:
-            await callback.answer("⚠️ Данные устарели", show_alert=True)
+            await callback.answer("⚠️ Data is outdated", show_alert=True)
             await callback.message.edit_reply_markup(reply_markup=None)
             return
 
-        await callback.answer("Записываю...")
+        await callback.answer("Saving...")
         
         original_text = callback.message.html_text or callback.message.text
-        original_text = original_text.replace("📝 <b>Записать в журнал?</b>", "")
-        final_text = f"{original_text}\n\n✅ <b>Записано в Google Fit</b>"
+        original_text = original_text.replace("📝 <b>Save to log?</b>", "")
+        final_text = f"{original_text}\n\n✅ <b>Saved to Google Fit</b>"
         
         try:
             await callback.message.edit_text(final_text, parse_mode="HTML", reply_markup=None)
         except:
             await callback.message.edit_reply_markup(reply_markup=None)
-            await callback.message.answer(f"✅ Записано: {data['food_item_name']}")
+            await callback.message.answer(f"✅ Saved: {data['food_item_name']}")
 

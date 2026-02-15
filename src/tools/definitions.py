@@ -12,42 +12,42 @@ from .schemas import (
 
 def get_tools_for_intent(intent: str) -> list:
     """
-    Динамически собирает список инструментов на основе intent.
+    Dynamically assemble tool list based on intent.
 
-    Это экономит ~60-70% токенов на описание инструментов:
-    - Вместо ~4000 токенов (все 20+ инструментов)
-    - Отправляем ~1200-1500 токенов (BASE + 1 категория)
+    This saves ~60-70% of tool-description tokens:
+    - Instead of ~4000 tokens (all 20+ tools)
+    - Send ~1200-1500 tokens (BASE + 1 category)
 
     Args:
-        intent: Классифицированный intent пользователя
+        intent: Classified user intent
 
     Returns:
-        Список инструментов для данного intent
+        Tool list for this intent
     """
-    # Базовые инструменты всегда доступны
+    # Base tools are always available
     tools = BASE_TOOLS.copy()
 
-    # Добавляем специфические инструменты по intent
+    # Add intent-specific tools
     if intent in ("CALENDAR", "COMMAND"):
-        # Календарь — самый частый кейс, включаем полностью
+        # Calendar is the most frequent case; include full set
         tools.extend(CALENDAR_TOOLS)
-        tools.extend(TASKS_TOOLS)  # Задачи часто связаны с календарём
+        tools.extend(TASKS_TOOLS)  # Tasks are often tied to calendar
         tools.extend(CHECKIN_TOOLS)
 
     elif intent == "HEALTH":
         tools.extend(HEALTH_TOOLS)
-        tools.extend(MEMORY_TOOLS)  # <--- Теперь агент сможет вызывать update_user_profile
+        tools.extend(MEMORY_TOOLS)  # Agent can now call update_user_profile
 
     elif intent == "TASKS":
         tools.extend(TASKS_TOOLS)
-        tools.extend(CALENDAR_TOOLS[:2])  # Только просмотр и поиск слотов
+        tools.extend(CALENDAR_TOOLS[:2])  # Only list and slot search
 
     elif intent == "NOTIFICATIONS":
         tools.extend(NOTIFICATIONS_TOOLS)
 
     elif intent == "STRATEGY_UPDATE":
         tools.extend(STRATEGY_TOOLS)
-        tools.extend(CALENDAR_TOOLS[:2])  # Для контекста
+        tools.extend(CALENDAR_TOOLS[:2])  # For context
 
     elif intent == "MEMORY":
         tools.extend(MEMORY_TOOLS)
@@ -56,12 +56,12 @@ def get_tools_for_intent(intent: str) -> list:
         tools.extend(CHECKIN_TOOLS)
 
     elif intent == "CHAT":
-        # Для простого чата — минимальный набор
-        # Но добавим возможность сохранить факт (уже в BASE)
+        # For simple chat, keep minimal set
+        # Save-fact capability already included in BASE
         pass
 
     else:
-        # Fallback: COMMAND или неизвестный intent — даём календарь + задачи
+        # Fallback: COMMAND or unknown intent -> calendar + tasks
         tools.extend(CALENDAR_TOOLS)
         tools.extend(TASKS_TOOLS)
         tools.extend(CHECKIN_TOOLS)
@@ -69,7 +69,7 @@ def get_tools_for_intent(intent: str) -> list:
     return tools
 
 
-# Для обратной совместимости (если где-то используется IDLE_TOOLS напрямую)
+# Backward compatibility (if IDLE_TOOLS is used directly)
 IDLE_TOOLS = (
     BASE_TOOLS +
     CALENDAR_TOOLS +
