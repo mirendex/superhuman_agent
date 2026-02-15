@@ -2,7 +2,7 @@
 openai>=1.10.0
 pydantic>=2.5.0
 numpy
-instructor>=1.0.0    # Structured outputs для LLM
+instructor>=1.0.0    # Structured outputs for LLM
 
 # --- Telegram Bot ---
 aiogram>=3.3.0
@@ -16,20 +16,20 @@ pyparsing>=3.3.2
 
 # --- Database & Memory ---
 sqlalchemy>=2.0.0
-aiosqlite>=0.19.0   # Асинхронный драйвер для SQLite
-chromadb>=0.4.0     # Опционально: для масштабируемого векторного поиска (500+ фактов)
+aiosqlite>=0.19.0   # Async driver for SQLite
+chromadb>=0.4.0     # Optional: for scalable vector search (500+ facts)
 
 # --- Utils ---
 python-dotenv
 loguru
 pendulum
 tenacity
-tiktoken             # Для точного подсчёта токенов при сжатии истории
+tiktoken             # For accurate token counting during history compression
 apscheduler>=3.10.0
-pyyaml              # Для загрузки промптов из YAML файлов
-beautifulsoup4      # Для надежного парсинга и санитизации HTML
+pyyaml              # For loading prompts from YAML files
+beautifulsoup4      # For robust HTML parsing and sanitization
 
 # --- DevOps, Testing & Quality Assurance ---
-flake8              # Для линтинга кода в CI/CD (Static Analysis)
-pytest              # Фреймворк для запуска тестов
-pytest-asyncio      # Поддержка асинхронных тестов в pytest
+flake8              # For code linting in CI/CD (Static Analysis)
+pytest              # Framework for running tests
+pytest-asyncio      # Support for asynchronous tests in pytest
