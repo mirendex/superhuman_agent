@@ -1,16 +1,16 @@
-# --- ИНСТРУМЕНТЫ ПАМЯТИ (расширенные) ---
+# --- MEMORY TOOLS (extended) ---
 MEMORY_TOOLS = [
     {
         "type": "function",
         "function": {
             "name": "manage_memory",
-            "description": "Удалить или изменить факт о пользователе.",
+            "description": "Delete or edit a stored user fact.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": ["delete", "edit"]},
                     "fact_id": {"type": "integer"},
-                    "new_text": {"type": "string", "description": "Только для action='edit'"}
+                    "new_text": {"type": "string", "description": "Only for action='edit'"}
                 },
                 "required": ["action", "fact_id"]
             }
@@ -20,7 +20,7 @@ MEMORY_TOOLS = [
         "type": "function",
         "function": {
             "name": "forget_topic",
-            "description": "ПОЛНОЕ УДАЛЕНИЕ знаний о теме (если пользователь передумал заниматься чем-то).",
+            "description": "FULL deletion of knowledge about a topic (if the user no longer wants to pursue it).",
             "parameters": {
                 "type": "object",
                 "properties": {

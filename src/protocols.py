@@ -1,12 +1,12 @@
 """
-Protocol-интерфейсы для Dependency Injection.
+Protocol interfaces for Dependency Injection.
 
-Определяют контракты для сервисов без создания циклических зависимостей.
-Используйте эти протоколы для type hints вместо конкретных классов.
+They define contracts for services without creating cyclic dependencies.
+Use these protocols for type hints instead of concrete classes.
 
-Пример:
+Example:
     from src.protocols import MemoryProtocol
-    
+
     class LifeOSAgent:
         def __init__(self, memory: MemoryProtocol):
             self._memory = memory
@@ -19,18 +19,18 @@ from src.database.dto import TextResult, FactsListDTO
 
 @runtime_checkable
 class EmbeddingProtocol(Protocol):
-    """Протокол для сервиса эмбеддингов."""
+    """Protocol for embedding service."""
 
     async def get_embedding(self, text: str, use_cache: bool = True) -> List[float]:
-        """Получить эмбеддинг текста."""
+        """Get text embedding."""
         ...
 
 
 @runtime_checkable
 class MemoryProtocol(Protocol):
     """
-    Протокол для AgentMemory.
-    Определяет минимальный контракт для работы с памятью агента.
+    Protocol for AgentMemory.
+    Defines minimal contract for agent memory operations.
     """
     
     async def compress_history(
@@ -39,19 +39,19 @@ class MemoryProtocol(Protocol):
         model: str, 
         keep_recent: int = 4
     ) -> bool:
-        """Сжать историю с помощью LLM."""
+        """Compress history using an LLM."""
         ...
     
     async def get_profile_str(self) -> TextResult:
-        """Получить профиль пользователя как строку."""
+        """Get user profile as text."""
         ...
     
     async def get_active_goals_context(self) -> TextResult:
-        """Получить контекст активных целей."""
+        """Get active goals context."""
         ...
     
     async def save_fact(self, text: str, category: str = "general") -> None:
-        """Сохранить факт о пользователе."""
+        """Save a user fact."""
         ...
     
     async def search_relevant_facts(
@@ -61,59 +61,59 @@ class MemoryProtocol(Protocol):
         category_filter: Optional[str] = None,
         min_score: float = 0.3,
     ) -> TextResult:
-        """Найти релевантные факты по запросу."""
+        """Find relevant facts by query."""
         ...
 
     async def get_all_facts_with_ids(self, limit: int = 50) -> FactsListDTO:
-        """Получить все факты с ID."""
+        """Get all facts with IDs."""
         ...
 
     async def delete_fact(self, fact_id: int) -> TextResult:
-        """Удалить факт по ID."""
+        """Delete fact by ID."""
         ...
 
     async def edit_fact(self, fact_id: int, new_text: str) -> TextResult:
-        """Редактировать факт по ID."""
+        """Edit fact by ID."""
         ...
 
     async def delete_facts_by_topic(self, topic: str, threshold: float = 0.85) -> TextResult:
-        """Удалить факты по теме."""
+        """Delete facts by topic."""
         ...
 
     async def get_month_reviews(self) -> TextResult:
-        """Получить обзоры за месяц."""
+        """Get monthly reviews."""
         ...
 
 
 @runtime_checkable
 class HealthCoachProtocol(Protocol):
     """
-    Протокол для HealthCoachAgent.
-    Определяет контракт для медицинских консультаций.
+    Protocol for HealthCoachAgent.
+    Defines contract for health consultations.
     """
     
     async def run_consultation(self, query: str, context_data: str = "") -> str:
         """
-        Провести медицинскую консультацию.
+        Run a health consultation.
         
         Args:
-            query: Вопрос пользователя
-            context_data: Дополнительный контекст
+            query: User question
+            context_data: Additional context
             
         Returns:
-            Ответ Health Coach
+            Health Coach response
         """
         ...
     
     async def audit_plan(self, plan_text: str) -> str:
         """
-        Аудит плана с медицинской точки зрения.
+        Audit a plan from health perspective.
         
         Args:
-            plan_text: Текст плана для проверки
+            plan_text: Plan text to review
             
         Returns:
-            Результат аудита
+            Audit result
         """
         ...
 
@@ -121,8 +121,8 @@ class HealthCoachProtocol(Protocol):
 @runtime_checkable
 class StrategistProtocol(Protocol):
     """
-    Протокол для StrategistAgent.
-    Определяет контракт для стратегического планирования.
+    Protocol for StrategistAgent.
+    Defines contract for strategic planning.
     """
     
     async def run_conversation(
@@ -131,14 +131,14 @@ class StrategistProtocol(Protocol):
         progress_callback: Optional[Callable[[str, str], Awaitable[None]]] = None
     ) -> str:
         """
-        Основной метод диалога со стратегом.
+        Main strategist dialog method.
         
         Args:
-            user_text: Сообщение пользователя
-            progress_callback: Опциональный callback для прогресса
+            user_text: User message
+            progress_callback: Optional progress callback
             
         Returns:
-            Ответ стратега
+            Strategist response
         """
         ...
 
@@ -146,8 +146,8 @@ class StrategistProtocol(Protocol):
 @runtime_checkable
 class BotProtocol(Protocol):
     """
-    Протокол для Telegram Bot.
-    Минимальный контракт для отправки сообщений.
+    Protocol for Telegram Bot.
+    Minimal contract for sending messages.
     """
     
     async def send_message(
@@ -156,7 +156,7 @@ class BotProtocol(Protocol):
         text: str, 
         **kwargs
     ) -> Any:
-        """Отправить сообщение пользователю."""
+        """Send message to user."""
         ...
     
     async def send_chat_action(
@@ -164,15 +164,15 @@ class BotProtocol(Protocol):
         chat_id: int, 
         action: str
     ) -> Any:
-        """Отправить действие (typing, upload_photo, etc.)."""
+        """Send chat action (typing, upload_photo, etc.)."""
         ...
 
 
 @runtime_checkable
 class SchedulerProtocol(Protocol):
     """
-    Протокол для APScheduler.
-    Минимальный контракт для планирования задач.
+    Protocol for APScheduler.
+    Minimal contract for job scheduling.
     """
     
     def add_job(
@@ -181,33 +181,33 @@ class SchedulerProtocol(Protocol):
         trigger: Any = None, 
         **kwargs
     ) -> Any:
-        """Добавить задачу в планировщик."""
+        """Add a job to scheduler."""
         ...
     
     def remove_job(self, job_id: str) -> None:
-        """Удалить задачу из планировщика."""
+        """Remove job from scheduler."""
         ...
     
     def get_jobs(self) -> List[Any]:
-        """Получить список всех задач."""
+        """Get all scheduled jobs."""
         ...
 
 
 @runtime_checkable
 class NotificationServiceProtocol(Protocol):
     """
-    Протокол для NotificationService.
-    Контракт для работы с напоминаниями.
+    Protocol for NotificationService.
+    Contract for reminder operations.
     """
     
     async def schedule(self, message: str, time: str) -> str:
-        """Запланировать напоминание."""
+        """Schedule reminder."""
         ...
     
     def list_scheduled(self) -> List[Dict[str, Any]]:
-        """Получить список запланированных напоминаний."""
+        """Get scheduled reminder list."""
         ...
     
     def cancel(self, job_id: str) -> bool:
-        """Отменить напоминание."""
+        """Cancel reminder."""
         ...

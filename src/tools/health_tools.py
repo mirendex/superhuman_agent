@@ -12,23 +12,23 @@ from unittest.mock import MagicMock
 from src.infrastructure.google_auth import GoogleAuthService
 
 # ==========================================
-# МОДЕЛИ ДАННЫХ (SCHEMAS)
+# DATA MODELS (SCHEMAS)
 # ==========================================
 
 class HealthQuerySchema(BaseModel):
-    metric_type: Literal["steps", "sleep", "recovery", "weight", "calories"] = Field(..., description="Тип метрики")
-    date: str = Field(..., description="YYYY-MM-DD или 'today'")
+    metric_type: Literal["steps", "sleep", "recovery", "weight", "calories"] = Field(..., description="Metric type")
+    date: str = Field(..., description="YYYY-MM-DD or 'today'")
 
 class LogNutritionSchema(BaseModel):
-    food_item_name: str = Field(..., description="Название блюда")
-    calories: int = Field(..., description="Ккал")
-    protein: int = Field(0, description="Белки (г)")
-    fat: int = Field(0, description="Жиры (г)")
-    carbs: int = Field(0, description="Углеводы (г)")
+    food_item_name: str = Field(..., description="Dish name")
+    calories: int = Field(..., description="kcal")
+    protein: int = Field(0, description="Protein (g)")
+    fat: int = Field(0, description="Fat (g)")
+    carbs: int = Field(0, description="Carbs (g)")
     meal_type: str = Field("unknown", description="breakfast, lunch, dinner, snack")
 
 # ==========================================
-# МЕНЕДЖЕР GOOGLE FIT
+# GOOGLE FIT MANAGER
 # ==========================================
 
 class GoogleFitManager:
@@ -56,7 +56,7 @@ class GoogleFitManager:
             self._refresh_credentials()
             return
             
-        # Таймзона важна для корректного отображения времени
+        # Timezone is important for correct local-time rendering
         self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
         self._refresh_credentials()
             
@@ -65,24 +65,24 @@ class GoogleFitManager:
     def _refresh_credentials(self) -> None:
         self.creds = GoogleAuthService.get_credentials()
 
-        # Если авторизация удалась — строим сервис, если нет — создаем "пустышку" (Mock)
+        # If authorization succeeds, build real service; otherwise use a mock
         if self.creds:
             self.service = build('fitness', 'v1', credentials=self.creds)
         else:
-            self.service = MagicMock()  # CI/CD режим
+            self.service = MagicMock()  # CI/CD mode
 
     async def _execute_async(self, request):
-        """Выполняет синхронный Google API запрос в executor, не блокируя event loop."""
+        """Run sync Google API request in executor without blocking event loop."""
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, request.execute)
 
-    # --- УНИВЕРСАЛЬНЫЙ МЕТОД ПОЛУЧЕНИЯ ДАННЫХ ---
+    # --- UNIVERSAL DATA FETCH METHOD ---
 
     async def get_data(self, args: dict):
         try:
             data = HealthQuerySchema(**args)
             
-            # Обработка 'today'
+            # Handle 'today'
             if data.date.lower() == 'today':
                 target_date = pendulum.now(tz=self.user_tz)
             else:
@@ -95,7 +95,7 @@ class GoogleFitManager:
                 return await self._get_steps_corrected(day_start, day_end)
             
             elif data.metric_type == "sleep":
-                # Ищем сон с 12:00 вчера до 23:59 сегодня (чтобы захватить ночь)
+                # Search sleep from yesterday 12:00 to today 23:59 (to include night sleep)
                 search_start = int(target_date.subtract(days=1).at(12, 0, 0).timestamp() * 1000)
                 return await self._get_sleep(search_start, day_end, target_date)
             
@@ -109,23 +109,23 @@ class GoogleFitManager:
                 return await self.get_calories_expended(day_start, day_end)
                 
         except Exception as e:
-            return f"Ошибка Health API: {e}"
+            return f"Health API error: {e}"
 
-    # --- 1. RECOVERY & HEART RATE (БИОМЕТРИЯ) ---
+    # --- 1. RECOVERY & HEART RATE (BIOMETRICS) ---
 
     async def get_recovery_status(self) -> str:
         """
-        Возвращает пульс покоя (RHR) и математический тренд.
-        ВЫВОДЫ о состоянии энергии делает Main loop или LLM, сопоставляя это со сном.
+        Return resting heart rate (RHR) and trend.
+        Energy-state conclusions are made by main loop/LLM with sleep context.
         """
         try:
             now = pendulum.now(tz=self.user_tz)
             
-            # 1. Определяем интервал (последние 24 часа)
+            # 1. Define interval (last 24h)
             end_ms = int(now.timestamp() * 1000)
             start_ms = int(now.subtract(hours=24).timestamp() * 1000)
             
-            # 2. Запрашиваем данные
+            # 2. Fetch data
             body = {
                 "aggregateBy": [{"dataTypeName": "com.google.heart_rate.bpm"}],
                 "bucketByTime": {"durationMillis": 3600000}, 
@@ -144,36 +144,36 @@ class GoogleFitManager:
                             hourly_averages.append(point['value'][0]['fpVal'])
             
             if not hourly_averages:
-                return "Нет данных о пульсе."
+                return "No heart rate data."
 
-            # 3. Находим мин. пульс (RHR)
+            # 3. Use minimum pulse as resting HR (RHR)
             resting_hr_today = min(hourly_averages)
             baseline = 65.0 
             
             diff = resting_hr_today - baseline
             
-            # Возвращаем нейтральный статус с трендом
+            # Return neutral status with trend
             trend_emoji = "➡️"
-            trend_text = "в норме"
+            trend_text = "within normal range"
             
             if diff > 5: 
                 trend_emoji = "📈"
-                trend_text = f"повышен на {int(diff)}"
+                trend_text = f"elevated by {int(diff)}"
             elif diff < -5:
                 trend_emoji = "📉"
-                trend_text = f"ниже нормы на {int(abs(diff))}"
+                trend_text = f"below baseline by {int(abs(diff))}"
                 
-            return f"Пульс покоя: {int(resting_hr_today)} ({trend_emoji} {trend_text})"
+            return f"Resting pulse: {int(resting_hr_today)} ({trend_emoji} {trend_text})"
                 
         except Exception as e:
-            return f"Ошибка анализа RHR: {e}"
+            return f"RHR analysis error: {e}"
 
     async def _get_avg_heart_rate(self, start_ms, end_ms):
-        """Вспомогательный метод для получения среднего пульса."""
+        """Helper method for obtaining average pulse."""
         body = {
             "aggregateBy": [{
                 "dataTypeName": "com.google.heart_rate.bpm",
-                # Пытаемся взять смерженные данные
+                # Try merged data first
                 "dataSourceId": "derived:com.google.heart_rate.bpm:com.google.android.gms:merge_heart_rate_bpm"
             }],
             "startTimeMillis": start_ms,
@@ -186,11 +186,11 @@ class GoogleFitManager:
             if bucket and bucket[0].get('dataset'):
                 points = bucket[0]['dataset'][0].get('point', [])
                 if points:
-                    # com.google.heart_rate.summary обычно возвращает [avg, max, min]
-                    # Но здесь мы запрашиваем bpm напрямую. Aggregate может вернуть avg.
+                    # com.google.heart_rate.summary often returns [avg, max, min]
+                    # Here we request BPM directly; aggregate may return avg.
                     return points[0]['value'][0]['fpVal']
         except Exception:
-            # Fallback: пробуем без dataSourceId, просто по типу
+            # Fallback: try without dataSourceId, by type only
             try:
                 body_fallback = {
                     "aggregateBy": [{"dataTypeName": "com.google.heart_rate.bpm"}],
@@ -208,10 +208,10 @@ class GoogleFitManager:
                 pass
         return None
 
-    # --- 2. WEIGHT TRACKING (ВЕС) ---
+    # --- 2. WEIGHT TRACKING ---
 
     async def get_weight_trend(self) -> str:
-        """Получает последний вес и изменение за 30 дней."""
+        """Get latest weight and 30-day change."""
         try:
             now = pendulum.now(tz=self.user_tz)
             start_ms = int(now.subtract(days=30).timestamp() * 1000)
@@ -231,19 +231,19 @@ class GoogleFitManager:
                         if 'fpVal' in p['value'][0]:
                             points.append(p['value'][0]['fpVal'])
             
-            if not points: return "Нет данных о весе за 30 дней."
+            if not points: return "No weight data for the last 30 days."
             
             current = points[-1]
             start = points[0]
             diff = current - start
-            return f"⚖️ Вес: {current:.1f} кг (Изменение за 30 дней: {diff:+.1f} кг)"
+            return f"⚖️ Weight: {current:.1f} kg (30-day change: {diff:+.1f} kg)"
         except Exception as e:
             return f"Weight Error: {e}"
 
-    # --- 3. CALORIES (АКТИВНЫЕ) ---
+    # --- 3. CALORIES (ACTIVE) ---
 
     async def get_calories_expended(self, start_ms, end_ms) -> str:
-        """Возвращает потраченные калории."""
+        """Return calories expended."""
         body = {
             "aggregateBy": [{"dataTypeName": "com.google.calories.expended"}],
             "startTimeMillis": start_ms, "endTimeMillis": end_ms
@@ -263,7 +263,7 @@ class GoogleFitManager:
     # --- 4. AGGREGATION METHODS (STEPS & SLEEP) ---
 
     async def get_avg_steps(self, days: int = 7) -> str:
-        """Считает среднее количество шагов за последние N дней."""
+        """Compute average step count over the last N days."""
         try:
             end_dt = pendulum.now(tz=self.user_tz).end_of('day')
             start_dt = end_dt.subtract(days=days).start_of('day')
@@ -274,10 +274,10 @@ class GoogleFitManager:
             body = {
                 "aggregateBy": [{
                     "dataTypeName": "com.google.step_count.delta",
-                    # merge_step_deltas для точных данных
+                    # merge_step_deltas for accurate data
                     "dataSourceId": "derived:com.google.step_count.delta:com.google.android.gms:merge_step_deltas"
                 }],
-                "bucketByTime": {"durationMillis": 86400000}, # Разбивка по дням (24ч)
+                "bucketByTime": {"durationMillis": 86400000}, # Daily buckets (24h)
                 "startTimeMillis": start_ms,
                 "endTimeMillis": end_ms
             }
@@ -297,16 +297,16 @@ class GoogleFitManager:
                                 total_steps += val
                                 valid_days += 1
             
-            if valid_days == 0: return "0 (нет данных)"
+            if valid_days == 0: return "0 (no data)"
             avg = int(total_steps / valid_days)
-            return f"{avg} шагов/день"
+            return f"{avg} steps/day"
             
         except Exception as e:
             logger.error(f"Avg Steps Error: {e}")
-            return "Ошибка данных шагов"
+            return "Step data error"
 
     async def get_avg_sleep(self, days: int = 7) -> str:
-        """Считает честное среднее время чистого сна за N дней."""
+        """Compute average net sleep duration over N days."""
         try:
             total_minutes = 0
             valid_days = 0
@@ -314,7 +314,7 @@ class GoogleFitManager:
             for i in range(1, days + 1):
                 date_cursor = pendulum.now(self.user_tz).subtract(days=i)
                 
-                # Ищем сон с 12:00 (предыдущего дня) до 23:59 (целевого дня)
+                # Search sleep from previous day 12:00 to target day 23:59
                 start_search = int(date_cursor.subtract(days=1).at(12, 0, 0).timestamp() * 1000)
                 end_search = int(date_cursor.end_of('day').timestamp() * 1000)
                 
@@ -354,7 +354,7 @@ class GoogleFitManager:
                     continue
 
             if valid_days == 0:
-                return "Нет данных о сне за неделю."
+                return "No sleep data for the week."
             
             avg_min = int(total_minutes / valid_days)
             hours = avg_min // 60
@@ -364,14 +364,14 @@ class GoogleFitManager:
 
         except Exception as e:
             logger.error(f"Avg Sleep Error: {e}")
-            return "Ошибка расчета сна"
+            return "Sleep calculation error"
 
     async def get_last_night_sleep(self) -> str:
         """Получает данные о сне прошлой ночью (для вечернего отчёта)."""
         try:
             now = pendulum.now(tz=self.user_tz)
             
-            # Ищем сон с 18:00 вчера до 14:00 сегодня (покрывает ночной сон)
+            # Search sleep from yesterday 18:00 to today 14:00 (covers night sleep)
             start_search = int(now.subtract(days=1).at(18, 0, 0).timestamp() * 1000)
             end_search = int(now.at(14, 0, 0).timestamp() * 1000)
             
@@ -410,8 +410,8 @@ class GoogleFitManager:
                         elif sleep_type == 2:  # Generic sleep
                             total_sleep_min += duration_min
             
-            if total_sleep_min < 60:  # Меньше часа — считаем что нет данных
-                return "😴 Нет данных о сне прошлой ночью"
+            if total_sleep_min < 60:  # Less than an hour -> treat as no data
+                return "😴 No sleep data for last night"
             
             hours = int(total_sleep_min // 60)
             minutes = int(total_sleep_min % 60)
@@ -434,13 +434,13 @@ class GoogleFitManager:
                 
         except Exception as e:
             logger.error(f"Last Night Sleep Error: {e}")
-            return "Ошибка получения данных о сне"
+            return "Sleep data retrieval error"
 
     # --- INTERNAL HELPERS ---
 
     async def _get_steps_corrected(self, start_ms, end_ms):
         """
-        Получает шаги из Samsung Health или часов Galaxy Watch.
+        Retrieve steps from Samsung Health or Galaxy Watch sources.
         
         Google Fit API суммирует данные со всех источников (телефон + часы),
         что приводит к двойному подсчёту. Поэтому запрашиваем данные 
@@ -457,7 +457,7 @@ class GoogleFitManager:
         ]
         
         try:
-            # Получаем список всех источников шагов
+            # Get list of all step data sources
             request = self.service.users().dataSources().list(
                 userId="me",
                 dataTypeName="com.google.step_count.delta"
@@ -490,7 +490,7 @@ class GoogleFitManager:
                                 if dataset and dataset[0].get('point'):
                                     steps = dataset[0]['point'][0]['value'][0]['intVal']
                                     if steps > 0:
-                                        return f"👣 Шагов: {steps}"
+                                        return f"👣 Steps: {steps}"
                         except:
                             continue
             
@@ -515,18 +515,18 @@ class GoogleFitManager:
             request = self.service.users().dataset().aggregate(userId="me", body=body)
             response = await self._execute_async(request)
             bucket = response.get('bucket', [])
-            if not bucket: return "Шагов: 0"
+            if not bucket: return "Steps: 0"
             dataset = bucket[0].get('dataset', [])
-            if not dataset or not dataset[0].get('point'): return "Шагов: 0"
+            if not dataset or not dataset[0].get('point'): return "Steps: 0"
             
             steps = dataset[0]['point'][0]['value'][0]['intVal']
-            return f"👣 Шагов: {steps}"
+            return f"👣 Steps: {steps}"
         except Exception as e:
-            return f"Ошибка получения шагов: {e}"
+            return f"Step retrieval error: {e}"
 
     async def _get_sleep(self, start_ms, end_ms, target_date_obj):
         """
-        Анализирует сон детально: время отбоя, подъема и чистое время.
+        Analyze sleep in detail: bedtime, wake time, and net sleep.
         """
         body = {
             "aggregateBy": [{"dataTypeName": "com.google.sleep.segment"}],
@@ -553,7 +553,7 @@ class GoogleFitManager:
                             })
 
             if not segments:
-                return f"Данных о сне за {target_date_obj.to_date_string()} нет."
+                return f"No sleep data for {target_date_obj.to_date_string()}."
 
             segments.sort(key=lambda x: x["start"])
 
@@ -586,7 +586,7 @@ class GoogleFitManager:
                             target_session = sess
 
             if not target_session:
-                 return f"Сон за {target_date_obj.format('DD.MM')} не найден."
+                 return f"Sleep for {target_date_obj.format('DD.MM')} not found."
 
             # Расчеты
             session_start_ns = target_session[0]["start"]
@@ -608,15 +608,15 @@ class GoogleFitManager:
             real_m = int(real_sleep_min % 60)
 
             return (
-                f"🛏 <b>Сон за {target_date_obj.format('DD.MM')}:</b>\n"
+                f"🛏 <b>Sleep for {target_date_obj.format('DD.MM')}:</b>\n"
                 f"• Лег: {bed_start_dt.format('HH:mm')}\n"
                 f"• Встал: {bed_end_dt.format('HH:mm')}\n"
                 f"• <b>В постели:</b> {bed_h} ч {bed_m} мин\n"
-                f"• <b>Чистый сон:</b> {real_h} ч {real_m} мин"
+                f"• <b>Net sleep:</b> {real_h} h {real_m} min"
             )
             
         except Exception as e:
-            return f"Ошибка обработки сна: {e}"
+            return f"Sleep processing error: {e}"
 
     # --- NUTRITION LOGGING (ЕДА) ---
 
@@ -738,7 +738,7 @@ class GoogleFitManager:
             )
         except Exception as e:
             logger.error(f"Fit Write Error: {e}")
-            return f"Ошибка записи еды: {e}"
+            return f"Nutrition logging error: {e}"
 
     async def get_today_nutrition_summary(self) -> str:
         """Суммирует нутриенты за сегодня из Google Fit."""
@@ -797,7 +797,7 @@ class GoogleFitManager:
             
         except Exception as e:
             logger.error(f"Nutrition Summary Error: {e}")
-            return f"Ошибка получения данных питания: {e}"
+            return f"Nutrition data retrieval error: {e}"
 
 # --- TOOL WRAPPERS ---
 async def get_health_data_tool(args): return await GoogleFitManager().get_data(args)

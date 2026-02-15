@@ -1,17 +1,17 @@
-# --- ИНСТРУМЕНТЫ НАПОМИНАНИЙ ---
+# --- REMINDER TOOLS ---
 NOTIFICATIONS_TOOLS = [
     {
         "type": "function",
         "function": {
             "name": "schedule_notification",
-            "description": "Запланировать простое одностороннее напоминание пользователю (reminder): вода, таймер, встреча, лекарства. Не использовать для интерактивных чек-инов.",
+            "description": "Schedule a simple one-way reminder for the user: water, timer, meeting, medication. Do not use for interactive check-ins.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "message": {"type": "string", "description": "Текст напоминания"},
+                    "message": {"type": "string", "description": "Reminder text"},
                     "time": {
                         "type": "string",
-                        "description": "Время: ISO (2026-01-11T14:30:00) или относительное (+2h, +30m, +1d, +1h30m)"
+                        "description": "Time: ISO (2026-01-11T14:30:00) or relative (+2h, +30m, +1d, +1h30m)"
                     }
                 },
                 "required": ["message", "time"]
@@ -22,7 +22,7 @@ NOTIFICATIONS_TOOLS = [
         "type": "function",
         "function": {
             "name": "list_notifications",
-            "description": "Посмотреть список запланированных напоминаний.",
+            "description": "View the list of scheduled reminders.",
             "parameters": {
                 "type": "object",
                 "properties": {},
@@ -34,11 +34,11 @@ NOTIFICATIONS_TOOLS = [
         "type": "function",
         "function": {
             "name": "cancel_notification",
-            "description": "Отменить запланированное напоминание.",
+            "description": "Cancel a scheduled reminder.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "job_id": {"type": "string", "description": "ID напоминания (получи из list_notifications)"}
+                    "job_id": {"type": "string", "description": "Reminder ID (get from list_notifications)"}
                 },
                 "required": ["job_id"]
             }
@@ -48,12 +48,12 @@ NOTIFICATIONS_TOOLS = [
         "type": "function",
         "function": {
             "name": "schedule_checkin",
-            "description": "ВАЖНО: Используй ЭТО вместо schedule_notification, когда ты обещаешь сам проверить что-то ('Я спрошу в 15:00', 'Напишу вечером'). Это ставит ТЕБЕ задачу проснуться и начать диалог.",
+            "description": "IMPORTANT: Use THIS instead of schedule_notification when you promise to personally follow up ('I'll ask at 3 PM', 'I'll write this evening'). This creates a wake-up task for YOU to start a dialog.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "context": {"type": "string", "description": "Твоя мысль-напоминание. Например: 'Спроси, как прошла учеба и готов ли он к коду'."},
-                    "time": {"type": "string", "description": "Время (ISO или +2h)"}
+                    "context": {"type": "string", "description": "Your reminder thought. Example: 'Ask how studying went and whether they are ready to code'."},
+                    "time": {"type": "string", "description": "Time (ISO or +2h)"}
                 },
                 "required": ["context", "time"]
             }

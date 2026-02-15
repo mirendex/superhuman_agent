@@ -1,10 +1,10 @@
-# --- ИНСТРУМЕНТЫ СТРАТЕГИИ ---
+# --- STRATEGY TOOLS ---
 STRATEGY_TOOLS = [
     {
         "type": "function",
         "function": {
             "name": "get_current_strategy_json",
-            "description": "Прочитать структуру текущей долгосрочной цели.",
+            "description": "Read the structure of the current long-term goal.",
             "parameters": {
                 "type": "object",
                 "properties": {},
@@ -16,7 +16,7 @@ STRATEGY_TOOLS = [
         "type": "function",
         "function": {
             "name": "update_strategy",
-            "description": "Изменить долгосрочный план.",
+            "description": "Update the long-term plan.",
             "parameters": {
                 "type": "object",
                 "properties": {

@@ -2,7 +2,7 @@ from src.infrastructure.google_auth import GoogleAuthService
 
 
 class AuthService:
-    """Сервис авторизации. Изолирует провайдера OAuth от хендлеров."""
+    """Authorization service that isolates OAuth provider from handlers."""
 
     def needs_authorization(self) -> bool:
         return GoogleAuthService.needs_authorization()

@@ -1,15 +1,15 @@
-# --- ИНСТРУМЕНТЫ ЗАДАЧ (Google Tasks) ---
+# --- TASK TOOLS (Google Tasks) ---
 TASKS_TOOLS = [
     {
         "type": "function",
         "function": {
             "name": "list_tasks",
-            "description": "Показать список задач (Google Tasks). Используй для просмотра TODO-листа.",
+            "description": "Show task list (Google Tasks). Use it to view TODO items.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "task_list_name": {"type": "string", "description": "Имя списка задач (опционально, по умолчанию основной)"},
-                    "show_completed": {"type": "boolean", "description": "Показывать выполненные (по умолчанию false)"}
+                    "task_list_name": {"type": "string", "description": "Task list name (optional, default is primary)"},
+                    "show_completed": {"type": "boolean", "description": "Show completed tasks (default false)"}
                 },
                 "required": []
             }
@@ -19,14 +19,14 @@ TASKS_TOOLS = [
         "type": "function",
         "function": {
             "name": "create_task",
-            "description": "Создать новую задачу. ОБЯЗАТЕЛЬНО: Если пользователь указал время (например 'в 15:00'), передай его в due_datetime в формате ISO.",
+            "description": "Create a new task. REQUIRED: if user specifies a time (e.g. 'at 15:00'), pass it in due_datetime using ISO format.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "title": {"type": "string", "description": "Название задачи"},
-                    "notes": {"type": "string", "description": "Описание/заметки (опционально)"},
-                    "due_datetime": {"type": "string", "description": "Точное время ISO: YYYY-MM-DDTHH:MM:SS (если пользователь указал время)"},
-                    "task_list_name": {"type": "string", "description": "Имя списка (опционально)"}
+                    "title": {"type": "string", "description": "Task title"},
+                    "notes": {"type": "string", "description": "Description/notes (optional)"},
+                    "due_datetime": {"type": "string", "description": "Exact ISO time: YYYY-MM-DDTHH:MM:SS (if user provided a time)"},
+                    "task_list_name": {"type": "string", "description": "List name (optional)"}
                 },
                 "required": ["title"]
             }
@@ -36,12 +36,12 @@ TASKS_TOOLS = [
         "type": "function",
         "function": {
             "name": "complete_task",
-            "description": "Отметить задачу выполненной.",
+            "description": "Mark a task as completed.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "task_id": {"type": "string", "description": "ID задачи (получи из list_tasks)"},
-                    "task_list_name": {"type": "string", "description": "Имя списка (опционально)"}
+                    "task_id": {"type": "string", "description": "Task ID (get from list_tasks)"},
+                    "task_list_name": {"type": "string", "description": "List name (optional)"}
                 },
                 "required": ["task_id"]
             }
@@ -51,16 +51,16 @@ TASKS_TOOLS = [
         "type": "function",
         "function": {
             "name": "update_task",
-            "description": "Изменить задачу. Используй для изменения названия, времени или описания.",
+            "description": "Update a task. Use to change title, time, or description.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "task_id": {"type": "string", "description": "ID задачи"},
-                    "title": {"type": "string", "description": "Новое название (опционально)"},
-                    "notes": {"type": "string", "description": "Новое описание (опционально)"},
-                    "due_datetime": {"type": "string", "description": "Новое точное время ISO: YYYY-MM-DDTHH:MM:SS (опционально)"},
-                    "completed": {"type": "boolean", "description": "Отметить выполненной (опционально)"},
-                    "task_list_name": {"type": "string", "description": "Имя списка (опционально)"}
+                    "task_id": {"type": "string", "description": "Task ID"},
+                    "title": {"type": "string", "description": "New title (optional)"},
+                    "notes": {"type": "string", "description": "New description (optional)"},
+                    "due_datetime": {"type": "string", "description": "New exact ISO time: YYYY-MM-DDTHH:MM:SS (optional)"},
+                    "completed": {"type": "boolean", "description": "Mark as completed (optional)"},
+                    "task_list_name": {"type": "string", "description": "List name (optional)"}
                 },
                 "required": ["task_id"]
             }
@@ -70,12 +70,12 @@ TASKS_TOOLS = [
         "type": "function",
         "function": {
             "name": "delete_task",
-            "description": "Удалить задачу.",
+            "description": "Delete a task.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "task_id": {"type": "string", "description": "ID задачи"},
-                    "task_list_name": {"type": "string", "description": "Имя списка (опционально)"}
+                    "task_id": {"type": "string", "description": "Task ID"},
+                    "task_list_name": {"type": "string", "description": "List name (optional)"}
                 },
                 "required": ["task_id"]
             }

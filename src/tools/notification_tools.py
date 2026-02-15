@@ -180,9 +180,9 @@ class NotificationService:
         time_str = time_str.strip()
         
         if not message:
-            return "⚠️ Нужно указать текст напоминания (message)."
+            return "⚠️ Reminder text is required (message)."
         if not time_str:
-            return "⚠️ Нужно указать время (time)."
+            return "⚠️ Time is required (time)."
         
         now = pendulum.now(tz=self._user_tz)
         

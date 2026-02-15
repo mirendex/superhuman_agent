@@ -1,6 +1,6 @@
 """
-Асинхронный менеджер памяти для LifeOS.
-Использует aiosqlite для неблокирующей работы с БД.
+Asynchronous memory manager for LifeOS.
+Uses async DB operations for non-blocking behavior.
 """
 
 import json
@@ -37,15 +37,15 @@ from src.protocols import EmbeddingProtocol
 
 
 # ==========================================
-# АСИНХРОННЫЙ МЕНЕДЖЕР ПАМЯТИ
+# ASYNCHRONOUS MEMORY MANAGER
 # ==========================================
 
 class AgentMemory:
     """
-    Асинхронный менеджер памяти с поддержкой векторного поиска.
-    
-    Использует aiosqlite для неблокирующей работы с SQLite.
-    ChromaDB используется если установлен (рекомендуется для 500+ фактов).
+    Asynchronous memory manager with vector-search support.
+
+    Uses async SQLite access for non-blocking operations.
+    ChromaDB is used when available (recommended for 500+ facts).
     """
     
     SEARCH_CATEGORIES = {
@@ -107,11 +107,11 @@ class AgentMemory:
         self._init_lock = asyncio.Lock()
         self._initialized = False
         
-        # Инициализация будет выполнена лениво при первом async вызове
-        # НЕ используем asyncio.create_task() здесь — event loop ещё не запущен
+        # Initialization is lazy and done on first async call
+        # Do NOT use asyncio.create_task() here — event loop may not be running yet
     
     async def _ensure_initialized(self):
-        """Гарантирует инициализацию БД."""
+        """Ensure DB is initialized."""
         async with self._init_lock:
             if self._initialized:
                 return
@@ -119,18 +119,18 @@ class AgentMemory:
             self._initialized = True
 
     async def ensure_initialized(self) -> None:
-        """Публичный хук для ленивой инициализации БД."""
+        """Public hook for lazy DB initialization."""
         await self._ensure_initialized()
 
     async def close(self) -> None:
-        """Корректно закрывает ресурсы БД."""
+        """Gracefully close DB resources."""
         try:
             await self._engine.dispose()
         except Exception:
             pass
     
     async def _init_db(self):
-        """Инициализация таблиц БД."""
+        """Initialize DB tables."""
         await init_db(self._engine)
         await self._ensure_pending_actions_batch_id()
         await self._init_defaults()
@@ -145,12 +145,12 @@ class AgentMemory:
             )
 
     async def _init_defaults(self):
-        """Инициализация значений по умолчанию."""
+        """Initialize default values."""
         await self.profile_repo.ensure_default_profile()
         await self.system_state_repo.ensure_state("planning_phase", "IDLE")
 
     async def _ensure_pending_actions_batch_id(self) -> None:
-        """Ленивое обновление схемы для pending_actions.batch_id (без миграций)."""
+        """Lazy schema update for pending_actions.batch_id (without migrations)."""
         async with self._engine.begin() as conn:
             result = await conn.execute(text("PRAGMA table_info(pending_actions)"))
             rows = result.fetchall()
@@ -162,17 +162,17 @@ class AgentMemory:
 
     # --- VECTOR UTILS ---
     async def _get_embedding(self, text: str, use_cache: bool = True) -> List[float]:
-        """Получает эмбеддинг текста через сервис."""
+        """Get text embedding through embedding service."""
         return await self._embedding_service.get_embedding(text, use_cache=use_cache)
 
     def count_tokens(self, text: str) -> int:
-        """Подсчитывает количество токенов в тексте."""
+        """Count number of tokens in text."""
         return self.token_service.count_tokens(text)
 
     async def compress_history(self, llm_client, model: str, keep_recent: int = 4) -> bool:
         """
-        Сжимает историю по принципу Rolling Summary (Скользящая сводка).
-        Берет Старую Сводку + Новые Сообщения -> Генерирует Новую Сводку.
+        Compress history using Rolling Summary.
+        Takes old summary + new messages -> generates updated summary.
         """
         await self._ensure_initialized()
         if not self.facts_repo:
@@ -189,13 +189,13 @@ class AgentMemory:
         )
 
     async def get_last_conversation_summary(self) -> TextResult:
-        """Получает последнее сжатое резюме диалога."""
+        """Get latest compressed dialog summary."""
         await self._ensure_initialized()
         if not self.facts_repo:
             return TextResult("")
         fact = await self.facts_repo.get_last_conversation_summary_fact()
         if fact:
-            return TextResult(f"🗂 **РАНЕЕ В ДИАЛОГЕ**:\n{fact[1]}")
+            return TextResult(f"🗂 **EARLIER IN THE CONVERSATION**:\n{fact[1]}")
         return TextResult("")
 
     async def _delete_summary_fact(self, fact_id: int) -> None:
@@ -215,13 +215,13 @@ class AgentMemory:
         return text + " " + " ".join(tags) if tags else text
 
     async def save_fact(self, text: str, category: str = "general") -> None:
-        """Сохраняет факт о пользователе."""
+        """Save a user fact."""
         await self._ensure_initialized()
         if not text: return
         if not self.facts_repo:
             return
         
-        # 1. Пытаемся синхронизировать профиль, если факт содержит биометрию
+        # 1. Try syncing profile if fact contains biometric info
         await self.profile_service.sync_profile_from_text(text)
 
         if category in ["planning_temp", "strategy_tactics", "planning_context"]:
@@ -232,28 +232,28 @@ class AgentMemory:
         vec = await self._get_embedding(enriched_text)
         await self.facts_repo.save_fact(enriched_text, category, vec)
 
-    # --- ПРОФИЛЬ ---
+    # --- PROFILE ---
     async def get_profile_str(self) -> TextResult:
-        """Получает строковое представление профиля."""
+        """Get profile as a formatted text block."""
         await self._ensure_initialized()
         profile = await self.profile_repo.get_profile()
         if not profile:
-            return TextResult("👤 **Профиль** (не заполнен)")
+            return TextResult("👤 **Profile** (not filled)")
 
         if not self.facts_repo:
-            return TextResult(f"👤 **Профиль** (Рост {profile.height} см, Вес {profile.weight} кг)")
+            return TextResult(f"👤 **Profile** (Height {profile.height} cm, Weight {profile.weight} kg)")
 
         health_issues = await self.facts_repo.get_recent_health_issues(limit=2)
         recent_facts = await self.facts_repo.get_recent_facts(limit=5)
 
         issues_str = ""
         if health_issues:
-            issues_str = "\n🚑 **АКТИВНЫЕ ПРОБЛЕМЫ**:\n" + "\n".join([f"- {f.text}" for f in health_issues])
+            issues_str = "\n🚑 **ACTIVE ISSUES**:\n" + "\n".join([f"- {f.text}" for f in health_issues])
 
         fact_list = [f"- {f.text}" for f in recent_facts]
         return TextResult(
-            f"👤 **Профиль** (Рост {profile.height} см, Вес {profile.weight} кг){issues_str}\n"
-            "🧠 **Последние факты**:\n" + "\n".join(fact_list)
+            f"👤 **Profile** (Height {profile.height} cm, Weight {profile.weight} kg){issues_str}\n"
+            "🧠 **Recent facts**:\n" + "\n".join(fact_list)
         )
 
     async def search_relevant_facts(
@@ -263,7 +263,7 @@ class AgentMemory:
         category_filter: Optional[str] = None,
         min_score: float = 0.3
     ) -> TextResult:
-        """Поиск релевантных фактов по смыслу."""
+        """Search semantically relevant facts."""
         await self._ensure_initialized()
         query_vec = await self._get_embedding(query)
         if not query_vec: 
@@ -274,80 +274,80 @@ class AgentMemory:
 
         facts = await self.facts_repo.search_relevant_facts(query_vec, limit, category_filter, min_score)
         if not facts:
-            return TextResult("Нет релевантных фактов.")
+            return TextResult("No relevant facts found.")
 
-        return TextResult("🧠 **Память (найдено по смыслу)**:\n" + "\n".join([f"- {t}" for t in facts]))
+        return TextResult("🧠 **Memory (semantic matches)**:\n" + "\n".join([f"- {t}" for t in facts]))
 
     async def get_all_facts_with_ids(self, limit=50) -> FactsListDTO:
-        """Получает все факты с ID."""
+        """Get all facts with IDs."""
         await self._ensure_initialized()
         if not self.facts_repo:
-            return FactsListDTO(items=[], text="📭 База фактов пуста.")
+            return FactsListDTO(items=[], text="📭 Fact base is empty.")
 
         facts = await self.facts_repo.get_all_facts_with_ids(limit=limit)
         if not facts:
-            return FactsListDTO(items=[], text="📭 База фактов пуста.")
-        report = "🧠 **Сохраненные факты**:\n"
+            return FactsListDTO(items=[], text="📭 Fact base is empty.")
+        report = "🧠 **Saved facts**:\n"
         for f in facts:
             report += f"[ID: {f.id}] ({f.category}) {f.text}\n"
         return FactsListDTO(items=facts, text=report)
 
     async def delete_fact(self, fact_id: int) -> TextResult:
-        """Удаляет факт по ID."""
+        """Delete fact by ID."""
         await self._ensure_initialized()
         if not self.facts_repo:
-            return TextResult(f"⚠️ Факт с ID {fact_id} не найден.")
+            return TextResult(f"⚠️ Fact with ID {fact_id} not found.")
 
         deleted_text = await self.facts_repo.delete_fact(fact_id)
         if deleted_text:
-            return TextResult(f"🗑 Факт удален: '{deleted_text}'")
-        return TextResult(f"⚠️ Факт с ID {fact_id} не найден.")
+            return TextResult(f"🗑 Fact deleted: '{deleted_text}'")
+        return TextResult(f"⚠️ Fact with ID {fact_id} not found.")
 
     async def edit_fact(self, fact_id: int, new_text: str) -> TextResult:
-        """Редактирует факт."""
+        """Edit fact."""
         await self._ensure_initialized()
         if not self.facts_repo:
-            return TextResult(f"⚠️ Факт с ID {fact_id} не найден.")
+            return TextResult(f"⚠️ Fact with ID {fact_id} not found.")
 
         vec = await self._get_embedding(new_text)
         old_text = await self.facts_repo.edit_fact(fact_id, new_text, vec)
         if old_text:
-            return TextResult(f"✏️ Факт обновлен.\nБыло: {old_text}\nСтало: {new_text}")
-        return TextResult(f"⚠️ Факт с ID {fact_id} не найден.")
+            return TextResult(f"✏️ Fact updated.\nBefore: {old_text}\nAfter: {new_text}")
+        return TextResult(f"⚠️ Fact with ID {fact_id} not found.")
 
     async def delete_facts_by_topic(self, topic: str, threshold: float = 0.85) -> TextResult:
-        """Удаляет факты по теме."""
+        """Delete facts by topic."""
         await self._ensure_initialized()
         query_vec = await self._get_embedding(topic)
         if not query_vec: 
-            return TextResult("⚠️ Ошибка генерации вектора.")
+            return TextResult("⚠️ Vector generation error.")
         if not self.facts_repo:
-            return TextResult(f"🤷‍♂️ Фактов по теме '{topic}' не найдено.")
+            return TextResult(f"🤷‍♂️ No facts found for topic '{topic}'.")
 
         fact_ids = await self.facts_repo.search_fact_ids(query_vec, min_score=threshold)
         if not fact_ids:
-            return TextResult(f"🤷‍♂️ Фактов по теме '{topic}' не найдено.")
+            return TextResult(f"🤷‍♂️ No facts found for topic '{topic}'.")
 
         deleted_count = await self.facts_repo.delete_facts_by_ids(fact_ids)
         if deleted_count == 0:
-            return TextResult(f"🤷‍♂️ Фактов по теме '{topic}' не найдено.")
-        return TextResult(f"🗑 Удалено {deleted_count} фактов по теме '{topic}'.")
+            return TextResult(f"🤷‍♂️ No facts found for topic '{topic}'.")
+        return TextResult(f"🗑 Deleted {deleted_count} facts for topic '{topic}'.")
 
     async def get_active_goals_context(self) -> TextResult:
-        """Возвращает контекст активных целей."""
+        """Return context of active goals."""
         await self._ensure_initialized()
         import pendulum
         now = pendulum.now()
 
         goals = await self.goals_repo.get_active_goals()
         if not goals:
-            return TextResult("Нет активных стратегических целей.")
+            return TextResult("No active strategic goals.")
 
-        report = "🎯 **АКТИВНЫЕ СТРАТЕГИИ**:\n"
+        report = "🎯 **ACTIVE STRATEGIES**:\n"
         for g in goals:
             phases = g.roadmap.get("phases", []) if g.roadmap else []
             current_phase = phases[0].get("phase_name") if phases else "Start"
-            report += f"🔹 **{g.goal_name}** (Этап: {current_phase})\n"
+            report += f"🔹 **{g.goal_name}** (Phase: {current_phase})\n"
 
         tactics_text = None
         if self.facts_repo:

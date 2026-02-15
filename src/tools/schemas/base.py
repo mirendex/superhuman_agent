@@ -1,10 +1,10 @@
-# --- БАЗОВЫЕ ИНСТРУМЕНТЫ (всегда доступны) ---
+# --- BASE TOOLS (always available) ---
 BASE_TOOLS = [
     {
         "type": "function",
         "function": {
             "name": "list_calendar_events",
-            "description": "Посмотреть список событий. Используй это ПЕРВЫМ ШАГОМ, чтобы понять контекст дня.",
+            "description": "View the list of events. Use this as the FIRST STEP to understand the day's context.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -19,20 +19,20 @@ BASE_TOOLS = [
         "type": "function",
         "function": {
             "name": "update_user_profile",
-            "description": "Обновить параметры профиля или НАСТРОЙКИ СИСТЕМЫ (время отчетов).",
+            "description": "Update profile parameters or SYSTEM SETTINGS (report times).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "height": {"type": "integer", "description": "Рост в см"},
-                    "weight": {"type": "number", "description": "Вес в кг"},
-                    "equipment": {"type": "string", "description": "Список оборудования"},
+                    "height": {"type": "integer", "description": "Height in cm"},
+                    "weight": {"type": "number", "description": "Weight in kg"},
+                    "equipment": {"type": "string", "description": "Equipment list"},
                     "preference_key": {
                         "type": "string",
-                        "description": "Ключ настройки. Для изменения времени вечернего отчета используй 'evening_review_time'."
+                        "description": "Setting key. To change evening report time, use 'evening_review_time'."
                     },
                     "preference_val": {
                         "type": "string",
-                        "description": "Значение. Для времени используй формат 'HH:MM' (например '21:00')."
+                        "description": "Value. For time use 'HH:MM' format (e.g. '21:00')."
                     }
                 },
                 "required": []
@@ -43,7 +43,7 @@ BASE_TOOLS = [
         "type": "function",
         "function": {
             "name": "save_user_fact",
-            "description": "Запомнить важный контекст (предпочтения, факты).",
+            "description": "Save important context (preferences, facts).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -58,7 +58,7 @@ BASE_TOOLS = [
         "type": "function",
         "function": {
             "name": "get_knowledge_base",
-            "description": "Посмотреть список всех сохраненных фактов и их ID.",
+            "description": "View all saved facts with their IDs.",
             "parameters": {
                 "type": "object",
                 "properties": {},

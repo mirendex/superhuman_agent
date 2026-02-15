@@ -1,10 +1,10 @@
-# --- ИНСТРУМЕНТЫ ЗДОРОВЬЯ ---
+# --- HEALTH TOOLS ---
 HEALTH_TOOLS = [
     {
         "type": "function",
         "function": {
             "name": "get_health_data",
-            "description": "Получить данные о здоровье: шаги, сон, пульс, вес.",
+            "description": "Get health data: steps, sleep, heart rate/recovery, weight.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -19,15 +19,15 @@ HEALTH_TOOLS = [
         "type": "function",
         "function": {
             "name": "log_nutrition",
-            "description": "Записать еду (КБЖУ) в Google Fit. Используй это для записи питания.",
+            "description": "Log food (calories and macros) into Google Fit. Use this for nutrition logging.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "food_item_name": {"type": "string", "description": "Название блюда"},
-                    "calories": {"type": "integer", "description": "Калории"},
-                    "protein": {"type": "integer", "description": "Белки (г)"},
-                    "fat": {"type": "integer", "description": "Жиры (г)"},
-                    "carbs": {"type": "integer", "description": "Углеводы (г)"},
+                    "food_item_name": {"type": "string", "description": "Dish name"},
+                    "calories": {"type": "integer", "description": "Calories"},
+                    "protein": {"type": "integer", "description": "Protein (g)"},
+                    "fat": {"type": "integer", "description": "Fat (g)"},
+                    "carbs": {"type": "integer", "description": "Carbs (g)"},
                     "meal_type": {"type": "string", "enum": ["breakfast", "lunch", "dinner", "snack"]}
                 },
                 "required": ["food_item_name", "calories"]
@@ -38,7 +38,7 @@ HEALTH_TOOLS = [
         "type": "function",
         "function": {
             "name": "consult_health_specialist",
-            "description": "Задать вопрос врачу (Health Coach). ИСПОЛЬЗУЙ ТОЛЬКО для медицинских вопросов, НЕ для записи еды.",
+            "description": "Ask the health specialist (Health Coach). USE ONLY for medical/health questions, NOT for food logging.",
             "parameters": {
                 "type": "object",
                 "properties": {

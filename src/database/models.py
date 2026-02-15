@@ -61,7 +61,7 @@ class SystemState(Base):
 
 
 class PendingNutritionLog(Base):
-    """Временное хранилище данных о еде между отправкой фото и подтверждением."""
+    """Temporary storage for nutrition data between photo upload and confirmation."""
 
     __tablename__ = "pending_nutrition_logs"
     user_id = Column(Integer, primary_key=True)
@@ -70,7 +70,7 @@ class PendingNutritionLog(Base):
 
 
 class PendingAction(Base):
-    """Хранит отложенные действия (Drafts), требующие подтверждения пользователя."""
+    """Stores pending draft actions that require user confirmation."""
 
     __tablename__ = "pending_actions"
     id = Column(Integer, primary_key=True)
@@ -83,7 +83,7 @@ class PendingAction(Base):
 
 
 class AgentCheckIn(Base):
-    """Расписание самоактивации агента."""
+    """Agent self-activation schedule."""
 
     __tablename__ = "agent_checkins"
 

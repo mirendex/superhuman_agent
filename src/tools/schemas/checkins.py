@@ -1,10 +1,10 @@
-# --- ИНСТРУМЕНТЫ УПРАВЛЕНИЯ ЧЕКИНАМИ ---
+# --- CHECK-IN MANAGEMENT TOOLS ---
 CHECKIN_TOOLS = [
     {
         "type": "function",
         "function": {
             "name": "list_checkins",
-            "description": "Показать все запланированные самоактивации (чекины) агента.",
+            "description": "Show all scheduled agent self-activation check-ins.",
             "parameters": {
                 "type": "object",
                 "properties": {},
@@ -16,17 +16,17 @@ CHECKIN_TOOLS = [
         "type": "function",
         "function": {
             "name": "create_checkin",
-            "description": "Создать новое расписание самоактивации агента.",
+            "description": "Create a new recurring self-activation schedule for the agent.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "schedule": {
                         "type": "string",
-                        "description": "Расписание (cron строка или текстовое описание)."
+                        "description": "Schedule (cron expression or plain text description)."
                     },
                     "context": {
                         "type": "string",
-                        "description": "Инструкция: что агент должен сделать в это время."
+                        "description": "Instruction describing what the agent should do at trigger time."
                     }
                 },
                 "required": ["schedule", "context"]
@@ -37,13 +37,13 @@ CHECKIN_TOOLS = [
         "type": "function",
         "function": {
             "name": "delete_checkin",
-            "description": "Удалить запланированный чекин по ID.",
+            "description": "Delete a scheduled check-in by ID.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "checkin_id": {
                         "type": "integer",
-                        "description": "ID чекина для удаления"
+                        "description": "Check-in ID to delete"
                     }
                 },
                 "required": ["checkin_id"]
@@ -54,25 +54,25 @@ CHECKIN_TOOLS = [
         "type": "function",
         "function": {
             "name": "update_checkin",
-            "description": "Изменить существующий чекин (расписание, контекст, статус).",
+            "description": "Update an existing check-in (schedule, context, status).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "checkin_id": {
                         "type": "integer",
-                        "description": "ID чекина"
+                        "description": "Check-in ID"
                     },
                     "new_schedule": {
                         "type": "string",
-                        "description": "Новое расписание (опционально)"
+                        "description": "New schedule (optional)"
                     },
                     "new_context": {
                         "type": "string",
-                        "description": "Новая инструкция (опционально)"
+                        "description": "New instruction (optional)"
                     },
                     "is_active": {
                         "type": "boolean",
-                        "description": "Включить/выключить чекин (опционально)"
+                        "description": "Enable/disable the check-in (optional)"
                     }
                 },
                 "required": ["checkin_id"]
