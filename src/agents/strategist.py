@@ -288,17 +288,15 @@ class StrategistAgent:
                 await progress_callback(status, emoji)
         
         phase = await self.system_state_repo.get_state("planning_phase", "IDLE")
+        force_approve = user_text == "APPROVE_CURRENT_STAGE"
         
         if user_text == "/reset_planning":
             await self.system_state_repo.set_state("planning_phase", "IDLE")
             deleted = await self.facts_repo.delete_planning_artifacts()
             return f"❌ Планирование отменено. Все черновики удалены ({deleted} шт)."
 
-        if user_text == "APPROVE_CURRENT_STAGE":
-            if phase == "PHASE_1_HIERARCHY": user_text = "Все отлично, утверждаю структуру."
-            elif phase == "PHASE_2_ROADMAP": user_text = "План по месяцам устраивает."
-            elif phase == "PHASE_3_TACTICS": user_text = "Тактика супер, сохраняй."
-            else: return "⚠️ Нечего утверждать сейчас."
+        if force_approve and phase not in {"PHASE_1_HIERARCHY", "PHASE_2_ROADMAP", "PHASE_3_TACTICS"}:
+            return "⚠️ Нечего утверждать сейчас."
 
         # --- PHASE 0: ИНТЕРВЬЮ (СБОР ДАННЫХ) ---
         if phase == "PHASE_0_INTERVIEW":
@@ -335,8 +333,11 @@ class StrategistAgent:
                     return f"{report}Вот структура. Утверждаем структуру?"
                 return "⚠️ Ошибка генерации. Попробуй уточнить цель."
 
-            await report_progress("🤔 Анализирую ваш ответ...", "💭")
-            intent = await self._analyze_intent(phase, user_text)
+            if force_approve:
+                intent = UserIntent(action="APPROVE", feedback_summary="Подтверждено кнопкой")
+            else:
+                await report_progress("🤔 Анализирую ваш ответ...", "💭")
+                intent = await self._analyze_intent(phase, user_text)
             
             if intent.action == "APPROVE":
                 await report_progress("🗺️ Строю дорожную карту...", "📅")
@@ -363,8 +364,11 @@ class StrategistAgent:
 
         # --- PHASE 2: ROADMAP (ТАЙМЛАЙН) ---
         elif phase == "PHASE_2_ROADMAP":
-            await report_progress("🤔 Анализирую ваш ответ...", "💭")
-            intent = await self._analyze_intent(phase, user_text)
+            if force_approve:
+                intent = UserIntent(action="APPROVE", feedback_summary="Подтверждено кнопкой")
+            else:
+                await report_progress("🤔 Анализирую ваш ответ...", "💭")
+                intent = await self._analyze_intent(phase, user_text)
             
             if intent.action == "APPROVE":
                 await report_progress("⚡ Генерирую тактический план...", "📊")
@@ -400,8 +404,11 @@ class StrategistAgent:
 
         # --- PHASE 3: TACTICS (ФИНАЛИЗАЦИЯ) ---
         elif phase == "PHASE_3_TACTICS":
-            await report_progress("🤔 Анализирую ваш ответ...", "💭")
-            intent = await self._analyze_intent(phase, user_text)
+            if force_approve:
+                intent = UserIntent(action="APPROVE", feedback_summary="Подтверждено кнопкой")
+            else:
+                await report_progress("🤔 Анализирую ваш ответ...", "💭")
+                intent = await self._analyze_intent(phase, user_text)
             
             if intent.action == "APPROVE":
                 await report_progress("💾 Сохраняю стратегию в базу...", "✅")
