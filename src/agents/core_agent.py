@@ -434,6 +434,7 @@ class LifeOSAgent:
 
         turn_count = 0
         max_turns = 10
+        tool_usage: dict[str, int] = {}
 
         approval_ids: list[int] = []
         current_batch_id: str | None = None
@@ -470,6 +471,20 @@ class LifeOSAgent:
 
             for tool in ai_msg.tool_calls:
                 fn_name = tool.function.name
+
+                # Детектор повторного использования инструмента в рамках одного ответа
+                tool_usage[fn_name] = tool_usage.get(fn_name, 0) + 1
+                if tool_usage[fn_name] == 3:
+                    logger.warning(f"Tool loop detected for {fn_name}. Injecting warning.")
+                    messages.append({
+                        "role": "system",
+                        "content": (
+                            f"SYSTEM WARNING: You are using tool '{fn_name}' for the 3rd time in this turn. "
+                            "If previous attempts failed, STOP trying the same parameters. "
+                            "Ask the user for clarification or use 'find_calendar_slots'."
+                        )
+                    })
+
                 exec_result = None
                 if not self.security.validate_tool_usage(fn_name):
                     res = "Circuit Breaker Blocked: Too many requests."
