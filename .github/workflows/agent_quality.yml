@@ -33,5 +33,5 @@ jobs:
         
     - name: Run Agent Evaluation (LLM-as-a-Judge)
       env:
-        PYTHONPATH: .  # <--- ВАЖНО: Это делает папку src видимой для тестов
+        PYTHONPATH: .  # IMPORTANT: this makes the src folder visible to tests
       run: python tests/evaluation/run_evals.py
