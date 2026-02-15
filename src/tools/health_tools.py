@@ -331,7 +331,7 @@ class GoogleFitManager:
                     daily_sleep_min = 0
                     has_data = False
                     
-                    # Типы сна: 2 (Sleep), 4 (Light), 5 (Deep), 6 (REM)
+                    # Sleep types: 2 (Sleep), 4 (Light), 5 (Deep), 6 (REM)
                     REAL_SLEEP_TYPES = [2, 4, 5, 6]
                     
                     for b in bucket:
@@ -360,14 +360,14 @@ class GoogleFitManager:
             hours = avg_min // 60
             minutes = avg_min % 60
             
-            return f"{hours}ч {minutes}мин (в среднем за {valid_days} дн.)"
+            return f"{hours}h {minutes}m (average over {valid_days} days)"
 
         except Exception as e:
             logger.error(f"Avg Sleep Error: {e}")
             return "Sleep calculation error"
 
     async def get_last_night_sleep(self) -> str:
-        """Получает данные о сне прошлой ночью (для вечернего отчёта)."""
+        """Get last night's sleep data (for an evening report)."""
         try:
             now = pendulum.now(tz=self.user_tz)
             
@@ -389,7 +389,7 @@ class GoogleFitManager:
             rem_sleep_min = 0
             light_sleep_min = 0
             
-            # Типы сна: 2 (Sleep/Generic), 4 (Light), 5 (Deep), 6 (REM)
+            # Sleep types: 2 (Sleep/Generic), 4 (Light), 5 (Deep), 6 (REM)
             for bucket in response.get('bucket', []):
                 for dataset in bucket.get('dataset', []):
                     for point in dataset.get('point', []):
@@ -416,21 +416,21 @@ class GoogleFitManager:
             hours = int(total_sleep_min // 60)
             minutes = int(total_sleep_min % 60)
             
-            # Формируем детальный отчёт если есть фазы
+            # Build a detailed report if phases are available
             if deep_sleep_min > 0 or rem_sleep_min > 0:
                 deep_h = int(deep_sleep_min // 60)
                 deep_m = int(deep_sleep_min % 60)
                 rem_h = int(rem_sleep_min // 60)
                 rem_m = int(rem_sleep_min % 60)
                 
-                quality = "😊 Хорошо" if deep_sleep_min >= 60 else "😐 Мало глубокого сна"
+                quality = "😊 Good" if deep_sleep_min >= 60 else "😐 Not enough deep sleep"
                 
                 return (
-                    f"😴 {hours}ч {minutes}мин "
-                    f"(Глубокий: {deep_h}ч{deep_m}м, REM: {rem_h}ч{rem_m}м) — {quality}"
+                    f"😴 {hours}h {minutes}m "
+                    f"(Deep: {deep_h}h{deep_m}m, REM: {rem_h}h{rem_m}m) — {quality}"
                 )
             else:
-                return f"😴 {hours}ч {minutes}мин"
+                return f"😴 {hours}h {minutes}m"
                 
         except Exception as e:
             logger.error(f"Last Night Sleep Error: {e}")
@@ -442,17 +442,17 @@ class GoogleFitManager:
         """
         Retrieve steps from Samsung Health or Galaxy Watch sources.
         
-        Google Fit API суммирует данные со всех источников (телефон + часы),
-        что приводит к двойному подсчёту. Поэтому запрашиваем данные 
-        из конкретного источника — Samsung Health (приоритет) или часов.
+        Google Fit API may aggregate data from all sources (phone + watch),
+        which can lead to double-counting. Therefore we request data
+        from a specific source — Samsung Health (priority) or watch sources.
         """
-        # Источники в порядке приоритета (Samsung Health → часы → fallback)
+        # Sources in priority order (Samsung Health → watch → fallback)
         priority_sources = [
-            # Samsung Health app (shealth) - основной источник
+            # Samsung Health app (shealth) - primary source
             "com.sec.android.app.shealth",
-            # Galaxy Watch напрямую
+            # Galaxy Watch direct source
             "samsung:SM-R",
-            # Другие wearables
+            # Other wearables
             "wear",
         ]
         
@@ -466,7 +466,7 @@ class GoogleFitManager:
             
             data_sources = sources_response.get('dataSource', [])
             
-            # Ищем источник по приоритету
+            # Find source by priority
             for priority_keyword in priority_sources:
                 for ds in data_sources:
                     ds_id = ds.get('dataStreamId', '')
@@ -494,14 +494,14 @@ class GoogleFitManager:
                         except:
                             continue
             
-            # Если ничего не нашли — fallback на merge_step_deltas
+            # If nothing found, fallback to merge_step_deltas
             return await self._get_steps_fallback(start_ms, end_ms)
             
         except Exception as e:
             return await self._get_steps_fallback(start_ms, end_ms)
     
     async def _get_steps_fallback(self, start_ms, end_ms):
-        """Fallback на merge_step_deltas если Samsung Health недоступен."""
+        """Fallback to merge_step_deltas if Samsung Health is unavailable."""
         body = {
             "aggregateBy": [{
                 "dataTypeName": "com.google.step_count.delta",
@@ -536,7 +536,7 @@ class GoogleFitManager:
             request = self.service.users().dataset().aggregate(userId="me", body=body)
             response = await self._execute_async(request)
             
-            # 1: Awake (в постели), 2: Sleep, 4: Light, 5: Deep, 6: REM
+            # 1: Awake (in bed), 2: Sleep, 4: Light, 5: Deep, 6: REM
             ALL_SLEEP_TYPES = [1, 2, 4, 5, 6]
             REAL_SLEEP_TYPES = [2, 4, 5, 6] 
 
@@ -557,7 +557,7 @@ class GoogleFitManager:
 
             segments.sort(key=lambda x: x["start"])
 
-            # Группируем сегменты в сессии (разрыв > 2 часов = новая сессия)
+            # Group segments into sessions (gap > 2 hours = new session)
             sessions = []
             if segments:
                 current_session = [segments[0]]
@@ -570,7 +570,7 @@ class GoogleFitManager:
                     current_session.append(segments[i])
                 sessions.append(current_session)
 
-            # Ищем сессию, которая закончилась сегодня утром (или в течение целевого дня)
+            # Find session that ended this morning (or during target day)
             target_session = None
             for sess in sessions:
                 last_segment_end = sess[-1]["end"]
@@ -588,7 +588,7 @@ class GoogleFitManager:
             if not target_session:
                  return f"Sleep for {target_date_obj.format('DD.MM')} not found."
 
-            # Расчеты
+            # Calculations
             session_start_ns = target_session[0]["start"]
             session_end_ns = target_session[-1]["end"]
             
@@ -609,16 +609,16 @@ class GoogleFitManager:
 
             return (
                 f"🛏 <b>Sleep for {target_date_obj.format('DD.MM')}:</b>\n"
-                f"• Лег: {bed_start_dt.format('HH:mm')}\n"
-                f"• Встал: {bed_end_dt.format('HH:mm')}\n"
-                f"• <b>В постели:</b> {bed_h} ч {bed_m} мин\n"
+                f"• Bedtime: {bed_start_dt.format('HH:mm')}\n"
+                f"• Wake-up: {bed_end_dt.format('HH:mm')}\n"
+                f"• <b>Time in bed:</b> {bed_h} h {bed_m} min\n"
                 f"• <b>Net sleep:</b> {real_h} h {real_m} min"
             )
             
         except Exception as e:
             return f"Sleep processing error: {e}"
 
-    # --- NUTRITION LOGGING (ЕДА) ---
+    # --- NUTRITION LOGGING (FOOD) ---
 
     async def _get_or_create_nutrition_datasource(self):
         try:
@@ -652,19 +652,19 @@ class GoogleFitManager:
             raise e
 
     def _detect_meal_type(self) -> str:
-        """Автоматически определяет тип приёма пищи по времени суток."""
+        """Automatically detect meal type based on time of day."""
         now = pendulum.now(tz=self.user_tz)
         hour = now.hour
         
-        # Обновленная логика (расширенный обед)
+        # Updated logic (extended lunch window)
         if 4 <= hour < 12:
-            return "breakfast"  # Завтрак: 04:00 - 11:59
+            return "breakfast"  # Breakfast: 04:00 - 11:59
         elif 12 <= hour < 17:
-            return "lunch"      # Обед: 12:00 - 16:59 (Включает 13:00)
+            return "lunch"      # Lunch: 12:00 - 16:59 (includes 13:00)
         elif 17 <= hour < 22:
-            return "dinner"     # Ужин: 17:00 - 21:59
+            return "dinner"     # Dinner: 17:00 - 21:59
         elif 22 <= hour or hour < 4:
-            return "snack"      # Ночной перекус
+            return "snack"      # Night snack
         else:
             return "snack"
 
@@ -684,7 +684,7 @@ class GoogleFitManager:
                 "carbs.total": float(data.carbs)
             }
             
-            # Автоопределение типа приёма пищи
+            # Auto-detect meal type
             meal_type = data.meal_type
             if meal_type == "unknown" or not meal_type:
                 meal_type = self._detect_meal_type()
@@ -693,14 +693,14 @@ class GoogleFitManager:
             meal_map = {"breakfast": 2, "lunch": 3, "dinner": 4, "snack": 5}
             meal_val = meal_map.get(meal_type, 5)
             
-            # Названия на русском для отображения
+            # English names for display
             meal_names = {
-                "breakfast": "🌅 Завтрак",
-                "lunch": "☀️ Обед", 
-                "dinner": "🌙 Ужин",
-                "snack": "🍎 Перекус"
+                "breakfast": "🌅 Breakfast",
+                "lunch": "☀️ Lunch", 
+                "dinner": "🌙 Dinner",
+                "snack": "🍎 Snack"
             }
-            meal_display = meal_names.get(meal_type, "🍽 Приём пищи")
+            meal_display = meal_names.get(meal_type, "🍽 Meal")
             
             point = {
                 "dataTypeName": "com.google.nutrition", 
@@ -725,23 +725,23 @@ class GoogleFitManager:
             )
             await self._execute_async(request)
             
-            # Краткий ответ: КБЖУ и статус
+            # Short response: macros and status
             return (
-                f"✅ <b>Записано в Google Fit</b>\n\n"
+                f"✅ <b>Saved to Google Fit</b>\n\n"
                 f"🍽 <b>{data.food_item_name}</b>\n"
-                f"📍 {meal_display} (Авто: {meal_type})\n\n"
-                f"📊 <b>КБЖУ:</b>\n"
-                f"• 🔥 Калории: <b>{data.calories}</b> ккал\n"
-                f"• 🥩 Белки: <b>{data.protein}</b> г\n"
-                f"• 🧈 Жиры: <b>{data.fat}</b> г\n"
-                f"• 🍞 Углеводы: <b>{data.carbs}</b> г"
+                f"📍 {meal_display} (Auto: {meal_type})\n\n"
+                f"📊 <b>Macros:</b>\n"
+                f"• 🔥 Calories: <b>{data.calories}</b> kcal\n"
+                f"• 🥩 Protein: <b>{data.protein}</b> g\n"
+                f"• 🧈 Fat: <b>{data.fat}</b> g\n"
+                f"• 🍞 Carbs: <b>{data.carbs}</b> g"
             )
         except Exception as e:
             logger.error(f"Fit Write Error: {e}")
             return f"Nutrition logging error: {e}"
 
     async def get_today_nutrition_summary(self) -> str:
-        """Суммирует нутриенты за сегодня из Google Fit."""
+        """Summarize today's nutrients from Google Fit."""
         try:
             now = pendulum.now(tz=self.user_tz)
             start_ms = int(now.start_of('day').timestamp() * 1000)
@@ -756,7 +756,7 @@ class GoogleFitManager:
             request = self.service.users().dataset().aggregate(userId="me", body=body)
             response = await self._execute_async(request)
             
-            # Инициализация счётчиков
+            # Initialize counters
             total_calories = 0.0
             total_protein = 0.0
             total_fat = 0.0
@@ -769,7 +769,7 @@ class GoogleFitManager:
                         meals_count += 1
                         values = point.get('value', [])
                         
-                        # Первый value — это mapVal с нутриентами
+                        # First value is mapVal with nutrients
                         if values and 'mapVal' in values[0]:
                             for nutrient in values[0]['mapVal']:
                                 key = nutrient.get('key', '')
@@ -785,14 +785,14 @@ class GoogleFitManager:
                                     total_carbs += fp_val
             
             if meals_count == 0:
-                return "🍽 Нет записей о питании за сегодня."
+                return "🍽 No nutrition entries for today."
             
             return (
-                f"🍽 Питание ({meals_count} приёмов): "
-                f"🔥 {int(total_calories)} ккал | "
-                f"🥩 Б: {int(total_protein)}г | "
-                f"🧈 Ж: {int(total_fat)}г | "
-                f"🍞 У: {int(total_carbs)}г"
+                f"🍽 Nutrition ({meals_count} meals): "
+                f"🔥 {int(total_calories)} kcal | "
+                f"🥩 P: {int(total_protein)}g | "
+                f"🧈 F: {int(total_fat)}g | "
+                f"🍞 C: {int(total_carbs)}g"
             )
             
         except Exception as e:
@@ -803,5 +803,5 @@ class GoogleFitManager:
 async def get_health_data_tool(args): return await GoogleFitManager().get_data(args)
 
 async def log_nutrition_tool(args): 
-    """Async wrapper для записи питания в Google Fit."""
+    """Async wrapper for logging nutrition to Google Fit."""
     return await GoogleFitManager().log_nutrition(args)

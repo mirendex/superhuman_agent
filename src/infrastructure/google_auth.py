@@ -248,21 +248,21 @@ class GoogleAuthService:
     @classmethod
     def generate_auth_url(cls, scopes: Optional[List[str]] = None) -> Optional[str]:
         """
-        Генерирует URL для авторизации (headless flow).
-        
-        Используется для серверов без GUI. Пользователь переходит по ссылке,
-        авторизуется и получает код, который затем передает боту.
+        Generate an authorization URL (headless flow).
+
+        Used on GUI-less servers. The user opens the link,
+        authorizes access, and sends the code back to the bot.
         
         Args:
-            scopes: OAuth scopes. Если None, используются DEFAULT_SCOPES.
+            scopes: OAuth scopes. If `None`, `DEFAULT_SCOPES` are used.
         
         Returns:
-            URL для авторизации или None при ошибке.
+            Authorization URL or `None` on error.
         
         Example:
             url = GoogleAuthService.generate_auth_url()
-            # Отправить url пользователю
-            # Получить код от пользователя
+            # Send URL to user
+            # Receive code from user
             success = GoogleAuthService.exchange_auth_code(code)
         """
         if scopes is None:

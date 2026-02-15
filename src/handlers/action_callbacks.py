@@ -38,7 +38,7 @@ def _format_preview_inline(preview: str) -> str:
     title = title_match.group(1).strip() if title_match else ""
     time_range = time_match.group(1).strip() if time_match else ""
     if title and time_range:
-        return f"{title} на {time_range}"
+        return f"{title} at {time_range}"
     if title:
         return title
     return preview.splitlines()[0].strip()
@@ -47,16 +47,16 @@ def _format_preview_inline(preview: str) -> str:
 def _build_status_line(tool_name: str, preview: str, action: str) -> str:
     label = _format_preview_inline(preview) or tool_name
     if action == "cancel":
-        return f"❌ Отменено: {label}"
+        return f"❌ Cancelled: {label}"
 
     if "create" in tool_name:
-        verb = "Создано"
+        verb = "Created"
     elif "update" in tool_name or "batch" in tool_name or "shift" in tool_name:
-        verb = "Отредактировано"
+        verb = "Updated"
     elif "delete" in tool_name:
-        verb = "Удалено"
+        verb = "Deleted"
     else:
-        verb = "Подтверждено"
+        verb = "Confirmed"
 
     return f"✅ {verb}: {label}"
 
@@ -82,13 +82,13 @@ async def handle_action_confirm(
 
     pending_action = await load_pending_action(pending_actions_repo, action_id)
     if not pending_action:
-        await callback.answer("⚠️ Действие устарело", show_alert=True)
+        await callback.answer("⚠️ Action expired", show_alert=True)
         await callback.message.edit_reply_markup(reply_markup=None)
         return
 
-    # Убираем кнопки
+    # Remove buttons
     await callback.message.edit_reply_markup(reply_markup=None)
-    await callback.answer("Принято, выполняю...", show_alert=False)
+    await callback.answer("Accepted, processing...", show_alert=False)
 
     try:
         result = await execute_action(agent, pending_actions_repo, pending_action)
@@ -98,25 +98,25 @@ async def handle_action_confirm(
             summary_line = tool_output.split("\n")[0]
             tool_output = f"{summary_line}..."
 
-        # Сохраняем предыдущие статусы/подтверждения в сообщении
+        # Preserve previous status/confirmation lines in the message
         current_html = callback.message.html_text or callback.message.text or ""
         current_html = re.sub(r'\[APPROVAL_REQUIRED:\d+\]', '', current_html)
-        current_html = current_html.replace("\n\n❓ <b>Требуется подтверждение:</b>", "")
+        current_html = current_html.replace("\n\n❓ <b>Approval required:</b>", "")
 
         preview_text = pending_action.preview_text
-        cleaned_html = current_html.replace("\n\n❓ <b>Требуется подтверждение:</b>", "")
-        cleaned_html = re.sub(r"^✅\s*Записано:.*(?:\n|$)", "", cleaned_html, flags=re.MULTILINE)
-        cleaned_html = re.sub(r"^❌\s*Действие .* отменено\.?\s*(?:\n|$)", "", cleaned_html, flags=re.MULTILINE)
+        cleaned_html = current_html.replace("\n\n❓ <b>Approval required:</b>", "")
+        cleaned_html = re.sub(r"^✅\s*Saved:.*(?:\n|$)", "", cleaned_html, flags=re.MULTILINE)
+        cleaned_html = re.sub(r"^❌\s*Action .* cancelled\.?\s*(?:\n|$)", "", cleaned_html, flags=re.MULTILINE)
         if preview_text and preview_text in cleaned_html:
             base_text = cleaned_html.replace(preview_text, "").strip()
         else:
-            # Fallback: удаляем блок черновика по заголовку, если точное совпадение не найдено
+            # Fallback: remove draft block by heading if exact match was not found
             draft_patterns = [
-                r"✏️\s*<b>Редактирование события</b>\n.*?(?=\n\n|\Z)",
-                r"🗑️\s*<b>Удаление события</b>\n.*?(?=\n\n|\Z)",
-                r"📅\s*<b>Черновик события</b>\n.*?(?=\n\n|\Z)",
-                r"📝\s*<b>Черновик задачи</b>\n.*?(?=\n\n|\Z)",
-                r"✏️\s*<b>Обновление задачи</b>\n.*?(?=\n\n|\Z)",
+                r"✏️\s*<b>Event edit</b>\n.*?(?=\n\n|\Z)",
+                r"🗑️\s*<b>Delete event</b>\n.*?(?=\n\n|\Z)",
+                r"📅\s*<b>Event draft</b>\n.*?(?=\n\n|\Z)",
+                r"📝\s*<b>Task draft</b>\n.*?(?=\n\n|\Z)",
+                r"✏️\s*<b>Task update</b>\n.*?(?=\n\n|\Z)",
             ]
             cleaned_block = cleaned_html
             for pattern in draft_patterns:
@@ -167,7 +167,7 @@ async def handle_action_confirm(
             if next_action:
                 next_text = (
                     f"{new_base_text}\n\n{next_action.preview_text}"
-                    "\n\n❓ <b>Требуется подтверждение:</b>"
+                    "\n\n❓ <b>Approval required:</b>"
                 )
                 await callback.message.edit_text(next_text, parse_mode="HTML")
                 await callback.message.edit_reply_markup(
@@ -179,7 +179,7 @@ async def handle_action_confirm(
                 "SYSTEM_EVENT: Approval batch completed. "
                 f"Approved: {state.get('approved', [])}. Rejected: {state.get('rejected', [])}. "
                 "Continue the original task and reference this summary. "
-                "Do NOT output an extra confirmation line like '✅ ... подтверждена'. "
+                "Do NOT output an extra confirmation line like '✅ ... confirmed'. "
                 "Do NOT re-attempt to schedule or modify any rejected items unless the user explicitly asks."
             )
             await system_state_repo.set_state(state_key, "")
@@ -190,7 +190,7 @@ async def handle_action_confirm(
     except Exception as e:
         logger.error(f"Execution error: {e}")
         current_html = callback.message.html_text or callback.message.text
-        await callback.message.edit_text(f"{current_html}\n\n❌ <b>Ошибка:</b> {e}")
+        await callback.message.edit_text(f"{current_html}\n\n❌ <b>Error:</b> {e}")
 
 
 @router.callback_query(ActionCallback.filter(F.action == "cancel"))
@@ -201,7 +201,7 @@ async def handle_action_cancel(
     container = get_container()
     pending_actions_repo = container.pending_actions_repo
 
-    # Убираем кнопки, чтобы избежать повторных нажатий
+    # Remove buttons to prevent duplicate taps
     try:
         await callback.message.edit_reply_markup(reply_markup=None)
     except Exception:
@@ -214,25 +214,25 @@ async def handle_action_cancel(
     cancel_result = await cancel_pending_action(pending_actions_repo, action_id)
     tool_name = cancel_result.tool_name
     preview_text = cancel_result.preview_text
-    await callback.answer("Отменено")
+    await callback.answer("Cancelled")
 
-    # Получаем текст
+    # Get current text
     current_html = callback.message.html_text or callback.message.text
     current_html = re.sub(r'\[APPROVAL_REQUIRED:\d+\]', '', current_html)
-    current_html = current_html.replace("\n\n❓ <b>Требуется подтверждение:</b>", "")
-    current_html = re.sub(r"^✅\s*Записано:.*(?:\n|$)", "", current_html, flags=re.MULTILINE)
-    current_html = re.sub(r"^❌\s*Действие .* отменено\.?\s*(?:\n|$)", "", current_html, flags=re.MULTILINE)
+    current_html = current_html.replace("\n\n❓ <b>Approval required:</b>", "")
+    current_html = re.sub(r"^✅\s*Saved:.*(?:\n|$)", "", current_html, flags=re.MULTILINE)
+    current_html = re.sub(r"^❌\s*Action .* cancelled\.?\s*(?:\n|$)", "", current_html, flags=re.MULTILINE)
 
     if preview_text and preview_text in current_html:
         base_text = current_html.replace(preview_text, "").strip()
     else:
-        # Fallback: удаляем блок черновика по заголовку, если точное совпадение не найдено
+        # Fallback: remove draft block by heading if exact match was not found
         draft_patterns = [
-            r"✏️\s*<b>Редактирование события</b>\n.*?(?=\n\n❓|\Z)",
-            r"🗑️\s*<b>Удаление события</b>\n.*?(?=\n\n❓|\Z)",
-            r"📅\s*<b>Черновик события</b>\n.*?(?=\n\n❓|\Z)",
-            r"📝\s*<b>Черновик задачи</b>\n.*?(?=\n\n❓|\Z)",
-            r"✏️\s*<b>Обновление задачи</b>\n.*?(?=\n\n❓|\Z)",
+            r"✏️\s*<b>Event edit</b>\n.*?(?=\n\n❓|\Z)",
+            r"🗑️\s*<b>Delete event</b>\n.*?(?=\n\n❓|\Z)",
+            r"📅\s*<b>Event draft</b>\n.*?(?=\n\n❓|\Z)",
+            r"📝\s*<b>Task draft</b>\n.*?(?=\n\n❓|\Z)",
+            r"✏️\s*<b>Task update</b>\n.*?(?=\n\n❓|\Z)",
         ]
         cleaned_html = current_html
         for pattern in draft_patterns:
@@ -279,7 +279,7 @@ async def handle_action_cancel(
         if next_action:
             next_text = (
                 f"{new_base_text}\n\n{next_action.preview_text}"
-                "\n\n❓ <b>Требуется подтверждение:</b>"
+                "\n\n❓ <b>Approval required:</b>"
             )
             await callback.message.edit_text(next_text, parse_mode="HTML")
             await callback.message.edit_reply_markup(
@@ -291,7 +291,7 @@ async def handle_action_cancel(
             "SYSTEM_EVENT: Approval batch completed. "
             f"Approved: {state.get('approved', [])}. Rejected: {state.get('rejected', [])}. "
             "Continue the original task and reference this summary. "
-            "Do NOT output an extra confirmation line like '✅ ... подтверждена'. "
+            "Do NOT output an extra confirmation line like '✅ ... confirmed'. "
             "Do NOT re-attempt to schedule or modify any rejected items unless the user explicitly asks."
         )
         await system_state_repo.set_state(state_key, "")

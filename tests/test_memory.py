@@ -54,12 +54,12 @@ async def test_pending_nutrition_roundtrip(memory):
 async def test_chat_history_add_and_get(memory):
     await memory.messages_repo.add_message({
         "role": "user",
-        "content": "Привет",
+        "content": "Hello",
         "timestamp": "2026-02-06T10:00:00Z",
     })
     await memory.messages_repo.add_message({
         "role": "assistant",
-        "content": "Здравствуйте!",
+        "content": "Hello there!",
         "timestamp": "2026-02-06T10:01:00Z",
     })
 
@@ -73,7 +73,7 @@ async def test_chat_history_add_and_get(memory):
     assert "timestamp" not in assistant_msg
     assert user_msg["role"] == "user"
     assert user_msg["content"].startswith("[")
-    assert assistant_msg["content"] == "Здравствуйте!"
+    assert assistant_msg["content"] == "Hello there!"
 
 
 @pytest.mark.asyncio
@@ -95,7 +95,7 @@ async def test_facts_save_search_edit_delete(memory):
     assert "Apple is green" in report.text
 
     delete_report = await memory.delete_fact(first_fact_id)
-    assert "Факт удален" in delete_report.text
+    assert "Fact deleted" in delete_report.text
 
 
 @pytest.mark.asyncio
@@ -183,7 +183,7 @@ async def test_delete_facts_by_topic_and_cleanup(memory):
     await memory.save_fact("TEMP_HIERARCHY: v1", category="planning_temp")
 
     report = await memory.delete_facts_by_topic("apple", threshold=0.8)
-    assert "Удалено" in report.text or "не найдено" in report.text
+    assert "Deleted" in report.text or "No facts found" in report.text
 
     cleaned = await memory.facts_repo.delete_planning_artifacts()
     assert cleaned >= 1

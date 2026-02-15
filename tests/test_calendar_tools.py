@@ -81,7 +81,7 @@ async def test_find_slots_logic(mock_calendar_service):
     
     result = await manager.find_slots(args)
     
-    assert "✅ СЛОТЫ" in result
+    assert "✅ SLOTS" in result
     # Expect a slot immediately after the meeting (plus buffer)
     # 10:00 + 15min buffer = 10:15
     assert "10:15 - 11:15" in result
@@ -136,7 +136,7 @@ async def test_create_event_conflict_detection(mock_calendar_service):
     
     # Should return error message json
     assert "status" in result and "error" in result
-    assert "Конфликт" in result
+    assert "Conflict" in result
 
 @pytest.mark.asyncio
 async def test_create_event_auto_resolve(mock_calendar_service):
@@ -170,8 +170,8 @@ async def test_create_event_auto_resolve(mock_calendar_service):
     
     result = await manager.create_event(args)
     
-    assert "✅ Записано" in result
-    assert "Сдвинуто" in result
+    assert "✅ Scheduled" in result
+    assert "Shifted" in result
     
     # Verify the final insert call
     service.events().insert.assert_called_once()
@@ -195,7 +195,7 @@ async def test_create_event_date_only_becomes_all_day(mock_calendar_service):
 
     result = await manager.create_event(args)
 
-    assert "весь день" in result.lower()
+    assert "all day" in result.lower()
     service.events().insert.assert_called_once()
     body = service.events().insert.call_args[1]['body']
     assert body['start']['date'] == "2024-01-01"
@@ -241,7 +241,7 @@ async def test_update_event_only_end_time_merges_with_existing_start(mock_calend
         "end_time": "2024-01-01T12:00:00",
     })
 
-    assert "обновлено" in result
+    assert "updated" in result
     service.events().patch.assert_called_once()
     patch_body = service.events().patch.call_args[1]["body"]
     assert "2024-01-01T10:00:00" in patch_body["start"]["dateTime"]
@@ -264,5 +264,5 @@ async def test_update_event_rejects_invalid_end_before_start(mock_calendar_servi
         "end_time": "2024-01-01T09:00:00",
     })
 
-    assert "не может быть раньше" in result
+    assert "cannot be earlier than" in result
     service.events().patch.assert_not_called()

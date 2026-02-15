@@ -385,10 +385,10 @@ class StrategistAgent:
                         if tactics:
                             await self.memory.save_fact(f"TEMP_TACTICS: {tactics.model_dump_json()}", "planning_temp")
                             report = self._format_tactics(tactics)
-                                return f"{report}\nIf this looks good, I will store this goal in DB. Approve?"
+                            return f"{report}\nIf this looks good, I will store this goal in DB. Approve?"
                     except json.JSONDecodeError:
-                            return "⚠️ Roadmap data error (JSON corrupted). Run /reset."
-                        return "⚠️ Roadmap data error. Run /reset."
+                        return "⚠️ Roadmap data error (JSON corrupted). Run /reset."
+                    return "⚠️ Roadmap data error. Run /reset."
 
             elif intent.action in ["REVISE", "INFO"]:
                 await report_progress("🔄 Rebuilding roadmap...", "🗺️")

@@ -208,10 +208,10 @@ class AgentMemory:
         if not text: return ""
         tags = []
         lower = text.lower()
-        if "бол" in lower or "травм" in lower or "врач" in lower: tags.append("#health_issue")
-        if "бег" in lower or "зал" in lower or "спорт" in lower: tags.append("#sport")
-        if "работ" in lower or "проект" in lower: tags.append("#work")
-        if "устал" in lower or "энерги" in lower: tags.append("#state")
+        if "pain" in lower or "injur" in lower or "doctor" in lower: tags.append("#health_issue")
+        if "run" in lower or "gym" in lower or "sport" in lower: tags.append("#sport")
+        if "work" in lower or "project" in lower: tags.append("#work")
+        if "tired" in lower or "energy" in lower: tags.append("#state")
         return text + " " + " ".join(tags) if tags else text
 
     async def save_fact(self, text: str, category: str = "general") -> None:

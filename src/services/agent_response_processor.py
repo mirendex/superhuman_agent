@@ -32,7 +32,7 @@ class AgentResponseProcessor:
         action_ids = [int(x) for x in match.group(1).split(",") if x.strip()]
         batch_id = match.group(2)
         cleaned_response = response.replace(match.group(0), "").strip()
-        # Отдельные сообщения с подтверждением будут отправлены хендлером.
+        # Separate approval messages will be sent by the handler.
         return ParsedAgentResponse(
             response=cleaned_response,
             approval_action_ids=action_ids,

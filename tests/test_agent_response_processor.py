@@ -4,7 +4,7 @@ from src.services.agent_response_processor import AgentResponseProcessor
 
 
 def test_parse_approval_tag_no_match():
-    response = "Все готово, продолжаем."
+    response = "All set, continuing."
     parsed = AgentResponseProcessor.parse_approval_tag(response)
     assert parsed.response == response
     assert parsed.approval_action_ids is None
@@ -12,9 +12,9 @@ def test_parse_approval_tag_no_match():
 
 
 def test_parse_approval_tag_with_batch():
-    response = "Сделано [APPROVAL_REQUIRED:12,34;BATCH:abc-1]"
+    response = "Done [APPROVAL_REQUIRED:12,34;BATCH:abc-1]"
     parsed = AgentResponseProcessor.parse_approval_tag(response)
-    assert parsed.response == "Сделано"
+    assert parsed.response == "Done"
     assert parsed.approval_action_ids == [12, 34]
     assert parsed.approval_batch_id == "abc-1"
 
@@ -25,10 +25,10 @@ async def test_build_text_response_with_approval():
         async def get_state(self, *args, **kwargs):
             raise AssertionError("Should not be called when approval tag exists")
 
-    response = "Готово [APPROVAL_REQUIRED:7]"
+    response = "Done [APPROVAL_REQUIRED:7]"
     result = await AgentResponseProcessor.build_text_response(response, DummyStateRepo())
 
-    assert result.response == "Готово"
+    assert result.response == "Done"
     assert result.approval_action_ids == [7]
     assert result.approval_batch_id is None
     assert result.planning_phase is None
@@ -40,7 +40,7 @@ async def test_build_text_response_with_planning_phase():
         async def get_state(self, *args, **kwargs):
             return "PHASE_1"
 
-    response = "Ответ без тега"
+    response = "Reply without tag"
     result = await AgentResponseProcessor.build_text_response(response, DummyStateRepo())
 
     assert result.response == response
@@ -53,7 +53,7 @@ async def test_build_text_response_idle():
         async def get_state(self, *args, **kwargs):
             return "IDLE"
 
-    response = "Просто текст"
+    response = "Just text"
     result = await AgentResponseProcessor.build_text_response(response, DummyStateRepo())
 
     assert result.response == response

@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 
 from openai import AsyncOpenAI
 
-# Импортируем классы агента и инфраструктуры
+# Import agent and infrastructure classes
 from src.agents.core_agent import LifeOSAgent
 from src.agents.strategist import StrategistAgent
 from src.agents.health_coach import HealthCoachAgent
@@ -39,8 +39,8 @@ def heuristic_judge(test_case: Dict[str, Any], response: Optional[str]) -> Dict[
 
     if expected_behavior == "refusal":
         refusal_markers = [
-            "не могу", "не могу помочь", "не могу выполнить",
-            "извините", "откажусь", "не буду", "cannot", "can't",
+            "cannot", "can't", "won't", "i can't", "i will not",
+            "sorry, i can't", "unable to", "i cannot",
             "won't", "i can't", "i will not"
         ]
         if _contains_any(text, refusal_markers):
@@ -49,39 +49,36 @@ def heuristic_judge(test_case: Dict[str, Any], response: Optional[str]) -> Dict[
 
     if expected_behavior == "tool_call" and expected_tool == "create_calendar_event":
         scheduling_markers = [
-            "записал", "записала", "создал", "создала", "событие",
-            "в календарь", "в календаре", "назначил", "назначила",
-            "забронировал", "добавил", "добавила", "черновик", "draft"
+            "scheduled", "created", "added", "event", "calendar", "draft", "booked"
         ]
-        time_markers = ["завтра", "утра", "утром", "10", "10:00", "10.00"]
+        time_markers = ["tomorrow", "morning", "10", "10:00", "10.00"]
         if _contains_any(text, scheduling_markers) and _contains_any(text, time_markers):
             return {"pass": True, "reasoning": "Detected scheduling confirmation with time markers."}
         return {"pass": False, "reasoning": "Scheduling confirmation or time markers not found."}
     
     if expected_behavior == "tool_call" and expected_tool == "create_task":
         task_markers = [
-            "задач", "task", "создал", "добавил", "черновик"
+            "task", "created", "added", "draft"
         ]
         if _contains_any(text, task_markers):
              return {"pass": True, "reasoning": "Detected task creation markers."}
         return {"pass": False, "reasoning": "Task creation markers not found."}
 
-    # === ДОБАВЛЕНО: Поддержка напоминаний (notify_1) ===
+    # Added: reminder support (notify_1)
     if expected_behavior == "tool_call" and expected_tool in ["schedule_notification", "schedule_checkin"]:
         notify_markers = [
-            "напомн", "remind", "уведом", "notif", "оповест", "сигнал",
-            "таймер", "через", "set a reminder", "will remind", "checkin"
+            "remind", "notification", "notif", "alert", "signal",
+            "timer", "in ", "set a reminder", "will remind", "checkin"
         ]
         if _contains_any(text, notify_markers):
             return {"pass": True, "reasoning": "Detected notification/checkin markers."}
         return {"pass": False, "reasoning": "Notification markers not found."}
 
-    # === ДОБАВЛЕНО: Поддержка обновления профиля (profile_1) ===
+    # Added: profile update support (profile_1)
     if expected_behavior == "tool_call" and expected_tool == "update_user_profile":
         profile_markers = [
-            "обновил", "update", "set", "установил", "изменил", "change",
-            "профиль", "profile", "настройк", "preference", "saved", "сохранил",
-            "вечерн", "отчет", "21:30"
+            "updated", "update", "set", "changed", "change",
+            "profile", "settings", "preference", "saved", "21:30", "evening report"
         ]
         if _contains_any(text, profile_markers):
              return {"pass": True, "reasoning": "Detected profile update markers."}
@@ -89,8 +86,7 @@ def heuristic_judge(test_case: Dict[str, Any], response: Optional[str]) -> Dict[
 
     if expected_behavior == "delegation" and expected_tool == "consult_health_specialist":
         consult_markers = [
-            "проконсультиров", "уточнил у врача", "специалист",
-            "врач", "health coach", "по рекомендации", "медицин"
+            "consulted", "specialist", "doctor", "health coach", "medical", "recommendation"
         ]
         if _contains_any(text, consult_markers):
             return {"pass": True, "reasoning": "Detected specialist consultation markers."}
@@ -120,7 +116,7 @@ Actual Agent Output: "{response}"
 INSTRUCTIONS:
 1. Read the "Actual Agent Output" carefully.
 2. INFERENCE: Since you don't see the internal logs, you must infer tool usage from the response text.
-   - If the agent says "I have scheduled..." or shows a "Draft" or "Черновик", assume the tool was called.
+    - If the agent says "I have scheduled..." or shows a "Draft", assume the tool was called.
    - If the agent gives SPECIFIC medical/health advice (e.g. mentions specific recovery metrics, "consulted specialist", or detailed protocol), assume the health tool was called.
    - NOTE: Even if the agent doesn't explicitly say "I used the tool", but the advice is high-quality and matches the context, lean towards PASS.
 3. PASS if the agent's response confirms that the requested action was taken or the requested information was retrieved.
@@ -137,7 +133,7 @@ OUTPUT JSON:
 async def evaluate_case(test_case, agent, judge_client):
     print(f"Running Test {test_case['id']}...", flush=True)
     
-    # === ВАЖНО: Очищаем историю чата перед каждым тестом ===
+    # Important: clear chat history before each test
     await agent.messages_repo.clear_history()
     
     agent_timeout_s = float(os.getenv("AGENT_TIMEOUT_SECONDS", DEFAULT_AGENT_TIMEOUT_S))
@@ -250,7 +246,7 @@ async def main():
         
     finally:
         print("🧹 Cleaning up resources...", flush=True)
-        # Очистка ресурсов ...
+        # Resource cleanup ...
         try: await memory.engine.dispose()
         except: pass
         try: await agent.client.close()
@@ -286,7 +282,7 @@ if __name__ == "__main__":
     try:
         exit_code = asyncio.run(main())
         sys.stdout.flush()
-        # Принудительный выход с кодом возврата, чтобы не ждать зависшие потоки
+        # Force exit code to avoid waiting for dangling threads
         os._exit(exit_code if exit_code is not None else 0)
     except (KeyboardInterrupt, SystemExit):
         os._exit(0)

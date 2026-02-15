@@ -36,9 +36,9 @@ class MessagesRepository(BaseRepository):
                             dt = pendulum.parse(data["timestamp"])
                             now = pendulum.now()
                             if dt.is_same_day(now):
-                                time_label = f"[Сегодня {dt.format('HH:mm')}]"
+                                time_label = f"[Today {dt.format('HH:mm')}]"
                             elif dt.is_same_day(now.subtract(days=1)):
-                                time_label = f"[Вчера {dt.format('HH:mm')}]"
+                                time_label = f"[Yesterday {dt.format('HH:mm')}]"
                             else:
                                 time_label = f"[{dt.format('DD.MM HH:mm')}]"
 

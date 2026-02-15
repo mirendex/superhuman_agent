@@ -43,7 +43,7 @@ async def test_calendar_find_slots(mock_calendar_service):
     })
     
     # Assert
-    assert "✅ СЛОТЫ" in result
+    assert "✅ SLOTS" in result
     # Should find slot starting after 10:00 + buffer (15m) = 10:15
     assert "10:15" in result
 
@@ -76,8 +76,8 @@ async def test_create_event_auto_resolve(mock_calendar_service):
         "auto_resolve": True
     })
     
-    assert "✅ Записано" in result
-    assert "Сдвинуто" in result
+    assert "✅ Scheduled" in result
+    assert "Shifted" in result
     
     # Verify insert call
     service_mock.events().insert.assert_called_once()

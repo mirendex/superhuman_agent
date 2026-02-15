@@ -24,7 +24,7 @@ from src.services.auth_service import AuthService
 from src.services.embedding_service import OpenAIEmbeddingService
 from src.tools.notification_tools import init_notification_system
 
-# Импорт хендлеров и задач
+# Import handlers and jobs
 from src.handlers import commands, callbacks, media, messages, planning_callbacks, action_callbacks
 from src.jobs import evening_daily_review, weekly_review_job, monthly_review_job, plan_morning_motivation
 
@@ -41,8 +41,8 @@ ALLOWED_USER_ID = str(os.getenv("ALLOWED_USER_ID"))
 USER_TZ = os.getenv("USER_TIMEZONE", "Europe/Berlin")
 
 async def on_shutdown(container: "ServiceContainer", scheduler: AsyncIOScheduler, bot: Bot):
-    """Корректное завершение работы."""
-    logger.info("🛑 Остановка системы...")
+    """Graceful shutdown."""
+    logger.info("🛑 Stopping system...")
 
     if scheduler.running:
         scheduler.shutdown(wait=True)
@@ -58,7 +58,7 @@ async def on_shutdown(container: "ServiceContainer", scheduler: AsyncIOScheduler
     logger.info("✅ Services stopped.")
 
 async def main():
-    # 1. Инициализация инфраструктуры
+    # 1. Infrastructure initialization
     bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode="HTML"))
     dp = Dispatcher()
     
@@ -66,7 +66,7 @@ async def main():
     dp.message.middleware(AccessControlMiddleware())
     dp.callback_query.middleware(AccessControlMiddleware())
     
-    # Планировщик
+    # Scheduler
     jobstores = {
         'default': SQLAlchemyJobStore(url='sqlite:///lifeos_jobs.sqlite')
     }
@@ -75,7 +75,7 @@ async def main():
     # 2. Dependency Injection Container
     container = init_container()
     
-    # Агент (важно: создаём ДО Memory, чтобы переиспользовать OpenAI клиент)
+    # Agent (important: create BEFORE Memory to reuse OpenAI client)
     agent = LifeOSAgent(container=container)
 
     embedding_service = OpenAIEmbeddingService(client=agent.client)
@@ -106,21 +106,21 @@ async def main():
     auth_service = AuthService()
     container.register_auth_service(auth_service)
     
-    # Агент (важно: регистрируем ПОСЛЕ создания контейнера, так как он его использует)
+    # Agent (important: register AFTER container setup because it depends on it)
     container.register_core_agent(agent)
     
-    # Инициализация системы уведомлений
+    # Initialize notification system
     init_notification_system(scheduler, bot, ALLOWED_USER_ID)
     
-    # 3. Регистрация роутеров (хендлеров)
+    # 3. Router (handler) registration
     dp.include_router(commands.router)
     dp.include_router(callbacks.router)
     dp.include_router(planning_callbacks.router)
     dp.include_router(action_callbacks.router)
     dp.include_router(media.router)
-    dp.include_router(messages.router) # Должен быть последним, т.к. ловит весь текст
+    dp.include_router(messages.router) # Must be last; catches all text messages
     
-    # 4. Планирование задач
+    # 4. Job scheduling
     review_time_str = await container.profile_repo.get_preference("evening_review_time", "22:30")
     try:
         r_time = pendulum.parse(review_time_str)
@@ -135,7 +135,7 @@ async def main():
         id="daily_review", 
         replace_existing=True
     )
-    logger.info(f"📅 Вечерний бриф запланирован на {r_hour:02d}:{r_minute:02d}")
+    logger.info(f"📅 Evening brief scheduled at {r_hour:02d}:{r_minute:02d}")
 
     scheduler.add_job(weekly_review_job, CronTrigger(day_of_week='sun', hour=22, minute=0), id="weekly_review", replace_existing=True)
     scheduler.add_job(
@@ -151,15 +151,15 @@ async def main():
     scheduler.add_job(plan_morning_motivation, CronTrigger(hour=4, minute=0), id="planner_morning", replace_existing=True)
     
     scheduler.start()
-    logger.info("📅 Планировщик задач запущен (Monthly Review: 1-е число, 09:00)")
-    logger.info("LifeOS Bio-Bot запущен...")
+    logger.info("📅 Job scheduler started (Monthly Review: day 1, 09:00)")
+    logger.info("LifeOS Bio-Bot started...")
     
     await bot.delete_webhook(drop_pending_updates=True)
 
     stop_event = asyncio.Event()
 
     def _on_signal(signum, frame):
-        logger.debug("🛑 Получен сигнал остановки...")
+        logger.debug("🛑 Shutdown signal received...")
         if not stop_event.is_set():
             stop_event.set()
         try:
@@ -197,6 +197,6 @@ if __name__ == "__main__":
     try:
         asyncio.run(main())
     except (KeyboardInterrupt, SystemExit):
-        logger.info("Бот остановлен вручную.")
+        logger.info("Bot stopped manually.")
     except Exception as e:
-        logger.exception(f"Критическая ошибка: {e}")
+        logger.exception(f"Critical error: {e}")

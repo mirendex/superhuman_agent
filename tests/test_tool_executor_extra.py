@@ -45,7 +45,7 @@ async def test_google_auth_requires_authorization_with_pending(clean_container):
 
     result = await executor.execute("list_calendar_events", {"date": "2026-02-07"})
 
-    assert "Заверши авторизацию" in result.result
+    assert "Complete authorization" in result.result
     executor._tools["list_calendar_events"].assert_not_called()
 
 
@@ -61,7 +61,7 @@ async def test_google_auth_requires_authorization_no_pending(clean_container):
 
     result = await executor.execute("list_calendar_events", {"date": "2026-02-07"})
 
-    assert "Используй /auth" in result.result
+    assert "Use /auth to connect" in result.result
     executor._tools["list_calendar_events"].assert_not_called()
 
 
@@ -77,7 +77,7 @@ async def test_log_nutrition_short_response(monkeypatch, clean_container):
     monkeypatch.setattr("src.tools.executor.log_nutrition_tool", fake_log_nutrition)
 
     executor = ToolExecutor()
-    result = await executor.execute("log_nutrition", {"items": ["яблоко"]})
+    result = await executor.execute("log_nutrition", {"items": ["apple"]})
 
     assert result.result == "Logged"
     assert result.requires_short_response is True
