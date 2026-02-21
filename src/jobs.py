@@ -5,7 +5,7 @@ from loguru import logger
 from apscheduler.triggers.date import DateTrigger
 
 from src.infrastructure.container import get_container
-from src.tools.health_tools import GoogleFitManager, get_health_data_tool
+from src.tools.health_tools import GoogleFitManager
 from src.tools.calendar_tools import GoogleCalendarManager, GoogleTasksManager
 from src.prompts import get_prompt
 from src.utils.formatting import safe_send_message
@@ -52,34 +52,10 @@ async def evening_daily_review():
         memory = container.memory
         
         # 1. PHYSIOLOGY COLLECTION
-        sleep_raw = await fit_manager.get_last_night_sleep()
-        sleep_hours = 0
-        try:
-            sleep_match = re.search(r"(\d{1,2})", sleep_raw or "")
-            sleep_hours = int(sleep_match.group(1)) if sleep_match else 7
-        except Exception:
-            sleep_hours = 7
-        
-        recovery_text = await fit_manager.get_recovery_status()
         nutrition_summary = await fit_manager.get_today_nutrition_summary()
-        steps_data = await get_health_data_tool({"metric_type": "steps", "date": "today"})
-        
-        # 2. "BODY BATTERY" ESTIMATION
-        battery_status = "🔋 NORMAL"
-        battery_advice = ""
-        
-        if sleep_hours < 5:
-            battery_status = "🪫 CRITICAL LOW"
-            battery_advice = "Critical sleep deficit. Tomorrow do only top-priority work. Sleep NOW."
-        elif sleep_hours < 6.5:
-            battery_status = "🔋 LOW CHARGE"
-            battery_advice = "Sleep deficit. Reduce cognitive load."
-        elif "elevated" in recovery_text.lower() or "high" in recovery_text.lower():
-            battery_status = "⚠️ STRESSED"
-            battery_advice = "Sleep is acceptable, but pulse is high. Body may be under stress or illness."
-        elif "below normal" in recovery_text.lower() or "lower than normal" in recovery_text.lower():
-            battery_status = "⚡ HIGH CHARGE"
-            battery_advice = "Excellent recovery. You can handle complex tasks."
+
+        # 2. ENERGY SCORE
+        energy_score = await fit_manager.get_energy_score()
 
         # 3. TASKS AND CALENDAR COLLECTION
         today_calendar = await calendar.list_events(today_str, days=1) 
@@ -90,12 +66,8 @@ async def evening_daily_review():
         # 4. PROMPT ASSEMBLY
         prompt = get_prompt(
             "core_agent.evening_daily_review",
-            battery_status=battery_status,
-            battery_advice=battery_advice,
-            sleep_raw=sleep_raw,
-            recovery_text=recovery_text,
+            energy_score=energy_score,
             nutrition_summary=nutrition_summary,
-            steps_data=steps_data,
             today_calendar=today_calendar,
             pending_tasks=pending_tasks,
             tomorrow_str=tomorrow_str,

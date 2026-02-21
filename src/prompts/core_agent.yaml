@@ -114,7 +114,7 @@ evening_daily_review: |
   SYSTEM_EVENT: Evening Executive Briefing.
   
   🏥 **PHYSIOLOGY**:
-  {battery_status} (Sleep: {sleep_raw}, Pulse: {recovery_text})
+  {energy_score}
   
   📊 **DAY SUMMARY**:
   Completed: {today_calendar}
