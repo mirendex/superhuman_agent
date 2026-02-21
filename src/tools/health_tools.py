@@ -453,13 +453,13 @@ class GoogleFitManager:
         hr_start_ms    = int(now.subtract(hours=24).timestamp() * 1000)
         hr_end_ms      = int(now.timestamp() * 1000)
 
-        # Fetch all signals concurrently
-        sleep_data, steps, calories, hr_data = await asyncio.gather(
-            self._get_sleep_raw(sleep_start_ms, sleep_end_ms),
-            self._get_steps_raw(day_start_ms, day_end_ms),
-            self._get_calories_raw(day_start_ms, day_end_ms),
-            self._get_rhr_raw(hr_start_ms, hr_end_ms),
-        )
+        # Fetch signals sequentially — googleapiclient uses httplib2 which is
+        # not thread-safe; concurrent executor calls on the same service object
+        # cause SSL connection errors.
+        sleep_data = await self._get_sleep_raw(sleep_start_ms, sleep_end_ms)
+        steps      = await self._get_steps_raw(day_start_ms, day_end_ms)
+        calories   = await self._get_calories_raw(day_start_ms, day_end_ms)
+        hr_data    = await self._get_rhr_raw(hr_start_ms, hr_end_ms)
 
         # ── Sleep Score ──────────────────────────────────────────────────
         sleep_min = sleep_data['total_min']
