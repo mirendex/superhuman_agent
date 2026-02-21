@@ -115,56 +115,81 @@ class GoogleFitManager:
 
     async def get_recovery_status(self) -> str:
         """
-        Return resting heart rate (RHR) and trend.
+        Return resting heart rate (RHR) vs personal 7-day baseline.
         Energy-state conclusions are made by main loop/LLM with sleep context.
         """
         try:
             now = pendulum.now(tz=self.user_tz)
-            
-            # 1. Define interval (last 24h)
+
+            # --- 1. Today's RHR (last 24 h, hourly buckets) ---
             end_ms = int(now.timestamp() * 1000)
             start_ms = int(now.subtract(hours=24).timestamp() * 1000)
-            
-            # 2. Fetch data
+
             body = {
                 "aggregateBy": [{"dataTypeName": "com.google.heart_rate.bpm"}],
-                "bucketByTime": {"durationMillis": 3600000}, 
+                "bucketByTime": {"durationMillis": 3600000},
                 "startTimeMillis": start_ms,
-                "endTimeMillis": end_ms
+                "endTimeMillis": end_ms,
             }
-            
             request = self.service.users().dataset().aggregate(userId="me", body=body)
             response = await self._execute_async(request)
-            
+
             hourly_averages = []
-            for bucket in response.get('bucket', []):
-                for dataset in bucket.get('dataset', []):
-                    for point in dataset.get('point', []):
-                        if 'fpVal' in point['value'][0]:
-                            hourly_averages.append(point['value'][0]['fpVal'])
-            
+            for bucket in response.get("bucket", []):
+                for dataset in bucket.get("dataset", []):
+                    for point in dataset.get("point", []):
+                        if "fpVal" in point["value"][0]:
+                            hourly_averages.append(point["value"][0]["fpVal"])
+
             if not hourly_averages:
                 return "No heart rate data."
 
-            # 3. Use minimum pulse as resting HR (RHR)
             resting_hr_today = min(hourly_averages)
-            baseline = 65.0 
-            
-            diff = resting_hr_today - baseline
-            
-            # Return neutral status with trend
+
+            # --- 2. Personal baseline: 7-day minimum RHR average ---
+            week_end_ms = int(now.subtract(days=1).timestamp() * 1000)
+            week_start_ms = int(now.subtract(days=8).timestamp() * 1000)
+
+            body_week = {
+                "aggregateBy": [{"dataTypeName": "com.google.heart_rate.bpm"}],
+                "bucketByTime": {"durationMillis": 86400000},  # daily buckets
+                "startTimeMillis": week_start_ms,
+                "endTimeMillis": week_end_ms,
+            }
+            try:
+                req_week = self.service.users().dataset().aggregate(userId="me", body=body_week)
+                resp_week = await self._execute_async(req_week)
+                daily_mins = []
+                for bucket in resp_week.get("bucket", []):
+                    pts = []
+                    for dataset in bucket.get("dataset", []):
+                        for point in dataset.get("point", []):
+                            if "fpVal" in point["value"][0]:
+                                pts.append(point["value"][0]["fpVal"])
+                    if pts:
+                        daily_mins.append(min(pts))
+                personal_baseline = sum(daily_mins) / len(daily_mins) if daily_mins else 65.0
+            except Exception:
+                personal_baseline = 65.0
+
+            # --- 3. Compare today vs personal baseline ---
+            diff = resting_hr_today - personal_baseline
+
             trend_emoji = "➡️"
-            trend_text = "within normal range"
-            
-            if diff > 5: 
+            trend_text = "within personal norm"
+
+            if diff > 7:
                 trend_emoji = "📈"
-                trend_text = f"elevated by {int(diff)}"
-            elif diff < -5:
+                trend_text = f"elevated +{int(diff)} vs your norm"
+            elif diff < -7:
                 trend_emoji = "📉"
-                trend_text = f"below baseline by {int(abs(diff))}"
-                
-            return f"Resting pulse: {int(resting_hr_today)} ({trend_emoji} {trend_text})"
-                
+                trend_text = f"below your norm by {int(abs(diff))}"
+
+            return (
+                f"Resting pulse: {int(resting_hr_today)} bpm "
+                f"({trend_emoji} {trend_text}; personal baseline ~{int(personal_baseline)} bpm)"
+            )
+
         except Exception as e:
             return f"RHR analysis error: {e}"
 
