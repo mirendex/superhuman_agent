@@ -40,6 +40,7 @@ class LogNutritionSchema(BaseModel):
 
 class GoogleFitManager:
     _instance = None
+    _MERGE_STEPS = "derived:com.google.step_count.delta:com.google.android.gms:merge_step_deltas"
 
     def __new__(cls):
         if cls._instance is None:
@@ -82,6 +83,156 @@ class GoogleFitManager:
         """Run sync Google API request in executor without blocking event loop."""
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, request.execute)
+
+    # ── LOW-LEVEL PRIMITIVES ──────────────────────────────────────────────
+    # Single-responsibility fetchers — all higher-level methods delegate here.
+    # Change source IDs, bucket sizes, or parsing once and every caller
+    # automatically picks up the update.
+
+    async def _fetch_steps(
+        self,
+        start_ms: int,
+        end_ms: int,
+        source_id: str | None = None,
+        bucket_ms: int | None = None,
+    ) -> list[int]:
+        """
+        Fetch steps via the Fitness Aggregation API.
+        Returns a list with one total per bucket (1 element for a single-day
+        window; N elements when bucket_ms=86_400_000 for daily averages).
+
+          source_id – explicit data source.
+          bucket_ms – bucket size; defaults to a single bucket for the full window.
+
+        When neither source_id nor bucket_ms is given, tries Samsung Health /
+        Galaxy Watch sources first to avoid double-counting from merge_step_deltas
+        (which sums phone + watch steps), then falls back to merge_step_deltas.
+        """
+        if source_id is None and bucket_ms is None:
+            priority_sources = [
+                "com.sec.android.app.shealth",  # Samsung Health
+                "samsung:SM-R",                 # Galaxy Watch
+                "wear",                         # Other wearables
+            ]
+            try:
+                req = self.service.users().dataSources().list(
+                    userId="me", dataTypeName="com.google.step_count.delta"
+                )
+                data_sources = (await self._execute_async(req)).get("dataSource", [])
+                for keyword in priority_sources:
+                    for ds in data_sources:
+                        ds_id = ds.get("dataStreamId", "")
+                        if keyword.lower() in ds_id.lower():
+                            try:
+                                result = await self._fetch_steps(start_ms, end_ms, source_id=ds_id)
+                                if sum(result) > 0:
+                                    return result
+                            except Exception:
+                                continue
+            except Exception:
+                pass
+            # Fallback: merge_step_deltas
+
+        body = {
+            "aggregateBy": [{
+                "dataTypeName": "com.google.step_count.delta",
+                "dataSourceId": source_id or self._MERGE_STEPS,
+            }],
+            "bucketByTime": {"durationMillis": bucket_ms or (end_ms - start_ms)},
+            "startTimeMillis": start_ms,
+            "endTimeMillis": end_ms,
+        }
+        req  = self.service.users().dataset().aggregate(userId="me", body=body)
+        resp = await self._execute_async(req)
+        result = []
+        for b in resp.get("bucket", []):
+            total = sum(
+                p["value"][0].get("intVal", 0)
+                for ds in b.get("dataset", [])
+                for p  in ds.get("point", [])
+            )
+            result.append(total)
+        return result
+
+    async def _fetch_calories(self, start_ms: int, end_ms: int) -> float:
+        """Fetch total active calories expended in the given window."""
+        body = {
+            "aggregateBy": [{"dataTypeName": "com.google.calories.expended"}],
+            "startTimeMillis": start_ms,
+            "endTimeMillis": end_ms,
+        }
+        req  = self.service.users().dataset().aggregate(userId="me", body=body)
+        resp = await self._execute_async(req)
+        return sum(
+            p["value"][0].get("fpVal", 0.0)
+            for b  in resp.get("bucket", [])
+            for ds in b.get("dataset", [])
+            for p  in ds.get("point", [])
+        )
+
+    async def _fetch_sleep_segments(self, start_ms: int, end_ms: int) -> list[dict]:
+        """
+        Fetch raw sleep segments from Google Fit.
+        Returns list of {"type": int, "start_ns": int, "end_ns": int}.
+        Types: 1=Awake-in-bed, 2=Sleep, 4=Light, 5=Deep, 6=REM.
+        """
+        body = {
+            "aggregateBy": [{"dataTypeName": "com.google.sleep.segment"}],
+            "startTimeMillis": start_ms,
+            "endTimeMillis": end_ms,
+        }
+        req  = self.service.users().dataset().aggregate(userId="me", body=body)
+        resp = await self._execute_async(req)
+        return [
+            {
+                "type":     p["value"][0]["intVal"],
+                "start_ns": int(p["startTimeNanos"]),
+                "end_ns":   int(p["endTimeNanos"]),
+            }
+            for b  in resp.get("bucket", [])
+            for ds in b.get("dataset", [])
+            for p  in ds.get("point", [])
+        ]
+
+    async def _fetch_hr_hourly(self, start_ms: int, end_ms: int) -> list[float]:
+        """Fetch hourly average heart rate values in the given window."""
+        body = {
+            "aggregateBy": [{"dataTypeName": "com.google.heart_rate.bpm"}],
+            "bucketByTime": {"durationMillis": 3_600_000},
+            "startTimeMillis": start_ms,
+            "endTimeMillis": end_ms,
+        }
+        req  = self.service.users().dataset().aggregate(userId="me", body=body)
+        resp = await self._execute_async(req)
+        return [
+            p["value"][0]["fpVal"]
+            for b  in resp.get("bucket", [])
+            for ds in b.get("dataset", [])
+            for p  in ds.get("point", [])
+            if "fpVal" in p["value"][0]
+        ]
+
+    async def _fetch_hr_daily_mins(self, start_ms: int, end_ms: int) -> list[float]:
+        """Fetch daily minimum heart rate (RHR proxy). One value per day."""
+        body = {
+            "aggregateBy": [{"dataTypeName": "com.google.heart_rate.bpm"}],
+            "bucketByTime": {"durationMillis": 86_400_000},
+            "startTimeMillis": start_ms,
+            "endTimeMillis": end_ms,
+        }
+        req  = self.service.users().dataset().aggregate(userId="me", body=body)
+        resp = await self._execute_async(req)
+        daily_mins = []
+        for b in resp.get("bucket", []):
+            pts = [
+                p["value"][0]["fpVal"]
+                for ds in b.get("dataset", [])
+                for p  in ds.get("point", [])
+                if "fpVal" in p["value"][0]
+            ]
+            if pts:
+                daily_mins.append(min(pts))
+        return daily_mins
 
     # --- UNIVERSAL DATA FETCH METHOD ---
 
@@ -129,119 +280,37 @@ class GoogleFitManager:
         Energy-state conclusions are made by main loop/LLM with sleep context.
         """
         try:
-            now = pendulum.now(tz=self.user_tz)
-
-            # --- 1. Today's RHR (last 24 h, hourly buckets) ---
-            end_ms = int(now.timestamp() * 1000)
+            now      = pendulum.now(tz=self.user_tz)
+            end_ms   = int(now.timestamp() * 1000)
             start_ms = int(now.subtract(hours=24).timestamp() * 1000)
 
-            body = {
-                "aggregateBy": [{"dataTypeName": "com.google.heart_rate.bpm"}],
-                "bucketByTime": {"durationMillis": 3600000},
-                "startTimeMillis": start_ms,
-                "endTimeMillis": end_ms,
-            }
-            request = self.service.users().dataset().aggregate(userId="me", body=body)
-            response = await self._execute_async(request)
-
-            hourly_averages = []
-            for bucket in response.get("bucket", []):
-                for dataset in bucket.get("dataset", []):
-                    for point in dataset.get("point", []):
-                        if "fpVal" in point["value"][0]:
-                            hourly_averages.append(point["value"][0]["fpVal"])
-
+            hourly_averages = await self._fetch_hr_hourly(start_ms, end_ms)
             if not hourly_averages:
                 return "No heart rate data."
-
             resting_hr_today = min(hourly_averages)
 
-            # --- 2. Personal baseline: 7-day minimum RHR average ---
-            week_end_ms = int(now.subtract(days=1).timestamp() * 1000)
+            week_end_ms   = int(now.subtract(days=1).timestamp() * 1000)
             week_start_ms = int(now.subtract(days=8).timestamp() * 1000)
-
-            body_week = {
-                "aggregateBy": [{"dataTypeName": "com.google.heart_rate.bpm"}],
-                "bucketByTime": {"durationMillis": 86400000},  # daily buckets
-                "startTimeMillis": week_start_ms,
-                "endTimeMillis": week_end_ms,
-            }
             try:
-                req_week = self.service.users().dataset().aggregate(userId="me", body=body_week)
-                resp_week = await self._execute_async(req_week)
-                daily_mins = []
-                for bucket in resp_week.get("bucket", []):
-                    pts = []
-                    for dataset in bucket.get("dataset", []):
-                        for point in dataset.get("point", []):
-                            if "fpVal" in point["value"][0]:
-                                pts.append(point["value"][0]["fpVal"])
-                    if pts:
-                        daily_mins.append(min(pts))
+                daily_mins = await self._fetch_hr_daily_mins(week_start_ms, week_end_ms)
                 personal_baseline = sum(daily_mins) / len(daily_mins) if daily_mins else 65.0
             except Exception:
                 personal_baseline = 65.0
 
-            # --- 3. Compare today vs personal baseline ---
             diff = resting_hr_today - personal_baseline
-
-            trend_emoji = "➡️"
-            trend_text = "within personal norm"
-
             if diff > 7:
-                trend_emoji = "📈"
-                trend_text = f"elevated +{int(diff)} vs your norm"
+                trend_emoji, trend_text = "📈", f"elevated +{int(diff)} vs your norm"
             elif diff < -7:
-                trend_emoji = "📉"
-                trend_text = f"below your norm by {int(abs(diff))}"
+                trend_emoji, trend_text = "📉", f"below your norm by {int(abs(diff))}"
+            else:
+                trend_emoji, trend_text = "➡️", "within personal norm"
 
             return (
                 f"Resting pulse: {int(resting_hr_today)} bpm "
                 f"({trend_emoji} {trend_text}; personal baseline ~{int(personal_baseline)} bpm)"
             )
-
         except Exception as e:
             return f"RHR analysis error: {e}"
-
-    async def _get_avg_heart_rate(self, start_ms, end_ms):
-        """Helper method for obtaining average pulse."""
-        body = {
-            "aggregateBy": [{
-                "dataTypeName": "com.google.heart_rate.bpm",
-                # Try merged data first
-                "dataSourceId": "derived:com.google.heart_rate.bpm:com.google.android.gms:merge_heart_rate_bpm"
-            }],
-            "startTimeMillis": start_ms,
-            "endTimeMillis": end_ms
-        }
-        try:
-            request = self.service.users().dataset().aggregate(userId="me", body=body)
-            response = await self._execute_async(request)
-            bucket = response.get('bucket', [])
-            if bucket and bucket[0].get('dataset'):
-                points = bucket[0]['dataset'][0].get('point', [])
-                if points:
-                    # com.google.heart_rate.summary often returns [avg, max, min]
-                    # Here we request BPM directly; aggregate may return avg.
-                    return points[0]['value'][0]['fpVal']
-        except Exception:
-            # Fallback: try without dataSourceId, by type only
-            try:
-                body_fallback = {
-                    "aggregateBy": [{"dataTypeName": "com.google.heart_rate.bpm"}],
-                    "startTimeMillis": start_ms,
-                    "endTimeMillis": end_ms
-                }
-                request = self.service.users().dataset().aggregate(userId="me", body=body_fallback)
-                response = await self._execute_async(request)
-                bucket = response.get('bucket', [])
-                if bucket and bucket[0].get('dataset'):
-                    points = bucket[0]['dataset'][0].get('point', [])
-                    if points:
-                        return points[0]['value'][0]['fpVal']
-            except:
-                pass
-        return None
 
     # --- 2. WEIGHT TRACKING ---
 
@@ -279,19 +348,8 @@ class GoogleFitManager:
 
     async def get_calories_expended(self, start_ms, end_ms) -> str:
         """Return calories expended."""
-        body = {
-            "aggregateBy": [{"dataTypeName": "com.google.calories.expended"}],
-            "startTimeMillis": start_ms, "endTimeMillis": end_ms
-        }
         try:
-            request = self.service.users().dataset().aggregate(userId="me", body=body)
-            response = await self._execute_async(request)
-            total_cal = 0.0
-            for b in response.get('bucket', []):
-                for ds in b.get('dataset', []):
-                    for p in ds.get('point', []):
-                        total_cal += p['value'][0]['fpVal']
-            return f"{int(total_cal)}"
+            return f"{int(await self._fetch_calories(start_ms, end_ms))}"
         except Exception:
             return "0"
 
@@ -300,103 +358,46 @@ class GoogleFitManager:
     async def get_avg_steps(self, days: int = 7) -> str:
         """Compute average step count over the last N days."""
         try:
-            end_dt = pendulum.now(tz=self.user_tz).end_of('day')
+            end_dt   = pendulum.now(tz=self.user_tz).end_of('day')
             start_dt = end_dt.subtract(days=days).start_of('day')
-            
-            start_ms = int(start_dt.timestamp() * 1000)
-            end_ms = int(end_dt.timestamp() * 1000)
-            
-            body = {
-                "aggregateBy": [{
-                    "dataTypeName": "com.google.step_count.delta",
-                    # merge_step_deltas for accurate data
-                    "dataSourceId": "derived:com.google.step_count.delta:com.google.android.gms:merge_step_deltas"
-                }],
-                "bucketByTime": {"durationMillis": 86400000}, # Daily buckets (24h)
-                "startTimeMillis": start_ms,
-                "endTimeMillis": end_ms
-            }
-            
-            request = self.service.users().dataset().aggregate(userId="me", body=body)
-            response = await self._execute_async(request)
-            
-            total_steps = 0
-            valid_days = 0
-            
-            for bucket in response.get('bucket', []):
-                for dataset in bucket.get('dataset', []):
-                    for point in dataset.get('point', []):
-                        if 'value' in point:
-                            val = point['value'][0]['intVal']
-                            if val > 0:
-                                total_steps += val
-                                valid_days += 1
-            
-            if valid_days == 0: return "0 (no data)"
-            avg = int(total_steps / valid_days)
-            return f"{avg} steps/day"
-            
+            daily = await self._fetch_steps(
+                int(start_dt.timestamp() * 1000),
+                int(end_dt.timestamp() * 1000),
+                bucket_ms=86_400_000,
+            )
+            valid = [v for v in daily if v > 0]
+            if not valid:
+                return "0 (no data)"
+            return f"{int(sum(valid) / len(valid))} steps/day"
         except Exception as e:
             logger.error(f"Avg Steps Error: {e}")
             return "Step data error"
 
     async def get_avg_sleep(self, days: int = 7) -> str:
         """Compute average net sleep duration over N days."""
+        _REAL = {2, 4, 5, 6}
         try:
             total_minutes = 0
-            valid_days = 0
-            
+            valid_days    = 0
             for i in range(1, days + 1):
                 date_cursor = pendulum.now(self.user_tz).subtract(days=i)
-                
-                # Search sleep from previous day 12:00 to target day 23:59
-                start_search = int(date_cursor.subtract(days=1).at(12, 0, 0).timestamp() * 1000)
-                end_search = int(date_cursor.end_of('day').timestamp() * 1000)
-                
-                body = {
-                    "aggregateBy": [{"dataTypeName": "com.google.sleep.segment"}],
-                    "startTimeMillis": start_search, "endTimeMillis": end_search
-                }
-                
+                start_ms = int(date_cursor.subtract(days=1).at(12, 0, 0).timestamp() * 1000)
+                end_ms   = int(date_cursor.end_of('day').timestamp() * 1000)
                 try:
-                    request = self.service.users().dataset().aggregate(userId="me", body=body)
-                    response = await self._execute_async(request)
-                    bucket = response.get('bucket', [])
-                    
-                    daily_sleep_min = 0
-                    has_data = False
-                    
-                    # Sleep types: 2 (Sleep), 4 (Light), 5 (Deep), 6 (REM)
-                    REAL_SLEEP_TYPES = [2, 4, 5, 6]
-                    
-                    for b in bucket:
-                        for ds in b.get('dataset', []):
-                            for p in ds.get('point', []):
-                                sleep_type = p['value'][0]['intVal']
-                                start_t = int(p['startTimeNanos'])
-                                end_t = int(p['endTimeNanos'])
-                                
-                                if sleep_type in REAL_SLEEP_TYPES:
-                                    duration_min = (end_t - start_t) / 1e9 / 60
-                                    daily_sleep_min += duration_min
-                                    has_data = True
-                    
-                    if has_data and daily_sleep_min > 180:
-                        total_minutes += daily_sleep_min
-                        valid_days += 1
-                        
+                    segs = await self._fetch_sleep_segments(start_ms, end_ms)
+                    daily_min = sum(
+                        (s["end_ns"] - s["start_ns"]) / 1e9 / 60
+                        for s in segs if s["type"] in _REAL
+                    )
+                    if daily_min > 180:
+                        total_minutes += daily_min
+                        valid_days    += 1
                 except Exception:
                     continue
-
             if valid_days == 0:
                 return "No sleep data for the week."
-            
             avg_min = int(total_minutes / valid_days)
-            hours = avg_min // 60
-            minutes = avg_min % 60
-            
-            return f"{hours}h {minutes}m (average over {valid_days} days)"
-
+            return f"{avg_min // 60}h {avg_min % 60}m (average over {valid_days} days)"
         except Exception as e:
             logger.error(f"Avg Sleep Error: {e}")
             return "Sleep calculation error"
@@ -404,69 +405,25 @@ class GoogleFitManager:
     async def get_last_night_sleep(self) -> str:
         """Get last night's sleep data (for an evening report)."""
         try:
-            now = pendulum.now(tz=self.user_tz)
-            
-            # Search sleep from yesterday 18:00 to today 14:00 (covers night sleep)
-            start_search = int(now.subtract(days=1).at(18, 0, 0).timestamp() * 1000)
-            end_search = int(now.at(14, 0, 0).timestamp() * 1000)
-            
-            body = {
-                "aggregateBy": [{"dataTypeName": "com.google.sleep.segment"}],
-                "startTimeMillis": start_search,
-                "endTimeMillis": end_search
-            }
-            
-            request = self.service.users().dataset().aggregate(userId="me", body=body)
-            response = await self._execute_async(request)
-            
-            total_sleep_min = 0
-            deep_sleep_min = 0
-            rem_sleep_min = 0
-            light_sleep_min = 0
-            
-            # Sleep types: 2 (Sleep/Generic), 4 (Light), 5 (Deep), 6 (REM)
-            for bucket in response.get('bucket', []):
-                for dataset in bucket.get('dataset', []):
-                    for point in dataset.get('point', []):
-                        sleep_type = point['value'][0]['intVal']
-                        start_t = int(point['startTimeNanos'])
-                        end_t = int(point['endTimeNanos'])
-                        duration_min = (end_t - start_t) / 1e9 / 60
-                        
-                        if sleep_type == 5:  # Deep
-                            deep_sleep_min += duration_min
-                            total_sleep_min += duration_min
-                        elif sleep_type == 6:  # REM
-                            rem_sleep_min += duration_min
-                            total_sleep_min += duration_min
-                        elif sleep_type == 4:  # Light
-                            light_sleep_min += duration_min
-                            total_sleep_min += duration_min
-                        elif sleep_type == 2:  # Generic sleep
-                            total_sleep_min += duration_min
-            
-            if total_sleep_min < 60:  # Less than an hour -> treat as no data
+            now      = pendulum.now(tz=self.user_tz)
+            start_ms = int(now.subtract(days=1).at(18, 0, 0).timestamp() * 1000)
+            end_ms   = int(now.at(14, 0, 0).timestamp() * 1000)
+            segs = await self._fetch_sleep_segments(start_ms, end_ms)
+            total = deep = rem = 0.0
+            for s in segs:
+                dur = (s["end_ns"] - s["start_ns"]) / 1e9 / 60
+                if   s["type"] == 5: deep  += dur; total += dur
+                elif s["type"] == 6: rem   += dur; total += dur
+                elif s["type"] in (4, 2):           total += dur
+            if total < 60:
                 return "😴 No sleep data for last night"
-            
-            hours = int(total_sleep_min // 60)
-            minutes = int(total_sleep_min % 60)
-            
-            # Build a detailed report if phases are available
-            if deep_sleep_min > 0 or rem_sleep_min > 0:
-                deep_h = int(deep_sleep_min // 60)
-                deep_m = int(deep_sleep_min % 60)
-                rem_h = int(rem_sleep_min // 60)
-                rem_m = int(rem_sleep_min % 60)
-                
-                quality = "😊 Good" if deep_sleep_min >= 60 else "😐 Not enough deep sleep"
-                
-                return (
-                    f"😴 {hours}h {minutes}m "
-                    f"(Deep: {deep_h}h{deep_m}m, REM: {rem_h}h{rem_m}m) — {quality}"
-                )
-            else:
-                return f"😴 {hours}h {minutes}m"
-                
+            h, m = int(total // 60), int(total % 60)
+            if deep > 0 or rem > 0:
+                quality = "😊 Good" if deep >= 60 else "😐 Not enough deep sleep"
+                dh, dm  = int(deep // 60), int(deep % 60)
+                rh, rm  = int(rem  // 60), int(rem  % 60)
+                return f"😴 {h}h {m}m (Deep: {dh}h{dm}m, REM: {rh}h{rm}m) — {quality}"
+            return f"😴 {h}h {m}m"
         except Exception as e:
             logger.error(f"Last Night Sleep Error: {e}")
             return "Sleep data retrieval error"
@@ -611,12 +568,14 @@ class GoogleFitManager:
         filled = round(total_score / 10)
         bar = "█" * filled + "░" * (10 - filled)
 
+        yesterday_label = yesterday.format("DD MMM", locale="en")
+
         return (
             f"{level_emoji} <b>Energy Score: {total_score}/100</b> — {level_text}\n"
             f"<code>[{bar}]</code>\n\n"
             f"📊 <b>Components:</b>\n"
             f"• 😴 Sleep      <b>{int(sleep_score)}/100</b>   {sleep_line}\n"
-            f"• 🏃 Activity   <b>{int(activity_score)}/100</b>   {steps:,} steps · {int(calories)} kcal\n"
+            f"• 🏃 Activity   <b>{int(activity_score)}/100</b>   {steps:,} steps · {int(calories)} kcal   <i>(yesterday, {yesterday_label})</i>\n"
             f"• 💓 Recovery   <b>{int(recovery_score)}/100</b>   {rhr_line}\n\n"
             f"<i>Weights: sleep 40 % · activity 30 % · recovery 30 %</i>"
         )
@@ -625,31 +584,15 @@ class GoogleFitManager:
 
     async def _get_sleep_raw(self, start_ms: int, end_ms: int) -> dict:
         """Return raw sleep durations in minutes as a dict."""
-        body = {
-            "aggregateBy": [{"dataTypeName": "com.google.sleep.segment"}],
-            "startTimeMillis": start_ms,
-            "endTimeMillis": end_ms,
-        }
         result = {"total_min": 0.0, "deep_min": 0.0, "rem_min": 0.0, "light_min": 0.0}
         try:
-            request  = self.service.users().dataset().aggregate(userId="me", body=body)
-            response = await self._execute_async(request)
-            for bucket in response.get("bucket", []):
-                for dataset in bucket.get("dataset", []):
-                    for point in dataset.get("point", []):
-                        stype    = point["value"][0]["intVal"]
-                        dur_min  = (int(point["endTimeNanos"]) - int(point["startTimeNanos"])) / 1e9 / 60
-                        if stype == 5:    # Deep
-                            result["deep_min"]  += dur_min
-                            result["total_min"] += dur_min
-                        elif stype == 6:  # REM
-                            result["rem_min"]   += dur_min
-                            result["total_min"] += dur_min
-                        elif stype == 4:  # Light
-                            result["light_min"] += dur_min
-                            result["total_min"] += dur_min
-                        elif stype == 2:  # Generic sleep
-                            result["total_min"] += dur_min
+            segs = await self._fetch_sleep_segments(start_ms, end_ms)
+            for s in segs:
+                dur = (s["end_ns"] - s["start_ns"]) / 1e9 / 60
+                if   s["type"] == 5: result["deep_min"]  += dur; result["total_min"] += dur
+                elif s["type"] == 6: result["rem_min"]   += dur; result["total_min"] += dur
+                elif s["type"] == 4: result["light_min"] += dur; result["total_min"] += dur
+                elif s["type"] == 2:                              result["total_min"] += dur
         except Exception as e:
             logger.warning(f"EnergyScore – sleep fetch error: {e}")
         return result
@@ -657,22 +600,7 @@ class GoogleFitManager:
     async def _get_steps_raw(self, start_ms: int, end_ms: int) -> int:
         """Return total step count for the given window."""
         try:
-            body = {
-                "aggregateBy": [{
-                    "dataTypeName": "com.google.step_count.delta",
-                    "dataSourceId": "derived:com.google.step_count.delta:com.google.android.gms:merge_step_deltas",
-                }],
-                "startTimeMillis": start_ms,
-                "endTimeMillis": end_ms,
-            }
-            request  = self.service.users().dataset().aggregate(userId="me", body=body)
-            response = await self._execute_async(request)
-            steps = 0
-            for b in response.get("bucket", []):
-                for ds in b.get("dataset", []):
-                    for p in ds.get("point", []):
-                        steps += p["value"][0].get("intVal", 0)
-            return steps
+            return sum(await self._fetch_steps(start_ms, end_ms))
         except Exception as e:
             logger.warning(f"EnergyScore – steps fetch error: {e}")
             return 0
@@ -680,19 +608,7 @@ class GoogleFitManager:
     async def _get_calories_raw(self, start_ms: int, end_ms: int) -> float:
         """Return total active calories expended for the given window."""
         try:
-            body = {
-                "aggregateBy": [{"dataTypeName": "com.google.calories.expended"}],
-                "startTimeMillis": start_ms,
-                "endTimeMillis": end_ms,
-            }
-            request  = self.service.users().dataset().aggregate(userId="me", body=body)
-            response = await self._execute_async(request)
-            total = 0.0
-            for b in response.get("bucket", []):
-                for ds in b.get("dataset", []):
-                    for p in ds.get("point", []):
-                        total += p["value"][0].get("fpVal", 0.0)
-            return total
+            return await self._fetch_calories(start_ms, end_ms)
         except Exception as e:
             logger.warning(f"EnergyScore – calories fetch error: {e}")
             return 0.0
@@ -701,143 +617,28 @@ class GoogleFitManager:
         """Return today's RHR and 7-day baseline as a dict."""
         now    = pendulum.now(tz=self.user_tz)
         result = {"rhr_today": None, "rhr_baseline": 65.0}
-
-        # Today's minimum hourly HR → proxy for RHR
         try:
-            body = {
-                "aggregateBy": [{"dataTypeName": "com.google.heart_rate.bpm"}],
-                "bucketByTime": {"durationMillis": 3_600_000},
-                "startTimeMillis": start_ms,
-                "endTimeMillis": end_ms,
-            }
-            request  = self.service.users().dataset().aggregate(userId="me", body=body)
-            response = await self._execute_async(request)
-            hourly = [
-                p["value"][0]["fpVal"]
-                for bucket  in response.get("bucket", [])
-                for dataset in bucket.get("dataset", [])
-                for p       in dataset.get("point", [])
-                if "fpVal"  in p["value"][0]
-            ]
+            hourly = await self._fetch_hr_hourly(start_ms, end_ms)
             if hourly:
                 result["rhr_today"] = min(hourly)
         except Exception as e:
             logger.warning(f"EnergyScore – HR today fetch error: {e}")
-
-        # 7-day baseline: average of daily minimums
         try:
             week_end_ms   = int(now.subtract(days=1).timestamp() * 1000)
             week_start_ms = int(now.subtract(days=8).timestamp() * 1000)
-            body_week = {
-                "aggregateBy": [{"dataTypeName": "com.google.heart_rate.bpm"}],
-                "bucketByTime": {"durationMillis": 86_400_000},
-                "startTimeMillis": week_start_ms,
-                "endTimeMillis": week_end_ms,
-            }
-            req_week  = self.service.users().dataset().aggregate(userId="me", body=body_week)
-            resp_week = await self._execute_async(req_week)
-            daily_mins = []
-            for bucket in resp_week.get("bucket", []):
-                pts = [
-                    p["value"][0]["fpVal"]
-                    for ds in bucket.get("dataset", [])
-                    for p  in ds.get("point", [])
-                    if "fpVal" in p["value"][0]
-                ]
-                if pts:
-                    daily_mins.append(min(pts))
+            daily_mins = await self._fetch_hr_daily_mins(week_start_ms, week_end_ms)
             if daily_mins:
                 result["rhr_baseline"] = sum(daily_mins) / len(daily_mins)
         except Exception as e:
             logger.warning(f"EnergyScore – HR baseline fetch error: {e}")
-
         return result
 
     # --- INTERNAL HELPERS ---
 
     async def _get_steps_corrected(self, start_ms, end_ms):
-        """
-        Retrieve steps from Samsung Health or Galaxy Watch sources.
-        
-        Google Fit API may aggregate data from all sources (phone + watch),
-        which can lead to double-counting. Therefore we request data
-        from a specific source — Samsung Health (priority) or watch sources.
-        """
-        # Sources in priority order (Samsung Health → watch → fallback)
-        priority_sources = [
-            # Samsung Health app (shealth) - primary source
-            "com.sec.android.app.shealth",
-            # Galaxy Watch direct source
-            "samsung:SM-R",
-            # Other wearables
-            "wear",
-        ]
-        
+        """Retrieve steps, preferring a wearable source. Returns formatted string."""
         try:
-            # Get list of all step data sources
-            request = self.service.users().dataSources().list(
-                userId="me",
-                dataTypeName="com.google.step_count.delta"
-            )
-            sources_response = await self._execute_async(request)
-            
-            data_sources = sources_response.get('dataSource', [])
-            
-            # Find source by priority
-            for priority_keyword in priority_sources:
-                for ds in data_sources:
-                    ds_id = ds.get('dataStreamId', '')
-                    
-                    if priority_keyword.lower() in ds_id.lower():
-                        try:
-                            body = {
-                                "aggregateBy": [{
-                                    "dataTypeName": "com.google.step_count.delta",
-                                    "dataSourceId": ds_id
-                                }],
-                                "bucketByTime": {"durationMillis": end_ms - start_ms},
-                                "startTimeMillis": start_ms,
-                                "endTimeMillis": end_ms
-                            }
-                            request = self.service.users().dataset().aggregate(userId="me", body=body)
-                            response = await self._execute_async(request)
-                            bucket = response.get('bucket', [])
-                            if bucket:
-                                dataset = bucket[0].get('dataset', [])
-                                if dataset and dataset[0].get('point'):
-                                    steps = dataset[0]['point'][0]['value'][0]['intVal']
-                                    if steps > 0:
-                                        return f"👣 Steps: {steps}"
-                        except:
-                            continue
-            
-            # If nothing found, fallback to merge_step_deltas
-            return await self._get_steps_fallback(start_ms, end_ms)
-            
-        except Exception as e:
-            return await self._get_steps_fallback(start_ms, end_ms)
-    
-    async def _get_steps_fallback(self, start_ms, end_ms):
-        """Fallback to merge_step_deltas if Samsung Health is unavailable."""
-        body = {
-            "aggregateBy": [{
-                "dataTypeName": "com.google.step_count.delta",
-                "dataSourceId": "derived:com.google.step_count.delta:com.google.android.gms:merge_step_deltas"
-            }],
-            "bucketByTime": {"durationMillis": end_ms - start_ms},
-            "startTimeMillis": start_ms,
-            "endTimeMillis": end_ms
-        }
-        try:
-            request = self.service.users().dataset().aggregate(userId="me", body=body)
-            response = await self._execute_async(request)
-            bucket = response.get('bucket', [])
-            if not bucket: return "Steps: 0"
-            dataset = bucket[0].get('dataset', [])
-            if not dataset or not dataset[0].get('point'): return "Steps: 0"
-            
-            steps = dataset[0]['point'][0]['value'][0]['intVal']
-            return f"👣 Steps: {steps}"
+            return f"👣 Steps: {sum(await self._fetch_steps(start_ms, end_ms))}"
         except Exception as e:
             return f"Step retrieval error: {e}"
 
@@ -845,29 +646,15 @@ class GoogleFitManager:
         """
         Analyze sleep in detail: bedtime, wake time, and net sleep.
         """
-        body = {
-            "aggregateBy": [{"dataTypeName": "com.google.sleep.segment"}],
-            "startTimeMillis": start_ms, "endTimeMillis": end_ms
-        }
         try:
-            request = self.service.users().dataset().aggregate(userId="me", body=body)
-            response = await self._execute_async(request)
-            
-            # 1: Awake (in bed), 2: Sleep, 4: Light, 5: Deep, 6: REM
-            ALL_SLEEP_TYPES = [1, 2, 4, 5, 6]
-            REAL_SLEEP_TYPES = [2, 4, 5, 6] 
+            ALL_SLEEP_TYPES = {1, 2, 4, 5, 6}
+            REAL_SLEEP_TYPES = {2, 4, 5, 6}
 
-            segments = []
-            for bucket in response.get('bucket', []):
-                for dataset in bucket.get('dataset', []):
-                    for point in dataset.get('point', []):
-                        val = point['value'][0]['intVal']
-                        if val in ALL_SLEEP_TYPES:
-                            segments.append({
-                                "start": int(point['startTimeNanos']),
-                                "end": int(point['endTimeNanos']),
-                                "type": val
-                            })
+            raw = await self._fetch_sleep_segments(start_ms, end_ms)
+            segments = [
+                {"start": s["start_ns"], "end": s["end_ns"], "type": s["type"]}
+                for s in raw if s["type"] in ALL_SLEEP_TYPES
+            ]
 
             if not segments:
                 return f"No sleep data for {target_date_obj.to_date_string()}."
