@@ -359,7 +359,7 @@ async def test_get_data_routes_energy(fit_manager):
 
 @pytest.mark.asyncio
 async def test_get_data_energy_ignores_date(fit_manager):
-    """Energy score always uses current time, date param is irrelevant."""
+    """Energy score always uses current time (yesterday's activity), date param is irrelevant."""
     manager, _ = fit_manager
     manager.get_energy_score = AsyncMock(return_value="⚡ Energy Score: 60/100 — Moderate")
 

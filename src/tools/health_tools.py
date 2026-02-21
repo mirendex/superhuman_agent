@@ -482,10 +482,12 @@ class GoogleFitManager:
         # Time windows
         sleep_start_ms = int(now.subtract(days=1).at(18, 0, 0).timestamp() * 1000)
         sleep_end_ms   = int(now.at(14, 0, 0).timestamp() * 1000)
-        day_start_ms   = int(now.start_of('day').timestamp() * 1000)
-        day_end_ms     = int(now.timestamp() * 1000)
+        # Activity: use yesterday's full day so the score is meaningful even at 5 AM
+        yesterday      = now.subtract(days=1)
+        day_start_ms   = int(yesterday.start_of('day').timestamp() * 1000)
+        day_end_ms     = int(yesterday.end_of('day').timestamp() * 1000)
         hr_start_ms    = int(now.subtract(hours=24).timestamp() * 1000)
-        hr_end_ms      = day_end_ms
+        hr_end_ms      = int(now.timestamp() * 1000)
 
         # Fetch all signals concurrently
         sleep_data, steps, calories, hr_data = await asyncio.gather(
