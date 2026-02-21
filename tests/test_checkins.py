@@ -52,3 +52,47 @@ async def test_checkin_tools_flow(container):
 
     deleted_text = await delete_checkin_tool({"checkin_id": checkin_id})
     assert "deleted" in deleted_text
+
+
+@pytest.mark.asyncio
+async def test_create_checkin_duplicate_schedule_blocked(container):
+    """Duplicate schedule (same cron expression) must be rejected."""
+    first = await create_checkin_tool({
+        "schedule": "0 8 * * *",
+        "context": "Morning check",
+    })
+    assert "New check-in created" in first
+
+    # Same schedule — should be blocked
+    second = await create_checkin_tool({
+        "schedule": "0 8 * * *",
+        "context": "Another morning check",
+    })
+    assert "already exists" in second
+    assert "update_checkin" in second
+
+    # Cleanup
+    checkins = await container.checkins_repo.get_all()
+    for ch in checkins:
+        await delete_checkin_tool({"checkin_id": ch.id})
+
+
+@pytest.mark.asyncio
+async def test_create_checkin_different_schedules_allowed(container):
+    """Different schedules must create separate check-ins without conflicts."""
+    first = await create_checkin_tool({
+        "schedule": "0 9 * * *",
+        "context": "Morning review",
+    })
+    assert "New check-in created" in first
+
+    second = await create_checkin_tool({
+        "schedule": "0 21 * * *",
+        "context": "Evening review",
+    })
+    assert "New check-in created" in second
+
+    # Cleanup
+    checkins = await container.checkins_repo.get_all()
+    for ch in checkins:
+        await delete_checkin_tool({"checkin_id": ch.id})

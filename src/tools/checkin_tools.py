@@ -30,6 +30,17 @@ async def create_checkin_tool(args: dict):
     if not context:
         return "⚠️ context is required."
 
+    # Duplicate schedule guard: prevent two check-ins with the same time/schedule
+    existing = await repo.get_all_active()
+    schedule_normalized = schedule.lower().strip()
+    for ch in existing:
+        if ch.cron_schedule.lower().strip() == schedule_normalized:
+            return (
+                f"⚠️ A check-in with schedule <b>{ch.cron_schedule}</b> already exists "
+                f"[ID: {ch.id}]: {ch.context}\n"
+                f"Use <b>update_checkin</b> to change it or <b>delete_checkin</b> to remove it first."
+            )
+
     new_checkin = await repo.add_checkin(schedule, context)
     return (
         f"✅ New check-in created [ID: {new_checkin.id}] with schedule <b>{schedule}</b>.\n"

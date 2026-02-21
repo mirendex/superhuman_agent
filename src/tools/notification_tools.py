@@ -247,7 +247,25 @@ class NotificationService:
         
         if run_time <= now:
             return "⚠️ Wake-up time must be in the future."
-        
+
+        # Duplicate time guard: prevent two wakeup check-ins within 5 minutes of each other
+        existing_wakeups = [j for j in self._scheduler.get_jobs() if j.id.startswith("wakeup_")]
+        CONFLICT_WINDOW_MINUTES = 5
+        for job in existing_wakeups:
+            if job.next_run_time is None:
+                continue
+            existing_run = pendulum.instance(job.next_run_time)
+            diff_minutes = abs(existing_run.diff(run_time).in_minutes())
+            if diff_minutes < CONFLICT_WINDOW_MINUTES:
+                existing_formatted = existing_run.format("D MMMM YYYY, HH:mm", locale="en")
+                existing_context = job.args[0][:60] if job.args else "?"
+                return (
+                    f"⚠️ A check-in is already scheduled at {existing_formatted} "
+                    f"(within {CONFLICT_WINDOW_MINUTES} min window):\n"
+                    f"📌 {existing_context}\n"
+                    f"Cancel it first with <b>cancel_notification</b> (ID: {job.id}) if you want to replace it."
+                )
+
         job_id = f"wakeup_{now.timestamp()}_{hash(context) % 10000}"
         
         # Use global function instead of class method (serialization-safe)
