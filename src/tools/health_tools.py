@@ -16,7 +16,7 @@ from src.infrastructure.google_auth import GoogleAuthService
 # ==========================================
 
 class HealthQuerySchema(BaseModel):
-    metric_type: Literal["steps", "sleep", "recovery", "weight", "calories"] = Field(..., description="Metric type")
+    metric_type: Literal["steps", "sleep", "recovery", "weight", "calories", "energy"] = Field(..., description="Metric type")
     date: str = Field(..., description="YYYY-MM-DD or 'today'")
 
 class LogNutritionSchema(BaseModel):
@@ -107,6 +107,9 @@ class GoogleFitManager:
             
             elif data.metric_type == "calories":
                 return await self.get_calories_expended(day_start, day_end)
+
+            elif data.metric_type == "energy":
+                return await self.get_energy_score()
                 
         except Exception as e:
             return f"Health API error: {e}"
@@ -460,6 +463,286 @@ class GoogleFitManager:
         except Exception as e:
             logger.error(f"Last Night Sleep Error: {e}")
             return "Sleep data retrieval error"
+
+    # --- 5. ENERGY SCORE (inspired by Samsung Health) ---
+
+    async def get_energy_score(self) -> str:
+        """
+        Calculate an Energy Score (0–100) based on last night's sleep,
+        today's activity, and resting heart rate recovery — similar to
+        Samsung Health's Energy Score but powered by Google Fit data.
+
+        Weights:
+          • Sleep    40%  (duration + deep/REM quality)
+          • Activity 30%  (steps + active calories)
+          • Recovery 30%  (RHR vs personal 7-day baseline)
+        """
+        now = pendulum.now(tz=self.user_tz)
+
+        # Time windows
+        sleep_start_ms = int(now.subtract(days=1).at(18, 0, 0).timestamp() * 1000)
+        sleep_end_ms   = int(now.at(14, 0, 0).timestamp() * 1000)
+        day_start_ms   = int(now.start_of('day').timestamp() * 1000)
+        day_end_ms     = int(now.timestamp() * 1000)
+        hr_start_ms    = int(now.subtract(hours=24).timestamp() * 1000)
+        hr_end_ms      = day_end_ms
+
+        # Fetch all signals concurrently
+        sleep_data, steps, calories, hr_data = await asyncio.gather(
+            self._get_sleep_raw(sleep_start_ms, sleep_end_ms),
+            self._get_steps_raw(day_start_ms, day_end_ms),
+            self._get_calories_raw(day_start_ms, day_end_ms),
+            self._get_rhr_raw(hr_start_ms, hr_end_ms),
+        )
+
+        # ── Sleep Score ──────────────────────────────────────────────────
+        sleep_min = sleep_data['total_min']
+        deep_min  = sleep_data['deep_min']
+        rem_min   = sleep_data['rem_min']
+        sleep_hours = sleep_min / 60
+
+        if sleep_hours <= 0:
+            duration_score = 0
+        elif sleep_hours < 4:
+            duration_score = 10
+        elif sleep_hours < 5:
+            duration_score = 25
+        elif sleep_hours < 6:
+            duration_score = 45
+        elif sleep_hours < 7:
+            duration_score = 65
+        elif sleep_hours <= 8:
+            duration_score = int(65 + (sleep_hours - 7) * 35)   # 65→100
+        elif sleep_hours <= 9:
+            duration_score = 100
+        else:
+            duration_score = max(70, int(100 - (sleep_hours - 9) * 10))  # oversleep penalty
+
+        quality_bonus = 0
+        if deep_min >= 90:
+            quality_bonus += 10
+        elif deep_min >= 60:
+            quality_bonus += 5
+        if rem_min >= 90:
+            quality_bonus += 10
+        elif rem_min >= 60:
+            quality_bonus += 5
+
+        sleep_score = min(100, duration_score + quality_bonus)
+
+        # ── Activity Score ───────────────────────────────────────────────
+        if steps <= 0:
+            activity_score = 10
+        elif steps < 2_000:
+            activity_score = 20
+        elif steps < 5_000:
+            activity_score = int(20 + (steps - 2_000) / 3_000 * 35)   # 20→55
+        elif steps < 8_000:
+            activity_score = int(55 + (steps - 5_000) / 3_000 * 25)   # 55→80
+        elif steps < 12_000:
+            activity_score = int(80 + (steps - 8_000) / 4_000 * 20)   # 80→100
+        else:
+            activity_score = 100
+
+        if calories >= 600:
+            activity_score = min(100, activity_score + 5)
+
+        # ── Recovery Score ───────────────────────────────────────────────
+        rhr_today    = hr_data['rhr_today']
+        rhr_baseline = hr_data['rhr_baseline']
+
+        if rhr_today is None:
+            recovery_score = 50  # neutral when no HR data
+        else:
+            diff = rhr_today - rhr_baseline
+            if diff <= -7:
+                recovery_score = 95
+            elif diff <= -3:
+                recovery_score = 85
+            elif diff <= 3:
+                recovery_score = 75
+            elif diff <= 7:
+                recovery_score = 55
+            elif diff <= 12:
+                recovery_score = 35
+            else:
+                recovery_score = 15
+
+        # ── Weighted Total ───────────────────────────────────────────────
+        total_score = round(
+            sleep_score    * 0.40 +
+            activity_score * 0.30 +
+            recovery_score * 0.30
+        )
+
+        # ── Level label ──────────────────────────────────────────────────
+        if total_score >= 85:
+            level_emoji, level_text = "⚡", "Excellent"
+        elif total_score >= 70:
+            level_emoji, level_text = "💚", "Good"
+        elif total_score >= 55:
+            level_emoji, level_text = "🟡", "Moderate"
+        elif total_score >= 40:
+            level_emoji, level_text = "🟠", "Low"
+        else:
+            level_emoji, level_text = "🔴", "Very Low"
+
+        # ── Format sleep breakdown ───────────────────────────────────────
+        if sleep_min > 30:
+            s_h, s_m = int(sleep_min // 60), int(sleep_min % 60)
+            sleep_line = f"{s_h}h {s_m}m"
+            if deep_min > 0 or rem_min > 0:
+                sleep_line += f" (🔵 {int(deep_min)}m deep, 🟣 {int(rem_min)}m REM)"
+        else:
+            sleep_line = "no data"
+
+        rhr_line = f"{int(rhr_today)} bpm (baseline ~{int(rhr_baseline)} bpm)" if rhr_today else "no data"
+
+        # ── Build progress bar ───────────────────────────────────────────
+        filled = round(total_score / 10)
+        bar = "█" * filled + "░" * (10 - filled)
+
+        return (
+            f"{level_emoji} <b>Energy Score: {total_score}/100</b> — {level_text}\n"
+            f"<code>[{bar}]</code>\n\n"
+            f"📊 <b>Components:</b>\n"
+            f"• 😴 Sleep      <b>{int(sleep_score)}/100</b>   {sleep_line}\n"
+            f"• 🏃 Activity   <b>{int(activity_score)}/100</b>   {steps:,} steps · {int(calories)} kcal\n"
+            f"• 💓 Recovery   <b>{int(recovery_score)}/100</b>   {rhr_line}\n\n"
+            f"<i>Weights: sleep 40 % · activity 30 % · recovery 30 %</i>"
+        )
+
+    # ── Raw data helpers for Energy Score ────────────────────────────────
+
+    async def _get_sleep_raw(self, start_ms: int, end_ms: int) -> dict:
+        """Return raw sleep durations in minutes as a dict."""
+        body = {
+            "aggregateBy": [{"dataTypeName": "com.google.sleep.segment"}],
+            "startTimeMillis": start_ms,
+            "endTimeMillis": end_ms,
+        }
+        result = {"total_min": 0.0, "deep_min": 0.0, "rem_min": 0.0, "light_min": 0.0}
+        try:
+            request  = self.service.users().dataset().aggregate(userId="me", body=body)
+            response = await self._execute_async(request)
+            for bucket in response.get("bucket", []):
+                for dataset in bucket.get("dataset", []):
+                    for point in dataset.get("point", []):
+                        stype    = point["value"][0]["intVal"]
+                        dur_min  = (int(point["endTimeNanos"]) - int(point["startTimeNanos"])) / 1e9 / 60
+                        if stype == 5:    # Deep
+                            result["deep_min"]  += dur_min
+                            result["total_min"] += dur_min
+                        elif stype == 6:  # REM
+                            result["rem_min"]   += dur_min
+                            result["total_min"] += dur_min
+                        elif stype == 4:  # Light
+                            result["light_min"] += dur_min
+                            result["total_min"] += dur_min
+                        elif stype == 2:  # Generic sleep
+                            result["total_min"] += dur_min
+        except Exception as e:
+            logger.warning(f"EnergyScore – sleep fetch error: {e}")
+        return result
+
+    async def _get_steps_raw(self, start_ms: int, end_ms: int) -> int:
+        """Return total step count for the given window."""
+        try:
+            body = {
+                "aggregateBy": [{
+                    "dataTypeName": "com.google.step_count.delta",
+                    "dataSourceId": "derived:com.google.step_count.delta:com.google.android.gms:merge_step_deltas",
+                }],
+                "startTimeMillis": start_ms,
+                "endTimeMillis": end_ms,
+            }
+            request  = self.service.users().dataset().aggregate(userId="me", body=body)
+            response = await self._execute_async(request)
+            steps = 0
+            for b in response.get("bucket", []):
+                for ds in b.get("dataset", []):
+                    for p in ds.get("point", []):
+                        steps += p["value"][0].get("intVal", 0)
+            return steps
+        except Exception as e:
+            logger.warning(f"EnergyScore – steps fetch error: {e}")
+            return 0
+
+    async def _get_calories_raw(self, start_ms: int, end_ms: int) -> float:
+        """Return total active calories expended for the given window."""
+        try:
+            body = {
+                "aggregateBy": [{"dataTypeName": "com.google.calories.expended"}],
+                "startTimeMillis": start_ms,
+                "endTimeMillis": end_ms,
+            }
+            request  = self.service.users().dataset().aggregate(userId="me", body=body)
+            response = await self._execute_async(request)
+            total = 0.0
+            for b in response.get("bucket", []):
+                for ds in b.get("dataset", []):
+                    for p in ds.get("point", []):
+                        total += p["value"][0].get("fpVal", 0.0)
+            return total
+        except Exception as e:
+            logger.warning(f"EnergyScore – calories fetch error: {e}")
+            return 0.0
+
+    async def _get_rhr_raw(self, start_ms: int, end_ms: int) -> dict:
+        """Return today's RHR and 7-day baseline as a dict."""
+        now    = pendulum.now(tz=self.user_tz)
+        result = {"rhr_today": None, "rhr_baseline": 65.0}
+
+        # Today's minimum hourly HR → proxy for RHR
+        try:
+            body = {
+                "aggregateBy": [{"dataTypeName": "com.google.heart_rate.bpm"}],
+                "bucketByTime": {"durationMillis": 3_600_000},
+                "startTimeMillis": start_ms,
+                "endTimeMillis": end_ms,
+            }
+            request  = self.service.users().dataset().aggregate(userId="me", body=body)
+            response = await self._execute_async(request)
+            hourly = [
+                p["value"][0]["fpVal"]
+                for bucket  in response.get("bucket", [])
+                for dataset in bucket.get("dataset", [])
+                for p       in dataset.get("point", [])
+                if "fpVal"  in p["value"][0]
+            ]
+            if hourly:
+                result["rhr_today"] = min(hourly)
+        except Exception as e:
+            logger.warning(f"EnergyScore – HR today fetch error: {e}")
+
+        # 7-day baseline: average of daily minimums
+        try:
+            week_end_ms   = int(now.subtract(days=1).timestamp() * 1000)
+            week_start_ms = int(now.subtract(days=8).timestamp() * 1000)
+            body_week = {
+                "aggregateBy": [{"dataTypeName": "com.google.heart_rate.bpm"}],
+                "bucketByTime": {"durationMillis": 86_400_000},
+                "startTimeMillis": week_start_ms,
+                "endTimeMillis": week_end_ms,
+            }
+            req_week  = self.service.users().dataset().aggregate(userId="me", body=body_week)
+            resp_week = await self._execute_async(req_week)
+            daily_mins = []
+            for bucket in resp_week.get("bucket", []):
+                pts = [
+                    p["value"][0]["fpVal"]
+                    for ds in bucket.get("dataset", [])
+                    for p  in ds.get("point", [])
+                    if "fpVal" in p["value"][0]
+                ]
+                if pts:
+                    daily_mins.append(min(pts))
+            if daily_mins:
+                result["rhr_baseline"] = sum(daily_mins) / len(daily_mins)
+        except Exception as e:
+            logger.warning(f"EnergyScore – HR baseline fetch error: {e}")
+
+        return result
 
     # --- INTERNAL HELPERS ---
 

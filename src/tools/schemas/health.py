@@ -4,11 +4,11 @@ HEALTH_TOOLS = [
         "type": "function",
         "function": {
             "name": "get_health_data",
-            "description": "Get health data: steps, sleep, heart rate/recovery, weight.",
+            "description": "Get health data: steps, sleep, heart rate/recovery, weight, or energy score.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "metric_type": {"type": "string", "enum": ["steps", "sleep", "recovery", "weight", "calories"]},
+                    "metric_type": {"type": "string", "enum": ["steps", "sleep", "recovery", "weight", "calories", "energy"]},
                     "date": {"type": "string", "description": "YYYY-MM-DD or 'today'"}
                 },
                 "required": ["metric_type", "date"]
