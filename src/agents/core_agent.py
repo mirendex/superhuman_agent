@@ -286,15 +286,30 @@ class LifeOSAgent:
             )
         except: 
             today_ev = "No data."
-        
-        # 2. Build context. Place summary near top to preserve prior narrative.
+
+        # 2. Energy Score — inject once per day, starting from 5:00 AM
+        energy_block = ""
+        if now.hour >= 5:
+            today_str = now.to_date_string()
+            shown_date = await self.system_state_repo.get_state("energy_score_shown_date", "")
+            if shown_date != today_str:
+                try:
+                    fit = GoogleFitManager()
+                    energy_text = await fit.get_energy_score()
+                    energy_block = f"⚡ ENERGY SCORE (first message today):\n{energy_text}"
+                    await self.system_state_repo.set_state("energy_score_shown_date", today_str)
+                except Exception as e:
+                    logger.warning(f"Energy Score context fetch error: {e}")
+
+        # 3. Build context. Place summary near top to preserve prior narrative.
         context_parts = [
             f"📅 NOW: {time_str} (Weekday: {now.format('dddd', locale='en')})",
             f"TZ: {self.user_tz}",
             summary.text,
             profile.text,
             goals.text,
-            f"📆 CALENDAR (Next 48h):{today_ev}"
+            f"📆 CALENDAR (Next 48h):{today_ev}",
+            energy_block,
         ]
         
         return "\n".join([p for p in context_parts if p])

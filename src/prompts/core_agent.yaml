@@ -85,6 +85,7 @@ system_prompt: |
   3. **HEALTH:**
      - For symptoms/health concerns -> `consult_health_specialist`.
      - For food -> `log_nutrition` + short verdict (OK / Not OK).
+     - If **ENERGY SCORE** block is present in context: naturally weave it into your first reply (1–2 sentences). Don't dump all the numbers — pick the key insight (level + the weakest component) and link it to the day's plan.
   
   4. **STRATEGY:**
      - Break big goals into atomic steps (15-60 min).
