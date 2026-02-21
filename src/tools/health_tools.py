@@ -22,10 +22,17 @@ class HealthQuerySchema(BaseModel):
 class LogNutritionSchema(BaseModel):
     food_item_name: str = Field(..., description="Dish name")
     calories: int = Field(..., description="kcal")
-    protein: int = Field(0, description="Protein (g)")
-    fat: int = Field(0, description="Fat (g)")
-    carbs: int = Field(0, description="Carbs (g)")
+    protein: float = Field(0, description="Protein (g)")
+    fat: float = Field(0, description="Fat (g)")
+    carbs: float = Field(0, description="Carbs (g)")
     meal_type: str = Field("unknown", description="breakfast, lunch, dinner, snack")
+    # Extended nutrients (Google Fit com.google.nutrition fields)
+    fat_saturated: float = Field(0, description="Saturated fat (g)")
+    sugar: float = Field(0, description="Sugar (g)")
+    dietary_fiber: float = Field(0, description="Dietary fiber (g)")
+    sodium: float = Field(0, description="Sodium (mg)")
+    cholesterol: float = Field(0, description="Cholesterol (mg)")
+    potassium: float = Field(0, description="Potassium (mg)")
 
 # ==========================================
 # GOOGLE FIT MANAGER
@@ -935,24 +942,20 @@ class GoogleFitManager:
             request = self.service.users().dataSources().list(userId="me", dataTypeName="com.google.nutrition")
             data_sources = await self._execute_async(request)
             for ds in data_sources.get("dataSource", []):
-                if "LifeOS_Nutrition_v2" in ds.get("dataStreamName", ""):
+                if "LifeOS_Nutrition_v3" in ds.get("dataStreamName", ""):
                     return ds["dataStreamId"]
         except Exception:
             pass
         
         body = {
-            "dataStreamName": "LifeOS_Nutrition_v2", 
+            "dataStreamName": "LifeOS_Nutrition_v3", 
             "type": "raw", 
             "application": {"name": "LifeOS Agent", "version": "1"},
             "dataType": {
-                "name": "com.google.nutrition", 
-                "field": [
-                    {"name": "nutrients", "format": "map"}, 
-                    {"name": "meal_type", "format": "integer"}, 
-                    {"name": "food_item", "format": "string"}
-                ]
+
+                "name": "com.google.nutrition"
             },
-            "device": {"manufacturer": "LifeOS", "model": "Agent", "type": "unknown", "uid": "lifeos_agent_device_v2", "version": "1"}
+            "device": {"manufacturer": "LifeOS", "model": "Agent", "type": "unknown", "uid": "lifeos_agent_device_v3", "version": "1"}
         }
         try:
             request = self.service.users().dataSources().create(userId="me", body=body)
@@ -987,12 +990,25 @@ class GoogleFitManager:
             end_ns = now_ns + 1000000000 
             dataset_id = f"{now_ns}-{end_ns}"
             
-            nutrients = {
-                "calories": float(data.calories), 
-                "protein": float(data.protein), 
-                "fat.total": float(data.fat), 
-                "carbs.total": float(data.carbs)
+            # Base macros – always present
+            nutrients: dict = {
+                "calories": float(data.calories),
+                "protein": float(data.protein),
+                "fat.total": float(data.fat),
+                "carbs.total": float(data.carbs),
             }
+            # Extended nutrients – include only when value > 0
+            optional_nutrients = {
+                "fat.saturated": data.fat_saturated,
+                "sugar": data.sugar,
+                "dietary_fiber": data.dietary_fiber,
+                "sodium": data.sodium,
+                "cholesterol": data.cholesterol,
+                "potassium": data.potassium,
+            }
+            for key, val in optional_nutrients.items():
+                if val and val > 0:
+                    nutrients[key] = float(val)
             
             # Auto-detect meal type
             meal_type = data.meal_type
@@ -1019,7 +1035,7 @@ class GoogleFitManager:
                 "value": [
                     {"mapVal": [{"key": k, "value": {"fpVal": v}} for k, v in nutrients.items()]}, 
                     {"intVal": meal_val}, 
-                    {"strVal": data.food_item_name}
+                    {"stringVal": data.food_item_name}  # correct field name per REST API reference
                 ]
             }
             

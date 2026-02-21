@@ -49,6 +49,13 @@ async def process_nutrition_photo(
         "fat": analysis.get("fat", 0),
         "carbs": analysis.get("carbs", 0),
         "meal_type": analysis.get("meal_type", "unknown"),
+        # Extended nutrients
+        "fat_saturated": analysis.get("fat_saturated", 0),
+        "sugar": analysis.get("sugar", 0),
+        "dietary_fiber": analysis.get("dietary_fiber", 0),
+        "sodium": analysis.get("sodium", 0),
+        "cholesterol": analysis.get("cholesterol", 0),
+        "potassium": analysis.get("potassium", 0),
     }
 
     await nutrition_repo.save_pending_nutrition(user_id, nutrition_data)

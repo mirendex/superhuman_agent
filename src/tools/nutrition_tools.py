@@ -11,10 +11,17 @@ from src.prompts import get_prompt
 class NutritionData(BaseModel):
     summary: str
     calories: int
-    protein: int
-    fat: int
-    carbs: int
+    protein: float
+    fat: float
+    carbs: float
     dish_name: str
+    # Extended nutrients
+    fat_saturated: float = 0
+    sugar: float = 0
+    dietary_fiber: float = 0
+    sodium: float = 0
+    cholesterol: float = 0
+    potassium: float = 0
 
 class NutritionExpert:
     def __init__(self, client: AsyncOpenAI):

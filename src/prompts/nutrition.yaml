@@ -22,7 +22,13 @@ food_analysis_prompt: |
       "calories": 350,
       "protein": 12,
       "fat": 8,
-      "carbs": 45
+      "carbs": 45,
+      "fat_saturated": 2.5,
+      "sugar": 10.0,
+      "dietary_fiber": 3.0,
+      "sodium": 150.0,
+      "cholesterol": 30.0,
+      "potassium": 400.0
   }}
   
   IMPORTANT:
