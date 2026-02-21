@@ -136,10 +136,22 @@ evening_daily_review: |
 # Morning motivation
 morning_motivation: |
   SYSTEM_EVENT: Morning Kick-off.
-  
+
   ⏰ Time: {current_time}
-  🎯 First task: {first_event_name}
-  
-  Your task: deliver a sharp activation message.
-  Remind the user which BIG goal they got up for today.
-  No "good morning sunshine" tone. Only drive and focus.
+  🎯 First event: {first_event_name}
+
+  📅 TODAY'S SCHEDULE:
+  {today_events}
+
+  🏆 ACTIVE BIG GOAL:
+  {active_goal}
+
+  ══════════════════════════════════════
+  YOUR TASK — write a MORNING ACTIVATION message (4–7 lines max).
+
+  RULES:
+  1. Open with ONE punchy sentence tied to the active big goal (no "Good morning!").
+  2. Name today's #1 priority (the "frog") — the single most important thing.
+  3. Close with a one-line call to action tied to the first event.
+  4. NO "Sure!", "Great!", "Let's do this!" filler. Be a drill sergeant, not a cheerleader.
+  5. Use 1–2 emojis max. Keep formatting clean.

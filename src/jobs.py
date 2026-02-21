@@ -273,7 +273,8 @@ async def monthly_review_job():
 
 async def send_motivation_now(event_name: str):
     """
-    EXECUTOR: Runs at exact event time.
+    EXECUTOR: Runs at exact event time (or fallback 07:00).
+    Collects physiological data + context and generates a personalised kick-off.
     """
     try:
         container = get_container()
@@ -283,22 +284,33 @@ async def send_motivation_now(event_name: str):
         user_tz = container.user_tz
         memory = container.memory
         calendar = GoogleCalendarManager()
-        
+
         now = pendulum.now(user_tz)
-        active_goal = await memory.get_active_goals_context()
-        today_events = await calendar.list_events(now.to_date_string(), days=1)
+
+        # Collect context data
+        active_goal_task = memory.get_active_goals_context()
+        today_events_task = calendar.list_events(now.to_date_string(), days=1)
+
+        try:
+            active_goal = await active_goal_task
+        except Exception:
+            active_goal = type("_", (), {"text": "No active goal."})()
+        try:
+            today_events = await today_events_task
+        except Exception:
+            today_events = "No events loaded."
 
         prompt = get_prompt(
             "core_agent.morning_motivation",
             current_time=now.format('HH:mm'),
-            first_event_time=now.format('HH:mm'), # Event is happening right now
+            first_event_time=now.format('HH:mm'),
             first_event_name=event_name,
             active_goal=active_goal.text,
-            today_events=today_events
+            today_events=today_events,
         )
 
         response = await agent.run(prompt)
-        await bot.send_message(user_id, f"☀️ <b>Good morning!</b>\n\n{response}")
+        await bot.send_message(user_id, f"⚡ <b>Morning kick-off</b>\n\n{response}", parse_mode="HTML")
     except Exception as e:
         logger.error(f"Motivation send error: {e}")
 
@@ -316,9 +328,9 @@ async def plan_morning_motivation():
         
         now = pendulum.now(user_tz)
         
-        # Search window: 05:00 - 08:00
+        # Search window: 05:00 - 11:00
         search_start = now.replace(hour=5, minute=0, second=0, microsecond=0)
-        search_end = now.replace(hour=8, minute=0, second=0, microsecond=0)
+        search_end = now.replace(hour=11, minute=0, second=0, microsecond=0)
         
         # Fetch raw event data
         raw_events = await calendar._get_raw_events(search_start, search_end)
@@ -346,7 +358,7 @@ async def plan_morning_motivation():
         if target_time:
             logger.info(f"⏰ Found event '{target_event}' at {target_time.format('HH:mm')}. Scheduling timer.")
             
-            # Schedule one-time job at exact time
+            # Schedule one-time job at exact event time
             scheduler.add_job(
                 send_motivation_now,
                 trigger=DateTrigger(run_date=target_time),
@@ -355,7 +367,19 @@ async def plan_morning_motivation():
                 replace_existing=True
             )
         else:
-            logger.info("🔕 No events in 05:00-08:00 window. Motivation not scheduled.")
+            # Fallback: no early event found — fire at 07:00 with a generic label
+            fallback_time = now.replace(hour=7, minute=0, second=0, microsecond=0)
+            if fallback_time > now:
+                logger.info("🔕 No events in 05:00-11:00 window. Scheduling fallback motivation at 07:00.")
+                scheduler.add_job(
+                    send_motivation_now,
+                    trigger=DateTrigger(run_date=fallback_time),
+                    args=["Morning start"],
+                    id="dynamic_morning_wakeup",
+                    replace_existing=True
+                )
+            else:
+                logger.info("🔕 No events in 05:00-11:00 window and 07:00 already passed. Motivation skipped.")
             
     except Exception as e:
         logger.error(f"Morning motivation scheduling error: {e}")
