@@ -534,11 +534,6 @@ class LifeOSAgent:
             if approval_ids:
                 logger.info("⏸️ Stopping agent loop for user confirmation.")
                 container = get_container()
-                previews: list[str] = []
-                for action_id in approval_ids:
-                    action = await container.pending_actions_repo.get_action(action_id)
-                    if action and action.preview_text:
-                        previews.append(action.preview_text)
 
                 if current_batch_id:
                     await container.system_state_repo.set_state(
@@ -546,16 +541,12 @@ class LifeOSAgent:
                         json.dumps({"approved": [], "rejected": []}, ensure_ascii=False),
                     )
 
-                summary_header = f"Confirmation required for {len(approval_ids)} actions."
-                if previews:
-                    preview_block = "\n\n".join([f"{i+1}. {p}" for i, p in enumerate(previews)])
-                    summary_text = f"{summary_header}\n\n{preview_block}"
-                else:
-                    summary_text = summary_header
+
+                summary_text = ""
 
                 batch_suffix = f";BATCH:{current_batch_id}" if current_batch_id else ""
                 approval_tag = f"[APPROVAL_REQUIRED:{','.join(str(i) for i in approval_ids)}{batch_suffix}]"
-                return f"{summary_text}\n\n{approval_tag}"
+                return f"{summary_text}\n\n{approval_tag}".strip()
             
             turn_count += 1
 

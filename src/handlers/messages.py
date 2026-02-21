@@ -38,7 +38,12 @@ async def handle_text(message: Message):
             remaining_ids = result.approval_action_ids[1:]
             action = await container.pending_actions_repo.get_action(first_id)
             preview = action.preview_text if action else "Draft created."
-            response_text = f"{preview}\n\n❓ <b>Confirmation required:</b>"
+            
+            if result.response.strip():
+                response_text = f"{result.response}\n\n{preview}\n\n❓ <b>Confirmation required:</b>"
+            else:
+                response_text = f"{preview}\n\n❓ <b>Confirmation required:</b>"
+                
             keyboard = get_confirmation_keyboard(first_id)
 
             if result.approval_batch_id and remaining_ids:

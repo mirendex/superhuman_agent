@@ -33,10 +33,29 @@ async def _save_approval_queue(system_state_repo, batch_id: str, queue: list[int
 def _format_preview_inline(preview: str) -> str:
     if not preview:
         return ""
-    title_match = re.search(r"📝\s*(.+)", preview)
+    
+    title = ""
+    for line in preview.splitlines():
+        if "draft" in line.lower() or "preview" in line.lower():
+            continue
+        m = re.match(r"^(?:📝|📌)\s*(?:<b>)?(?:Event|Title|Task)?\s*:?\s*(.+?)(?:</b>)?$", line)
+        if m:
+            title = m.group(1).strip()
+            break
+
+    time_range = ""
     time_match = re.search(r"🕒\s*(.+)", preview)
-    title = title_match.group(1).strip() if title_match else ""
-    time_range = time_match.group(1).strip() if time_match else ""
+    if time_match:
+        time_range = time_match.group(1).strip()
+    else:
+        start_match = re.search(r"⏰\s*Start:\s*(.+)", preview)
+        if start_match:
+            time_range = start_match.group(1).strip()
+        else:
+            date_match = re.search(r"📅\s*(.+)", preview)
+            if date_match:
+                time_range = date_match.group(1).strip()
+
     if title and time_range:
         return f"{title} at {time_range}"
     if title:
@@ -65,6 +84,18 @@ def _append_status(base_text: str, status_line: str) -> str:
     if not base_text:
         return status_line
     return f"{base_text}\n{status_line}"
+
+
+def _extract_status_lines(text: str) -> str:
+    """Extract only ✅/❌ action status lines, discarding previews, ❓ prompts, and blank lines."""
+    if not text:
+        return ""
+    lines = text.split('\n')
+    status_lines = [
+        line for line in lines
+        if re.match(r'^[✅❌]\s+(?:Created|Updated|Deleted|Confirmed|Cancelled):', line.strip())
+    ]
+    return '\n'.join(status_lines)
 
 router = Router()
 
@@ -98,30 +129,11 @@ async def handle_action_confirm(
             summary_line = tool_output.split("\n")[0]
             tool_output = f"{summary_line}..."
 
-        # Preserve previous status/confirmation lines in the message
-        current_html = callback.message.html_text or callback.message.text or ""
-        current_html = re.sub(r'\[APPROVAL_REQUIRED:\d+\]', '', current_html)
-        current_html = current_html.replace("\n\n❓ <b>Approval required:</b>", "")
-
         preview_text = pending_action.preview_text
-        cleaned_html = current_html.replace("\n\n❓ <b>Approval required:</b>", "")
-        cleaned_html = re.sub(r"^✅\s*Saved:.*(?:\n|$)", "", cleaned_html, flags=re.MULTILINE)
-        cleaned_html = re.sub(r"^❌\s*Action .* cancelled\.?\s*(?:\n|$)", "", cleaned_html, flags=re.MULTILINE)
-        if preview_text and preview_text in cleaned_html:
-            base_text = cleaned_html.replace(preview_text, "").strip()
-        else:
-            # Fallback: remove draft block by heading if exact match was not found
-            draft_patterns = [
-                r"✏️\s*<b>Event edit</b>\n.*?(?=\n\n|\Z)",
-                r"🗑️\s*<b>Delete event</b>\n.*?(?=\n\n|\Z)",
-                r"📅\s*<b>Event draft</b>\n.*?(?=\n\n|\Z)",
-                r"📝\s*<b>Task draft</b>\n.*?(?=\n\n|\Z)",
-                r"✏️\s*<b>Task update</b>\n.*?(?=\n\n|\Z)",
-            ]
-            cleaned_block = cleaned_html
-            for pattern in draft_patterns:
-                cleaned_block = re.sub(pattern, "", cleaned_block, flags=re.DOTALL)
-            base_text = re.sub(r"\n{3,}", "\n\n", cleaned_block).strip()
+
+        # Keep only accumulated ✅/❌ status lines — discard previews, ❓ prompts, blank lines
+        current_html = callback.message.html_text or callback.message.text or ""
+        base_text = _extract_status_lines(current_html)
 
         status_line = _build_status_line(result.tool_name, preview_text, "confirm")
         new_base_text = _append_status(base_text, status_line)
@@ -167,7 +179,7 @@ async def handle_action_confirm(
             if next_action:
                 next_text = (
                     f"{new_base_text}\n\n{next_action.preview_text}"
-                    "\n\n❓ <b>Approval required:</b>"
+                    "\n\n❓ <b>Confirmation required:</b>"
                 )
                 await callback.message.edit_text(next_text, parse_mode="HTML")
                 await callback.message.edit_reply_markup(
@@ -216,37 +228,19 @@ async def handle_action_cancel(
     preview_text = cancel_result.preview_text
     await callback.answer("Cancelled")
 
-    # Get current text
-    current_html = callback.message.html_text or callback.message.text
-    current_html = re.sub(r'\[APPROVAL_REQUIRED:\d+\]', '', current_html)
-    current_html = current_html.replace("\n\n❓ <b>Approval required:</b>", "")
-    current_html = re.sub(r"^✅\s*Saved:.*(?:\n|$)", "", current_html, flags=re.MULTILINE)
-    current_html = re.sub(r"^❌\s*Action .* cancelled\.?\s*(?:\n|$)", "", current_html, flags=re.MULTILINE)
-
-    if preview_text and preview_text in current_html:
-        base_text = current_html.replace(preview_text, "").strip()
-    else:
-        # Fallback: remove draft block by heading if exact match was not found
-        draft_patterns = [
-            r"✏️\s*<b>Event edit</b>\n.*?(?=\n\n❓|\Z)",
-            r"🗑️\s*<b>Delete event</b>\n.*?(?=\n\n❓|\Z)",
-            r"📅\s*<b>Event draft</b>\n.*?(?=\n\n❓|\Z)",
-            r"📝\s*<b>Task draft</b>\n.*?(?=\n\n❓|\Z)",
-            r"✏️\s*<b>Task update</b>\n.*?(?=\n\n❓|\Z)",
-        ]
-        cleaned_html = current_html
-        for pattern in draft_patterns:
-            cleaned_html = re.sub(pattern, "", cleaned_html, flags=re.DOTALL)
-        cleaned_html = re.sub(r"\n{3,}", "\n\n", cleaned_html).strip()
-        base_text = cleaned_html
+    # Keep only accumulated ✅/❌ status lines — discard previews, ❓ prompts, blank lines
+    current_html = callback.message.html_text or callback.message.text or ""
+    base_text = _extract_status_lines(current_html)
 
     status_line = _build_status_line(tool_name, preview_text, "cancel")
     new_base_text = _append_status(base_text, status_line)
 
     system_injection = (
         f"SYSTEM_EVENT: User CANCELLED action '{tool_name}'. "
-        f"Resume the previous task (e.g. report generation) taking into account that the action was cancelled. "
-        "Do NOT re-attempt this cancelled action unless the user explicitly asks."
+        "Acknowledge the cancellation briefly. "
+        "🛑 CRITICAL: Do NOT re-attempt to schedule, update, or modify this item. "
+        "Do NOT propose alternative times or actions unless the user explicitly asked for it. "
+        "If there are no other pending tasks from the user's original request, just ask what to do next."
     )
 
     if batch_id:
@@ -279,7 +273,7 @@ async def handle_action_cancel(
         if next_action:
             next_text = (
                 f"{new_base_text}\n\n{next_action.preview_text}"
-                "\n\n❓ <b>Approval required:</b>"
+                "\n\n❓ <b>Confirmationtion required:</b>"
             )
             await callback.message.edit_text(next_text, parse_mode="HTML")
             await callback.message.edit_reply_markup(
@@ -292,7 +286,8 @@ async def handle_action_cancel(
             f"Approved: {state.get('approved', [])}. Rejected: {state.get('rejected', [])}. "
             "Continue the original task and reference this summary. "
             "Do NOT output an extra confirmation line like '✅ ... confirmed'. "
-            "Do NOT re-attempt to schedule or modify any rejected items unless the user explicitly asks."
+            "🛑 CRITICAL: Do NOT re-attempt to schedule, update, or modify any rejected items. "
+            "Do NOT propose alternative times or actions for rejected items unless the user explicitly asked for it."
         )
         await system_state_repo.set_state(state_key, "")
         await continue_in_same_message(callback.message, new_base_text, system_injection)

@@ -107,7 +107,12 @@ async def continue_in_same_message(message: Message, base_text: str, system_prom
             remaining_ids = parsed.approval_action_ids[1:]
             action = await pending_actions_repo.get_action(first_id)
             preview = action.preview_text if action else "Draft created."
-            final_text = f"{base_text}\n\n{preview}\n\n❓ <b>Confirmation required:</b>"
+            
+            if parsed.response.strip():
+                final_text = f"{base_text}\n\n{parsed.response}\n\n{preview}\n\n❓ <b>Confirmation required:</b>"
+            else:
+                final_text = f"{base_text}\n\n{preview}\n\n❓ <b>Confirmation required:</b>"
+                
             keyboard = get_confirmation_keyboard(first_id)
 
             if parsed.approval_batch_id and remaining_ids:
