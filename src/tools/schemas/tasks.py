@@ -74,7 +74,85 @@ TASKS_TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "task_id": {"type": "string", "description": "Task ID"},
+                    "task_id": {"type": "string", "description": "Task ID (full ID from list_tasks)"},
+                    "task_list_name": {"type": "string", "description": "List name (optional)"}
+                },
+                "required": ["task_id"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_subtask",
+            "description": (
+                "Create a subtask under an existing task. "
+                "Use when the user wants to break a task into smaller steps or add a sub-item. "
+                "Requires the full parent task ID (from list_tasks)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "parent_task_id": {
+                        "type": "string",
+                        "description": "Full task ID of the parent task (get from list_tasks)"
+                    },
+                    "title": {"type": "string", "description": "Subtask title"},
+                    "notes": {"type": "string", "description": "Description/notes (optional)"},
+                    "due_datetime": {
+                        "type": "string",
+                        "description": "Exact ISO time: YYYY-MM-DDTHH:MM:SS (optional)"
+                    },
+                    "task_list_name": {"type": "string", "description": "List name (optional)"}
+                },
+                "required": ["parent_task_id", "title"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_subtasks",
+            "description": (
+                "List all subtasks of a specific parent task. "
+                "Use when the user asks to see sub-items of a task or wants to check progress on subtasks."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "parent_task_id": {
+                        "type": "string",
+                        "description": "Full task ID of the parent task (get from list_tasks)"
+                    },
+                    "task_list_name": {"type": "string", "description": "List name (optional)"}
+                },
+                "required": ["parent_task_id"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "move_task",
+            "description": (
+                "Move a task: make it a subtask of another task, or promote a subtask to top-level. "
+                "Use to restructure task hierarchy. "
+                "Omit parent_task_id to make the task top-level."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task_id": {
+                        "type": "string",
+                        "description": "Full task ID to move (get from list_tasks)"
+                    },
+                    "parent_task_id": {
+                        "type": "string",
+                        "description": (
+                            "Full ID of the new parent task (to nest as subtask). "
+                            "Omit or set to null to promote to top-level."
+                        )
+                    },
                     "task_list_name": {"type": "string", "description": "List name (optional)"}
                 },
                 "required": ["task_id"]

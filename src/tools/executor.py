@@ -31,6 +31,10 @@ from src.tools.calendar_tools import (
     delete_task_tool,
     complete_task_tool,
     list_task_lists_tool,
+    # Subtask API
+    create_subtask_tool,
+    list_subtasks_tool,
+    move_task_tool,
 )
 from src.tools.planning_tools import (
     get_current_strategy_json_tool,
@@ -85,6 +89,10 @@ TOOL_PROGRESS_MESSAGES: Dict[str, tuple[str, str]] = {
     "create_checkin": ("➕ Creating check-in...", "⏰"),
     "update_checkin": ("✏️ Updating check-in...", "🔄"),
     "delete_checkin": ("🗑️ Deleting check-in...", "❌"),
+    # Subtasks
+    "create_subtask": ("➕ Creating subtask...", "📋"),
+    "list_subtasks": ("📋 Loading subtasks...", "🔍"),
+    "move_task": ("🔀 Moving task...", "📦"),
 }
 
 # Sensitive tools requiring confirmation
@@ -96,7 +104,10 @@ SENSITIVE_TOOLS = {
     "shift_day_schedule",
     "delete_task",
     "create_task",
-    "update_task"
+    "update_task",
+    # Subtasks
+    "create_subtask",
+    "move_task",
 }
 
 # Tools requiring connected Google integration
@@ -117,6 +128,10 @@ GOOGLE_TOOLS = {
     "list_task_lists",
     "get_health_data",
     "log_nutrition",
+    # Subtasks
+    "create_subtask",
+    "list_subtasks",
+    "move_task",
 }
 
 class ToolExecutionResult:
@@ -173,6 +188,10 @@ class ToolExecutor:
             "update_task": self._wrap_async(update_task_tool),
             "delete_task": self._wrap_async(delete_task_tool),
             "complete_task": self._wrap_async(complete_task_tool),
+            # Subtasks
+            "create_subtask": self._wrap_async(create_subtask_tool),
+            "list_subtasks": self._wrap_async(list_subtasks_tool),
+            "move_task": self._wrap_async(move_task_tool),
             # Profile & Memory
             "update_user_profile": self._wrap_async(update_user_profile_tool),
             "save_user_fact": self._wrap_async(save_user_fact_tool),

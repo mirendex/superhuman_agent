@@ -120,6 +120,25 @@ class ListTasksSchema(BaseModel):
     task_list_name: Optional[str] = Field(None, description="Task list name (default: primary)")
     show_completed: bool = Field(False, description="Show completed tasks")
 
+class CreateSubtaskSchema(BaseModel):
+    parent_task_id: str = Field(..., description="Full task ID of the parent task (get from list_tasks)")
+    title: str = Field(..., description="Subtask title")
+    notes: Optional[str] = Field(None, description="Description/notes")
+    due_datetime: Optional[str] = Field(None, description="Deadline ISO: YYYY-MM-DDTHH:MM:SS")
+    task_list_name: Optional[str] = Field(None, description="Task list name (default: primary)")
+
+class ListSubtasksSchema(BaseModel):
+    parent_task_id: str = Field(..., description="Full task ID of the parent task")
+    task_list_name: Optional[str] = Field(None, description="Task list name (default: primary)")
+
+class MoveTaskSchema(BaseModel):
+    task_id: str = Field(..., description="Full task ID to move (get from list_tasks)")
+    parent_task_id: Optional[str] = Field(
+        None,
+        description="New parent task ID (to make it a subtask), or omit/null to make it top-level"
+    )
+    task_list_name: Optional[str] = Field(None, description="Task list name (default: primary)")
+
 # ==========================================
 # CALENDAR MANAGER
 # ==========================================
@@ -890,7 +909,7 @@ class GoogleTasksManager:
         try:
             data = ListTasksSchema(**args)
             task_list_id = await self._get_task_list_id(data.task_list_name)
-            
+
             request = self.service.tasks().list(
                 tasklist=task_list_id,
                 showCompleted=data.show_completed,
@@ -898,31 +917,67 @@ class GoogleTasksManager:
             )
             result = await self._execute_async(request)
             tasks = result.get('items', [])
-            
-            if not tasks: return "📝 No active tasks. All done! 🎉"
-            
-            report = "📝 <b>Tasks:</b>\n\n"
+
+            if not tasks:
+                return "📝 No active tasks. All done! 🎉"
+
+            # --- Build parent → children map for tree view ---
+            children: dict[str, list] = {}
+            roots: list = []
             for task in tasks:
+                parent_id = task.get('parent')
+                if parent_id:
+                    children.setdefault(parent_id, []).append(task)
+                else:
+                    roots.append(task)
+
+            now = pendulum.now(tz=self.user_tz)
+
+            def _due_str(task: dict) -> str:
+                due = task.get('due')
+                if not due:
+                    return ""
+                due_date = pendulum.parse(due)
+                if due_date < now.start_of('day'):
+                    return f" ⚠️ <b>Overdue:</b> {due_date.format('DD.MM')}"
+                if due_date.is_same_day(now):
+                    return " 🔥 <b>Today!</b>"
+                return f" 📅 Due {due_date.format('DD.MM')}"
+
+            def _format_task(task: dict, indent: int = 0) -> str:
                 status_icon = "✅" if task.get('status') == 'completed' else "⬜"
                 title = task.get('title', 'Untitled')
                 task_id = task.get('id', '')
-                
-                due = task.get('due')
-                due_str = ""
-                if due:
-                    due_date = pendulum.parse(due)
-                    now = pendulum.now(tz=self.user_tz)
-                    if due_date < now.start_of('day'):
-                        due_str = f" ⚠️ <b>Overdue:</b> {due_date.format('DD.MM')}"
-                    elif due_date.is_same_day(now):
-                        due_str = " 🔥 <b>Today!</b>"
-                    else:
-                        due_str = f" 📅 Due {due_date.format('DD.MM')}"
-                
+                due = _due_str(task)
+
                 notes = task.get('notes', '')
-                notes_str = f"\n   💬 {notes[:50]}..." if notes and len(notes) > 50 else (f"\n   💬 {notes}" if notes else "")
-                report += f"[ID: {task_id[-8:]}] {status_icon} <b>{title}</b>{due_str}{notes_str}\n\n"
-            
+                pad = "   " * (indent + 1)
+                notes_str = (
+                    f"\n{pad}💬 {notes[:60]}…" if notes and len(notes) > 60
+                    else (f"\n{pad}💬 {notes}" if notes else "")
+                )
+
+                sub_list = children.get(task_id, [])
+                subtask_badge = (
+                    f" [{len(sub_list)} subtask{'s' if len(sub_list) != 1 else ''}]"
+                    if sub_list else ""
+                )
+
+                prefix = "   " * indent + ("└─ " if indent > 0 else "")
+                line = (
+                    f"{prefix}[ID: {task_id}] {status_icon} "
+                    f"<b>{title}</b>{subtask_badge}{due}{notes_str}\n"
+                )
+
+                for sub in sub_list:
+                    line += _format_task(sub, indent + 1)
+
+                return line + "\n" if indent == 0 else line
+
+            report = "📝 <b>Tasks:</b>\n\n"
+            for root in roots:
+                report += _format_task(root, indent=0)
+
             return report.strip()
         except Exception as e:
             return f"Error loading tasks: {e}"
@@ -1041,7 +1096,182 @@ class GoogleTasksManager:
     async def complete_task(self, args: dict) -> str:
         args['completed'] = True
         return await self.update_task(args)
-    # --- TOOL WRAPPERS ---
+
+    # --- SUBTASK OPERATIONS ---
+
+    async def create_subtask(self, args: dict, dry_run: bool = False) -> str:
+        """Create a subtask under an existing parent task."""
+        try:
+            data = CreateSubtaskSchema(**args)
+            task_list_id = await self._get_task_list_id(data.task_list_name)
+
+            # Fetch parent info for context (used both in dry-run and error checking)
+            try:
+                parent_req = self.service.tasks().get(
+                    tasklist=task_list_id, task=data.parent_task_id
+                )
+                parent_task = await self._execute_async(parent_req)
+                parent_title = parent_task.get('title', 'Unknown task')
+            except Exception:
+                parent_title = f"[{data.parent_task_id[-8:]}]"
+
+            if dry_run:
+                due_info = ""
+                if data.due_datetime:
+                    dt = pendulum.parse(data.due_datetime, tz=self.user_tz)
+                    due_info = f"\n⏰ Time: {dt.format('DD.MM HH:mm')}"
+                else:
+                    due_info = "\n⏰ Time: not set"
+                notes_info = f"\n💬 {data.notes}" if data.notes else ""
+                return (
+                    f"📝 <b>Subtask draft</b>\n"
+                    f"📌 <b>{data.title}</b>\n"
+                    f"↳ Under: {parent_title}"
+                    f"{due_info}"
+                    f"{notes_info}"
+                )
+
+            task_body: dict = {'title': data.title}
+            if data.notes:
+                task_body['notes'] = data.notes
+            if data.due_datetime:
+                task_body['due'] = self._parse_datetime(data.due_datetime)
+
+            request = self.service.tasks().insert(
+                tasklist=task_list_id,
+                parent=data.parent_task_id,
+                body=task_body,
+            )
+            await self._execute_async(request)
+
+            due_str = ""
+            if data.due_datetime:
+                dt = pendulum.parse(data.due_datetime, tz=self.user_tz)
+                due_str = f" (⏰ {dt.format('DD.MM HH:mm')})"
+
+            return (
+                f"✅ <b>Subtask created:</b> {data.title}{due_str}\n"
+                f"↳ Under: {parent_title}"
+            )
+        except Exception as e:
+            return f"Error creating subtask: {e}"
+
+    async def list_subtasks(self, args: dict) -> str:
+        """List all subtasks of a specific parent task."""
+        try:
+            data = ListSubtasksSchema(**args)
+            task_list_id = await self._get_task_list_id(data.task_list_name)
+
+            # Fetch parent task for title
+            try:
+                parent_req = self.service.tasks().get(
+                    tasklist=task_list_id, task=data.parent_task_id
+                )
+                parent_task = await self._execute_async(parent_req)
+                parent_title = parent_task.get('title', 'Unknown task')
+            except Exception:
+                parent_title = f"[{data.parent_task_id[-8:]}]"
+
+            # Fetch all tasks and filter by parent
+            request = self.service.tasks().list(
+                tasklist=task_list_id,
+                showCompleted=True,
+                showHidden=True,
+            )
+            result = await self._execute_async(request)
+            all_tasks = result.get('items', [])
+
+            subtasks = [t for t in all_tasks if t.get('parent') == data.parent_task_id]
+
+            if not subtasks:
+                return f"📝 No subtasks found under <b>{parent_title}</b>."
+
+            now = pendulum.now(tz=self.user_tz)
+            report = f"📝 <b>Subtasks of:</b> {parent_title}\n\n"
+            for task in subtasks:
+                status_icon = "✅" if task.get('status') == 'completed' else "⬜"
+                title = task.get('title', 'Untitled')
+                task_id = task.get('id', '')
+
+                due = task.get('due')
+                due_str = ""
+                if due:
+                    due_date = pendulum.parse(due)
+                    if due_date < now.start_of('day'):
+                        due_str = f" ⚠️ Overdue: {due_date.format('DD.MM')}"
+                    elif due_date.is_same_day(now):
+                        due_str = " 🔥 Today!"
+                    else:
+                        due_str = f" 📅 {due_date.format('DD.MM')}"
+
+                notes = task.get('notes', '')
+                notes_str = (
+                    f"\n   💬 {notes[:60]}…" if notes and len(notes) > 60
+                    else (f"\n   💬 {notes}" if notes else "")
+                )
+                report += f"└─ [ID: {task_id}] {status_icon} <b>{title}</b>{due_str}{notes_str}\n"
+
+            return report.strip()
+        except Exception as e:
+            return f"Error listing subtasks: {e}"
+
+    async def move_task(self, args: dict, dry_run: bool = False) -> str:
+        """Move a task: make it a subtask of another task, or promote it to top-level."""
+        try:
+            data = MoveTaskSchema(**args)
+            task_list_id = await self._get_task_list_id(data.task_list_name)
+
+            # Fetch task being moved
+            try:
+                task_req = self.service.tasks().get(
+                    tasklist=task_list_id, task=data.task_id
+                )
+                task = await self._execute_async(task_req)
+                task_title = task.get('title', 'Unknown task')
+            except Exception:
+                task_title = f"[{data.task_id[-8:]}]"
+
+            # Fetch new parent info (if provided)
+            parent_title: Optional[str] = None
+            if data.parent_task_id:
+                try:
+                    parent_req = self.service.tasks().get(
+                        tasklist=task_list_id, task=data.parent_task_id
+                    )
+                    parent_task = await self._execute_async(parent_req)
+                    parent_title = parent_task.get('title', 'Unknown task')
+                except Exception:
+                    parent_title = f"[{data.parent_task_id[-8:]}]"
+
+            if dry_run:
+                if data.parent_task_id:
+                    return (
+                        f"🔀 <b>Move task preview</b>\n"
+                        f"📌 <b>{task_title}</b>\n"
+                        f"↳ Becomes subtask of: <b>{parent_title}</b>"
+                    )
+                else:
+                    return (
+                        f"🔀 <b>Move task preview</b>\n"
+                        f"📌 <b>{task_title}</b>\n"
+                        f"↑ Promoted to top-level task"
+                    )
+
+            move_kwargs: dict = {'tasklist': task_list_id, 'task': data.task_id}
+            if data.parent_task_id:
+                move_kwargs['parent'] = data.parent_task_id
+
+            request = self.service.tasks().move(**move_kwargs)
+            await self._execute_async(request)
+
+            if data.parent_task_id:
+                return (
+                    f"✅ <b>Task moved:</b> {task_title}\n"
+                    f"↳ Now subtask of: {parent_title}"
+                )
+            return f"✅ <b>Task promoted:</b> {task_title} is now a top-level task."
+        except Exception as e:
+            return f"Error moving task: {e}"
 async def list_calendar_events_tool(args): return await GoogleCalendarManager().list_events(args.get('date'), args.get('days', 7))
 async def create_calendar_event_tool(args, **kwargs): return await GoogleCalendarManager().create_event(args, **kwargs)
 async def find_calendar_slots_tool(args): return await GoogleCalendarManager().find_slots(args)
@@ -1061,3 +1291,8 @@ async def delete_task_tool(args, **kwargs): return await GoogleTasksManager().de
 
 async def complete_task_tool(args): return await GoogleTasksManager().complete_task(args)
 async def list_task_lists_tool(args): return await GoogleTasksManager().list_task_lists()
+
+# --- Subtask wrappers ---
+async def create_subtask_tool(args, **kwargs): return await GoogleTasksManager().create_subtask(args, **kwargs)
+async def list_subtasks_tool(args): return await GoogleTasksManager().list_subtasks(args)
+async def move_task_tool(args, **kwargs): return await GoogleTasksManager().move_task(args, **kwargs)
