@@ -225,12 +225,12 @@ class AgentMemory:
         await self.profile_service.sync_profile_from_text(text)
 
         if category in ["planning_temp", "strategy_tactics", "planning_context"]:
-            enriched_text = text
+            embed_text = text
         else:
-            enriched_text = self._extract_tags(text)
-            
-        vec = await self._get_embedding(enriched_text)
-        await self.facts_repo.save_fact(enriched_text, category, vec)
+            embed_text = self._extract_tags(text)
+
+        vec = await self._get_embedding(embed_text)
+        await self.facts_repo.save_fact(text, category, vec)
 
     # --- PROFILE ---
     async def get_profile_str(self) -> TextResult:
