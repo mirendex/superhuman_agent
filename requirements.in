@@ -28,6 +28,7 @@ tiktoken             # For accurate token counting during history compression
 apscheduler>=3.10.0
 pyyaml              # For loading prompts from YAML files
 beautifulsoup4      # For robust HTML parsing and sanitization
+pydub               # Audio trimming for voice messages (requires ffmpeg)
 
 # --- DevOps, Testing & Quality Assurance ---
 flake8              # For code linting in CI/CD (Static Analysis)

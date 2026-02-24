@@ -1,16 +1,53 @@
 from __future__ import annotations
 
 import json
-from typing import Awaitable, Callable, Optional, Tuple
+from typing import Any, Awaitable, Callable, Optional, Tuple
 
 from src.prompts import get_prompt
 from src.services.agent_response_processor import AgentResponseProcessor, TextResponse
+from src.keyboards import get_confirmation_keyboard, get_planning_keyboard
+from src.utils.html_cleaner import sanitize_html
 from src.utils.logger import logger
 
 
 async def process_user_text(agent, system_state_repo, text: str, progress_callback=None) -> TextResponse:
     response = await agent.run(text, progress_callback=progress_callback)
     return await AgentResponseProcessor.build_text_response(response, system_state_repo)
+
+
+async def resolve_text_response(
+    result: TextResponse,
+    *,
+    pending_actions_repo: Any,
+    system_state_repo: Any,
+) -> tuple[str, Any]:
+    """Convert a TextResponse into (response_text, keyboard) ready for Telegram."""
+    keyboard = None
+    response_text = result.response
+
+    if result.approval_action_ids:
+        first_id = result.approval_action_ids[0]
+        remaining_ids = result.approval_action_ids[1:]
+        action = await pending_actions_repo.get_action(first_id)
+        preview = sanitize_html(action.preview_text) if action else "Draft created."
+
+        if result.response.strip():
+            response_text = f"{result.response}\n\n{preview}\n\n❓ <b>Confirmation required:</b>"
+        else:
+            response_text = f"{preview}\n\n❓ <b>Confirmation required:</b>"
+
+        keyboard = get_confirmation_keyboard(first_id)
+
+        if result.approval_batch_id and remaining_ids:
+            await system_state_repo.set_state(
+                f"approval_queue:{result.approval_batch_id}",
+                json.dumps(remaining_ids, ensure_ascii=False),
+            )
+    elif result.planning_phase:
+        show_approve = result.planning_phase != "PHASE_0_INTERVIEW"
+        keyboard = get_planning_keyboard(show_approve=show_approve)
+
+    return response_text, keyboard
 
 
 async def compress_history(

@@ -38,6 +38,8 @@ bcrypt==5.0.0
     # via chromadb
 beautifulsoup4==4.14.3
     # via -r requirements.in
+pydub==0.25.1
+    # via -r requirements.in
 build==1.4.0
     # via chromadb
 cachetools==6.2.4

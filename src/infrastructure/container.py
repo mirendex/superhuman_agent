@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from src.tools.notification_tools import NotificationService
     from src.agents.core_agent import LifeOSAgent  # Added for CoreAgent
     from src.services.auth_service import AuthService
+    from src.services.voice_service import VoiceService
     from src.database.repositories import (
         MessagesRepository,
         FactsRepository,
@@ -44,8 +45,12 @@ if TYPE_CHECKING:
     from src.services.token_service import TokenService
 
 
-# Default constant for LLM model
-DEFAULT_LLM_MODEL = "google/gemini-3-flash-preview"
+def _require_env(name: str) -> str:
+    value = os.getenv(name)
+    if not value:
+        raise RuntimeError(f"Required environment variable '{name}' is not set.")
+    return value
+
 
 
 class ServiceContainer:
@@ -85,9 +90,10 @@ class ServiceContainer:
         self._notification_service: Optional["NotificationService"] = None
         self._core_agent: Optional["LifeOSAgent"] = None  # Added field for core agent
         self._auth_service: Optional["AuthService"] = None
+        self._voice_service: Optional["VoiceService"] = None
         self._user_id: Optional[str] = None
         self._user_tz: str = "Europe/Berlin"
-        self._llm_model: str = os.getenv("LLM_MODEL_NAME", DEFAULT_LLM_MODEL)
+        self._llm_model: str = _require_env("LLM_MODEL_NAME")
     
     # --- Service registration ---
     
@@ -175,7 +181,12 @@ class ServiceContainer:
         """Register AuthService."""
         self._auth_service = service
         return self
-    
+
+    def register_voice_service(self, service: "VoiceService") -> "ServiceContainer":
+        """Register VoiceService."""
+        self._voice_service = service
+        return self
+
     def register_user(self, user_id: str, user_tz: str = "Europe/Berlin") -> "ServiceContainer":
         """Register user data."""
         self._user_id = user_id
@@ -312,7 +323,13 @@ class ServiceContainer:
     @auth_service.setter
     def auth_service(self, service: "AuthService") -> None:
         self._auth_service = service
-    
+
+    @property
+    def voice_service(self) -> "VoiceService":
+        if self._voice_service is None:
+            raise RuntimeError("VoiceService not registered. Call container.register_voice_service() first.")
+        return self._voice_service
+
     @property
     def user_id(self) -> str:
         """Return user ID. Raise error if not registered."""

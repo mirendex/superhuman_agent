@@ -37,10 +37,10 @@ class StructuredLLMClient:
         Args:
             api_key: API key (default from OPENROUTER_API_KEY)
             base_url: API URL (default OpenRouter)
-            model: Default model (from LLM_MODEL_NAME or google/gemini-3-flash-preview)
+            model: Default model (from LLM_MODEL_NAME env var)
             default_headers: Additional headers
         """
-        self.model = model or os.getenv("LLM_MODEL_NAME", "google/gemini-3-flash-preview")
+        self.model = model or os.environ["LLM_MODEL_NAME"]
         
         resolved_api_key = (
             api_key

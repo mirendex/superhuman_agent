@@ -22,6 +22,7 @@ from src.agents.strategist import StrategistAgent
 from src.agents.health_coach import HealthCoachAgent
 from src.services.auth_service import AuthService
 from src.services.embedding_service import OpenAIEmbeddingService
+from src.services.voice_service import VoiceService
 from src.tools.notification_tools import init_notification_system
 
 # Import handlers and jobs
@@ -105,6 +106,9 @@ async def main():
 
     auth_service = AuthService()
     container.register_auth_service(auth_service)
+
+    voice_service = VoiceService(client=agent.client)
+    container.register_voice_service(voice_service)
     
     # Agent (important: register AFTER container setup because it depends on it)
     container.register_core_agent(agent)

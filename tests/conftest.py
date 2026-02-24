@@ -1,8 +1,15 @@
+import os
 import pytest
 import pytest_asyncio
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, AsyncMock
+
+# Ensure required env vars exist before any src imports
+os.environ.setdefault("LLM_MODEL_NAME", "test/model")
+os.environ.setdefault("VOICE_TRANSCRIPTION_MODEL", "test/model")
+os.environ.setdefault("OPENROUTER_API_KEY", "DUMMY_TEST_KEY")
+os.environ.setdefault("OPENAI_API_KEY", "DUMMY_TEST_KEY")
 
 # Add src to path
 ROOT = Path(__file__).resolve().parents[1]

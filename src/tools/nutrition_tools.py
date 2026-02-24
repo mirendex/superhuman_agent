@@ -26,7 +26,7 @@ class NutritionData(BaseModel):
 class NutritionExpert:
     def __init__(self, client: AsyncOpenAI):
         self.client = client
-        self.model = os.getenv("LLM_MODEL_NAME", "google/gemini-3-flash-preview") 
+        self.model = os.environ["LLM_MODEL_NAME"]
 
     async def analyze_food(self, image_bytes: bytes, user_comment: str = "") -> str:
         base64_image = base64.b64encode(image_bytes).decode('utf-8')
