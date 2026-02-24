@@ -88,7 +88,8 @@ TASKS_TOOLS = [
             "description": (
                 "Create a subtask under an existing task. "
                 "Use when the user wants to break a task into smaller steps or add a sub-item. "
-                "Requires the full parent task ID (from list_tasks)."
+                "Requires the full parent task ID (from list_tasks). "
+                "Always pass parent_task_title from the list_tasks output to avoid an extra network lookup."
             ),
             "parameters": {
                 "type": "object",
@@ -96,6 +97,10 @@ TASKS_TOOLS = [
                     "parent_task_id": {
                         "type": "string",
                         "description": "Full task ID of the parent task (get from list_tasks)"
+                    },
+                    "parent_task_title": {
+                        "type": "string",
+                        "description": "Title of the parent task (copy from list_tasks output — prevents extra network call)"
                     },
                     "title": {"type": "string", "description": "Subtask title"},
                     "notes": {"type": "string", "description": "Description/notes (optional)"},

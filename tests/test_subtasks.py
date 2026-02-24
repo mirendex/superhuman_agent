@@ -24,8 +24,8 @@ from src.tools.executor import ToolExecutor, SENSITIVE_TOOLS, GOOGLE_TOOLS
 def mock_tasks_service():
     """Patches GoogleAuthService + googleapiclient.build for Tasks API."""
     with (
-        patch("src.tools.calendar_tools.GoogleAuthService") as mock_auth,
-        patch("src.tools.calendar_tools.build") as mock_build,
+        patch("src.tools.calendar._base.GoogleAuthService") as mock_auth,
+        patch("src.tools.calendar._base.build") as mock_build,
     ):
         mock_auth.get_credentials.return_value = MagicMock()
 
@@ -161,9 +161,9 @@ class TestCreateSubtask:
     async def test_dry_run_shows_parent_title(self, mock_tasks_service):
         manager, service = mock_tasks_service
 
-        # Mock parent task fetch
-        service.tasks().get().execute.return_value = {
-            "id": "PARENT_ID", "title": "Main Project", "status": "needsAction"
+        # Parent title is now resolved via tasks().list() + filter
+        service.tasks().list().execute.return_value = {
+            "items": [{"id": "PARENT_ID", "title": "Main Project", "status": "needsAction"}]
         }
 
         result = await manager.create_subtask(
@@ -315,11 +315,10 @@ class TestListSubtasks:
         manager, service = mock_tasks_service
         parent_id = "P_WITH_TITLE"
 
-        service.tasks().get().execute.return_value = {
-            "id": parent_id, "title": "Q4 Launch", "status": "needsAction"
-        }
+        # Parent task must be present in the list so its title can be resolved
         service.tasks().list().execute.return_value = {
             "items": [
+                _make_task(parent_id, "Q4 Launch"),
                 _make_task("C1", "Write press release", parent=parent_id),
             ]
         }
@@ -356,11 +355,13 @@ class TestMoveTask:
     async def test_dry_run_shows_new_parent(self, mock_tasks_service):
         manager, service = mock_tasks_service
 
-        # task.get is called twice: once for task, once for new parent
-        service.tasks().get().execute.side_effect = [
-            {"id": "TASK_ID", "title": "Fix bug"},
-            {"id": "PARENT_ID", "title": "Sprint 12"},
-        ]
+        # Both task and parent are resolved from a single tasks().list() call
+        service.tasks().list().execute.return_value = {
+            "items": [
+                {"id": "TASK_ID", "title": "Fix bug", "status": "needsAction"},
+                {"id": "PARENT_ID", "title": "Sprint 12", "status": "needsAction"},
+            ]
+        }
 
         result = await manager.move_task(
             {"task_id": "TASK_ID", "parent_task_id": "PARENT_ID"},
@@ -376,8 +377,8 @@ class TestMoveTask:
     async def test_dry_run_promote_to_top_level(self, mock_tasks_service):
         manager, service = mock_tasks_service
 
-        service.tasks().get().execute.return_value = {
-            "id": "SUBTASK_ID", "title": "Old subtask"
+        service.tasks().list().execute.return_value = {
+            "items": [{"id": "SUBTASK_ID", "title": "Old subtask", "status": "needsAction"}]
         }
 
         result = await manager.move_task(

@@ -6,8 +6,8 @@ from src.tools.calendar_tools import GoogleCalendarManager
 @pytest.fixture
 def mock_calendar_service():
     """Mocks Google API Client."""
-    with patch("src.tools.calendar_tools.GoogleAuthService") as mock_auth, \
-         patch("src.tools.calendar_tools.build") as mock_build:
+    with patch("src.tools.calendar._base.GoogleAuthService") as mock_auth, \
+         patch("src.tools.calendar._base.build") as mock_build:
         
         mock_auth.get_credentials.return_value = MagicMock()
         service_mock = MagicMock()
