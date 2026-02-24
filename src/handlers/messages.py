@@ -6,6 +6,7 @@ from aiogram.types import Message
 from src.infrastructure.container import get_container
 from src.utils.ux import ProgressReporter, keep_typing
 from src.utils.formatting import safe_reply
+from src.utils.html_cleaner import sanitize_html
 from src.keyboards import get_planning_keyboard, get_confirmation_keyboard
 from src.services.message_service import process_user_text
 
@@ -37,7 +38,7 @@ async def handle_text(message: Message):
             first_id = result.approval_action_ids[0]
             remaining_ids = result.approval_action_ids[1:]
             action = await container.pending_actions_repo.get_action(first_id)
-            preview = action.preview_text if action else "Draft created."
+            preview = sanitize_html(action.preview_text) if action else "Draft created."
             
             if result.response.strip():
                 response_text = f"{result.response}\n\n{preview}\n\n❓ <b>Confirmation required:</b>"

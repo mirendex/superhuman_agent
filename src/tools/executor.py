@@ -293,6 +293,11 @@ class ToolExecutor:
                 # 1. Run tool in Dry Run mode (get preview)
                 preview_text = await self._tools[tool_name](args, dry_run=True)
 
+                if isinstance(preview_text, str) and (
+                    preview_text.startswith("Error") or preview_text.startswith("⚠️")
+                ):
+                    return ToolExecutionResult(result=str(preview_text))
+
                 # 2. Save draft via Container -> pending_actions_repo
                 container = get_container()
                 duplicate_id = await container.pending_actions_repo.find_duplicate_action(

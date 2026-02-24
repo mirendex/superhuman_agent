@@ -8,6 +8,7 @@ from src.callback_data import ActionCallback
 from src.infrastructure.container import get_container
 from src.services.action_service import load_pending_action, execute_action, cancel_pending_action
 from src.utils.ux import continue_in_same_message
+from src.utils.html_cleaner import sanitize_html
 from src.keyboards import get_confirmation_keyboard
 
 
@@ -178,7 +179,7 @@ async def handle_action_confirm(
 
             if next_action:
                 next_text = (
-                    f"{new_base_text}\n\n{next_action.preview_text}"
+                    f"{new_base_text}\n\n{sanitize_html(next_action.preview_text)}"
                     "\n\n❓ <b>Confirmation required:</b>"
                 )
                 await callback.message.edit_text(next_text, parse_mode="HTML")
@@ -272,8 +273,8 @@ async def handle_action_cancel(
 
         if next_action:
             next_text = (
-                f"{new_base_text}\n\n{next_action.preview_text}"
-                "\n\n❓ <b>Confirmationtion required:</b>"
+                f"{new_base_text}\n\n{sanitize_html(next_action.preview_text)}"
+                "\n\n❓ <b>Confirmation required:</b>"
             )
             await callback.message.edit_text(next_text, parse_mode="HTML")
             await callback.message.edit_reply_markup(

@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import asyncio
 import pendulum
@@ -56,7 +57,7 @@ class CalendarEventSchema(BaseModel):
     start_time: str = Field(..., description="ISO: YYYY-MM-DDTHH:MM:SS or YYYY-MM-DD (all-day)")
     duration_minutes: Optional[int] = Field(None, description="Duration (min). Defaults to 60 if omitted")
     color_category: CategoryType = Field(
-        ..., 
+        "work",  # sensible default when LLM omits the field
         description="Category: work, english, college, rest, chores, banana, sleep, transport, nutrition, sport"
     )
     auto_resolve: bool = Field(True, description="Automatically search slot on conflict")
@@ -417,7 +418,11 @@ class GoogleCalendarManager:
 
     # --- 3. CREATE EVENT + PROACTIVE CHECK-IN ---
     def _parse_user_datetime(self, time_str: str) -> pendulum.DateTime:
-        clean_time = time_str.rstrip('Z')
+        # Normalize strings like "2026-02-25T13:30:00Z+07:00" → "2026-02-25T13:30:00+07:00"
+        # LLM sometimes appends both 'Z' and an explicit offset; strip the embedded Z.
+        clean_time = re.sub(r'Z([+-]\d{2}:\d{2})$', r'\1', time_str.strip())
+        # Strip a remaining standalone trailing 'Z' (plain UTC notation)
+        clean_time = clean_time.rstrip('Z')
         has_explicit_offset = '+' in clean_time[10:] or clean_time[10:].count('-') > 0
         if has_explicit_offset:
             parsed = pendulum.parse(clean_time)

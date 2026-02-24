@@ -8,18 +8,23 @@ from aiogram.exceptions import TelegramBadRequest
 from src.infrastructure.container import get_container
 from src.keyboards import get_confirmation_keyboard
 from src.utils.formatting import TelegramFormatter
+from src.utils.html_cleaner import sanitize_html
 from src.services.agent_response_processor import AgentResponseProcessor
 
 async def keep_typing(chat_id: int, bot: Bot):
     """Show 'typing' status while the agent is processing."""
-    try:
-        while True:
+    while True:
+        try:
             await bot.send_chat_action(chat_id=chat_id, action="typing")
             await asyncio.sleep(4.0)
-    except asyncio.CancelledError:
-        pass
-    except Exception as e:
-        logger.error(f"Error in keep_typing: {e}")
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.warning(f"keep_typing network hiccup, retrying in 5s: {e}")
+            try:
+                await asyncio.sleep(5.0)
+            except asyncio.CancelledError:
+                break
 
 class ProgressReporter:
     """
@@ -106,7 +111,7 @@ async def continue_in_same_message(message: Message, base_text: str, system_prom
             first_id = parsed.approval_action_ids[0]
             remaining_ids = parsed.approval_action_ids[1:]
             action = await pending_actions_repo.get_action(first_id)
-            preview = action.preview_text if action else "Draft created."
+            preview = sanitize_html(action.preview_text) if action else "Draft created."
             
             if parsed.response.strip():
                 final_text = f"{base_text}\n\n{parsed.response}\n\n{preview}\n\n❓ <b>Confirmation required:</b>"
