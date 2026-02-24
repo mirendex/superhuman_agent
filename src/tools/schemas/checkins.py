@@ -16,7 +16,7 @@ CHECKIN_TOOLS = [
         "type": "function",
         "function": {
             "name": "create_checkin",
-            "description": "Create a new recurring self-activation schedule for the agent.",
+            "description": "Create a new recurring self-activation schedule for the agent. Returns the current list of check-ins alongside the result so you can see what already exists.",
             "parameters": {
                 "type": "object",
                 "properties": {

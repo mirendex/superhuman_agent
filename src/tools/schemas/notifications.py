@@ -4,7 +4,7 @@ NOTIFICATIONS_TOOLS = [
         "type": "function",
         "function": {
             "name": "schedule_notification",
-            "description": "Schedule a simple one-way reminder for the user: water, timer, meeting, medication. Do not use for interactive check-ins.",
+            "description": "Schedule a simple one-way reminder for the user: water, timer, meeting, medication. Do not use for interactive check-ins. Returns the current list of reminders alongside the result so you can see what already exists.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -48,7 +48,7 @@ NOTIFICATIONS_TOOLS = [
         "type": "function",
         "function": {
             "name": "schedule_checkin",
-            "description": "IMPORTANT: Use THIS instead of schedule_notification when you promise to personally follow up ('I'll ask at 3 PM', 'I'll write this evening'). This creates a wake-up task for YOU to start a dialog.",
+            "description": "IMPORTANT: Use THIS instead of schedule_notification when you promise to personally follow up ('I\'ll ask at 3 PM', 'I\'ll write this evening'). This creates a wake-up task for YOU to start a dialog. Returns the current list of self-wakeups alongside the result so you can see what already exists.",
             "parameters": {
                 "type": "object",
                 "properties": {

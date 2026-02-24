@@ -218,8 +218,10 @@ class NotificationService:
             delta_str = f"in {delta.in_minutes()} min"
         
         logger.info(f"Scheduled notification: '{message[:30]}...' at {run_time}")
-        
-        return f"✅ Reminder scheduled for {formatted_time} ({delta_str}):\n\n📌 {message}"
+
+        existing_list = self.list_scheduled_notifications()
+        prefix = existing_list + "\n\n" if "No scheduled" not in existing_list else ""
+        return prefix + f"✅ Reminder scheduled for {formatted_time} ({delta_str}):\n\n📌 {message}"
 
     async def schedule_agent_wakeup(self, context: str, time_str: str) -> str:
         """
@@ -286,8 +288,19 @@ class NotificationService:
             delta_str = f"in {delta.in_minutes()} min"
         
         logger.info(f"Scheduled agent wakeup: '{context[:30]}...' at {run_time}")
-        
-        return f"⏰ Internal wake-up scheduled for {formatted_time} ({delta_str}):\n\n📌 {context}"
+
+        wakeup_jobs = [j for j in self._scheduler.get_jobs() if j.id.startswith("wakeup_")]
+        if wakeup_jobs:
+            wakeup_list = "⏰ <b>Existing self-wakeups:</b>\n"
+            for j in sorted(wakeup_jobs, key=lambda x: x.next_run_time):
+                rt = pendulum.instance(j.next_run_time)
+                ft = rt.format("D MMM HH:mm", locale="en")
+                ctx = j.args[0][:60] if j.args else "?"
+                wakeup_list += f"⏰ {ft}: {ctx}\n   <i>ID: {j.id}</i>\n"
+            prefix = wakeup_list + "\n"
+        else:
+            prefix = ""
+        return prefix + f"⏰ Internal wake-up scheduled for {formatted_time} ({delta_str}):\n\n📌 {context}"
 
     def list_scheduled_notifications(self) -> str:
         """Show list of scheduled reminders."""
