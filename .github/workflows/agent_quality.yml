@@ -12,6 +12,8 @@ jobs:
     env:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       USER_TIMEZONE: "UTC"
+      LLM_MODEL_NAME: ${{ secrets.LLM_MODEL_NAME }}
+      VOICE_TRANSCRIPTION_MODEL: ${{ secrets.VOICE_TRANSCRIPTION_MODEL }}
       
     steps:
     - uses: actions/checkout@v3

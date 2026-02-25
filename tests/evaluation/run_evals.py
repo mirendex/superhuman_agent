@@ -5,6 +5,14 @@ import sys
 from typing import Any, Dict, Optional
 from unittest.mock import MagicMock
 
+DEFAULT_EVAL_MODEL = os.getenv("LLM_EVAL_MODEL_NAME")
+DEFAULT_AGENT_TIMEOUT_S = 60
+DEFAULT_JUDGE_TIMEOUT_S = 45
+
+# Ensure required env vars exist before any src imports
+os.environ.setdefault("LLM_MODEL_NAME", DEFAULT_EVAL_MODEL)
+os.environ.setdefault("VOICE_TRANSCRIPTION_MODEL", DEFAULT_EVAL_MODEL)
+
 from openai import AsyncOpenAI
 
 # Import agent and infrastructure classes
@@ -14,10 +22,6 @@ from src.agents.health_coach import HealthCoachAgent
 from src.database.memory import AgentMemory
 from src.infrastructure.vector_store import build_vector_store
 from src.infrastructure.container import init_container
-
-DEFAULT_EVAL_MODEL = "google/gemini-2.0-flash-001"
-DEFAULT_AGENT_TIMEOUT_S = 60
-DEFAULT_JUDGE_TIMEOUT_S = 45
 
 
 def _dataset_path() -> str:
