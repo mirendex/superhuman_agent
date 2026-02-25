@@ -92,3 +92,17 @@ class AgentCheckIn(Base):
     context = Column(Text)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class DailyEnergyState(Base):
+    """Daily snapshot of energy / burnout indicators."""
+
+    __tablename__ = "daily_energy_states"
+
+    date = Column(String, primary_key=True)           # YYYY-MM-DD
+    base_score = Column(Integer, default=0)            # computed energy score 0-100
+    schedule_drain = Column(Integer, default=0)        # calendar load penalty
+    hrv_rmssd = Column(Float, nullable=True)           # HRV RMSSD (ms)
+    resting_hr = Column(Float, nullable=True)          # resting heart rate (bpm)
+    subjective_feel = Column(Integer, nullable=True)   # user self-rating 1-10
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))

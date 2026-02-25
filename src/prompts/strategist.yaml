@@ -82,6 +82,13 @@ tactics_prompt: |
   {phase_info} 
   {feedback_instruction}
   
+  ⚡ ENERGY FORECAST RULE:
+  - If the user's recent energy trend (base_score, subjective_feel) shows sustained low values (avg < 50 over 3+ days), REDUCE weekly load by 20-30%.
+  - Front-load the hardest tasks to days with historically higher energy (Mon-Wed typically).
+  - Never stack 2+ heavy cognitive blocks on the same day when energy trend is declining.
+  - Leave at least 1 recovery day (lighter load) per week.
+  - If schedule_drain for a day exceeds 70, redistribute tasks to lighter days.
+  
   Task: break the phase into 4 weekly plans.
 
 # Remediation after Health Coach criticism

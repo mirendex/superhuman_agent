@@ -125,4 +125,18 @@ CALENDAR_TOOLS = [
             }
         }
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "evaluate_schedule_drain",
+            "description": "Evaluate predicted cognitive/energy drain of the day's schedule. Returns a drain score 0-100 and reasoning. Use before planning heavy tasks.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "date": {"type": "string", "description": "YYYY-MM-DD or 'today'"}
+                },
+                "required": ["date"]
+            }
+        }
+    },
 ]

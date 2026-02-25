@@ -10,6 +10,7 @@ from loguru import logger
 from unittest.mock import MagicMock
 
 from src.infrastructure.google_auth import GoogleAuthService
+from src.infrastructure.container import get_container
 
 # ==========================================
 # DATA MODELS (SCHEMAS)
@@ -233,6 +234,37 @@ class GoogleFitManager:
             if pts:
                 daily_mins.append(min(pts))
         return daily_mins
+
+    async def _fetch_hrv_rmssd(self, start_ms: int, end_ms: int) -> list[float]:
+        """
+        Fetch HRV RMSSD values from Google Fit.
+
+        Uses ``com.google.heart_rate.variability.rmssd`` data type.
+        Returns a list of RMSSD readings (ms) in the given window.
+        If the user's wearable does not record HRV (e.g. watch not worn
+        at night), returns an empty list (graceful degradation).
+        """
+        try:
+            body = {
+                "aggregateBy": [{"dataTypeName": "com.google.heart_rate.variability.rmssd"}],
+                "bucketByTime": {"durationMillis": 86_400_000},
+                "startTimeMillis": start_ms,
+                "endTimeMillis": end_ms,
+            }
+            req  = self.service.users().dataset().aggregate(userId="me", body=body)
+            resp = await self._execute_async(req)
+            values: list[float] = []
+            for b in resp.get("bucket", []):
+                for ds in b.get("dataset", []):
+                    for p in ds.get("point", []):
+                        for v in p.get("value", []):
+                            fp = v.get("fpVal")
+                            if fp is not None and fp > 0:
+                                values.append(fp)
+            return values
+        except Exception as e:
+            logger.warning(f"HRV RMSSD fetch error (graceful degradation): {e}")
+            return []
 
     # --- UNIVERSAL DATA FETCH METHOD ---
 
@@ -460,6 +492,7 @@ class GoogleFitManager:
         steps      = await self._get_steps_raw(day_start_ms, day_end_ms)
         calories   = await self._get_calories_raw(day_start_ms, day_end_ms)
         hr_data    = await self._get_rhr_raw(hr_start_ms, hr_end_ms)
+        hrv_data   = await self._get_hrv_raw()
 
         # ── Sleep Score ──────────────────────────────────────────────────
         sleep_min = sleep_data['total_min']
@@ -534,12 +567,43 @@ class GoogleFitManager:
             else:
                 recovery_score = 15
 
+        # ── HRV adjustment ───────────────────────────────────────────────
+        # If today's HRV dropped >10-15 % from the weekly average, reduce
+        # recovery_score proportionally — a meaningful physiological signal.
+        hrv_today    = hrv_data.get("hrv_today")
+        hrv_baseline = hrv_data.get("hrv_baseline")
+        hrv_drop_pct: float | None = None
+
+        if hrv_today is not None and hrv_baseline is not None and hrv_baseline > 0:
+            hrv_drop_pct = (hrv_baseline - hrv_today) / hrv_baseline * 100
+            if hrv_drop_pct > 15:
+                # Severe drop → heavy penalty (up to -30)
+                recovery_score = max(0, recovery_score - 30)
+            elif hrv_drop_pct > 10:
+                # Moderate drop → medium penalty (-15)
+                recovery_score = max(0, recovery_score - 15)
+            elif hrv_drop_pct > 5:
+                # Slight drop → small penalty (-5)
+                recovery_score = max(0, recovery_score - 5)
+
         # ── Weighted Total ───────────────────────────────────────────────
         total_score = round(
             sleep_score    * 0.40 +
             activity_score * 0.30 +
             recovery_score * 0.30
         )
+
+        # ── Persist to EnergyStateRepository ─────────────────────────────
+        try:
+            repo = get_container().energy_state_repo
+            await repo.save_metrics(
+                date=now.format("YYYY-MM-DD"),
+                base_score=total_score,
+                hrv_rmssd=hrv_today,
+                resting_hr=rhr_today,
+            )
+        except Exception as e:
+            logger.warning(f"EnergyScore – failed to persist metrics: {e}")
 
         # ── Level label ──────────────────────────────────────────────────
         if total_score >= 85:
@@ -564,6 +628,16 @@ class GoogleFitManager:
 
         rhr_line = f"{int(rhr_today)} bpm (baseline ~{int(rhr_baseline)} bpm)" if rhr_today else "no data"
 
+        # ── HRV info line ────────────────────────────────────────────────
+        if hrv_today is not None:
+            hrv_line = f"{hrv_today:.1f} ms"
+            if hrv_drop_pct is not None and hrv_drop_pct > 5:
+                hrv_line += f" (⚠️ -{hrv_drop_pct:.0f}% vs baseline)"
+            elif hrv_baseline is not None:
+                hrv_line += f" (baseline ~{hrv_baseline:.0f} ms)"
+        else:
+            hrv_line = "no data"
+
         # ── Build progress bar ───────────────────────────────────────────
         filled = round(total_score / 10)
         bar = "█" * filled + "░" * (10 - filled)
@@ -576,7 +650,8 @@ class GoogleFitManager:
             f"📊 <b>Components:</b>\n"
             f"• 😴 Sleep      <b>{int(sleep_score)}/100</b>   {sleep_line}\n"
             f"• 🏃 Activity   <b>{int(activity_score)}/100</b>   {steps:,} steps · {int(calories)} kcal   <i>(yesterday, {yesterday_label})</i>\n"
-            f"• 💓 Recovery   <b>{int(recovery_score)}/100</b>   {rhr_line}\n\n"
+            f"• 💓 Recovery   <b>{int(recovery_score)}/100</b>   {rhr_line}\n"
+            f"• 📈 HRV RMSSD  {hrv_line}\n\n"
             f"<i>Weights: sleep 40 % · activity 30 % · recovery 30 %</i>"
         )
 
@@ -631,6 +706,39 @@ class GoogleFitManager:
                 result["rhr_baseline"] = sum(daily_mins) / len(daily_mins)
         except Exception as e:
             logger.warning(f"EnergyScore – HR baseline fetch error: {e}")
+        return result
+
+    async def _get_hrv_raw(self) -> dict:
+        """
+        Return today's HRV RMSSD and 7-day baseline as a dict.
+
+        Keys:
+            hrv_today    – latest RMSSD value (ms) or None
+            hrv_baseline – 7-day average RMSSD (ms) or None
+        """
+        now = pendulum.now(tz=self.user_tz)
+        result: dict = {"hrv_today": None, "hrv_baseline": None}
+
+        try:
+            # Today's HRV (last 24 h)
+            end_ms   = int(now.timestamp() * 1000)
+            start_ms = int(now.subtract(hours=24).timestamp() * 1000)
+            today_vals = await self._fetch_hrv_rmssd(start_ms, end_ms)
+            if today_vals:
+                result["hrv_today"] = sum(today_vals) / len(today_vals)
+        except Exception as e:
+            logger.warning(f"EnergyScore – HRV today fetch error: {e}")
+
+        try:
+            # 7-day baseline (days -8 … -1)
+            week_end_ms   = int(now.subtract(days=1).timestamp() * 1000)
+            week_start_ms = int(now.subtract(days=8).timestamp() * 1000)
+            baseline_vals = await self._fetch_hrv_rmssd(week_start_ms, week_end_ms)
+            if baseline_vals:
+                result["hrv_baseline"] = sum(baseline_vals) / len(baseline_vals)
+        except Exception as e:
+            logger.warning(f"EnergyScore – HRV baseline fetch error: {e}")
+
         return result
 
     # --- INTERNAL HELPERS ---
@@ -918,3 +1026,37 @@ async def get_health_data_tool(args): return await GoogleFitManager().get_data(a
 async def log_nutrition_tool(args): 
     """Async wrapper for logging nutrition to Google Fit."""
     return await GoogleFitManager().log_nutrition(args)
+
+
+async def log_subjective_energy_tool(args: dict) -> str:
+    """
+    Record user's subjective energy rating (1-5) for today.
+
+    Persists the score into EnergyStateRepository.subjective_feel.
+    """
+    score = args.get("score")
+    notes = args.get("notes", "")
+
+    if score is None or not (1 <= int(score) <= 5):
+        return "⚠️ Score must be between 1 and 5."
+
+    score = int(score)
+
+    try:
+        import pendulum, os
+        user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
+        today = pendulum.now(tz=user_tz).format("YYYY-MM-DD")
+
+        repo = get_container().energy_state_repo
+        await repo.save_metrics(date=today, subjective_feel=score)
+    except Exception as e:
+        logger.error(f"log_subjective_energy error: {e}")
+        return f"⚠️ Failed to save energy rating: {e}"
+
+    labels = {1: "Exhausted 🪫", 2: "Low 🔋", 3: "Moderate ⚡", 4: "Good 💚", 5: "Full of energy ⚡⚡"}
+    label = labels.get(score, str(score))
+
+    result = f"✅ Subjective energy logged: {label} ({score}/5)"
+    if notes:
+        result += f"\n📝 Notes: {notes}"
+    return result

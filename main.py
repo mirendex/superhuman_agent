@@ -27,7 +27,7 @@ from src.tools.notification_tools import init_notification_system
 
 # Import handlers and jobs
 from src.handlers import commands, callbacks, media, messages, planning_callbacks, action_callbacks
-from src.jobs import evening_daily_review, weekly_review_job, monthly_review_job, plan_morning_motivation
+from src.jobs import evening_daily_review, weekly_review_job, monthly_review_job, plan_morning_motivation, weekly_burnout_check_job
 
 load_dotenv()
 
@@ -98,6 +98,7 @@ async def main():
         goals_repo=memory.goals_repo,
         reviews_repo=memory.reviews_repo,
         checkins_repo=memory.checkins_repo,
+        energy_state_repo=memory.energy_state_repo,
         token_service=memory.token_service,
     )
     container.register_strategist(strategist)
@@ -153,6 +154,12 @@ async def main():
         timezone=container.user_tz
     )
     scheduler.add_job(plan_morning_motivation, CronTrigger(hour=4, minute=0), id="planner_morning", replace_existing=True)
+    scheduler.add_job(
+        weekly_burnout_check_job,
+        CronTrigger(day_of_week='sun', hour=19, minute=0),
+        id="weekly_burnout_check",
+        replace_existing=True,
+    )
     
     scheduler.start()
     logger.info("📅 Job scheduler started (Monthly Review: day 1, 09:00)")

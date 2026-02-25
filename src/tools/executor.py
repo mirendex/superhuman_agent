@@ -24,6 +24,7 @@ from src.tools.calendar_tools import (
     shift_day_schedule_tool,
     find_calendar_slots_tool,
     get_calendar_density_tool,
+    evaluate_schedule_drain_tool,
     # Tasks API
     list_tasks_tool,
     create_task_tool,
@@ -47,7 +48,7 @@ from src.tools.profile_tools import (
     manage_memory_tool,
     forget_topic_tool,
 )
-from src.tools.health_tools import get_health_data_tool, log_nutrition_tool
+from src.tools.health_tools import get_health_data_tool, log_nutrition_tool, log_subjective_energy_tool
 from src.tools.notification_tools import (
     schedule_notification_tool,
     list_scheduled_notifications_tool,
@@ -93,6 +94,9 @@ TOOL_PROGRESS_MESSAGES: Dict[str, tuple[str, str]] = {
     "create_subtask": ("➕ Creating subtask...", "📋"),
     "list_subtasks": ("📋 Loading subtasks...", "🔍"),
     "move_task": ("🔀 Moving task...", "📦"),
+    # Energy
+    "evaluate_schedule_drain": ("⚡ Evaluating schedule load...", "📊"),
+    "log_subjective_energy": ("📝 Logging energy level...", "🔋"),
 }
 
 # Sensitive tools requiring confirmation
@@ -132,6 +136,8 @@ GOOGLE_TOOLS = {
     "create_subtask",
     "list_subtasks",
     "move_task",
+    # Energy (requires calendar access)
+    "evaluate_schedule_drain",
 }
 
 class ToolExecutionResult:
@@ -201,6 +207,9 @@ class ToolExecutor:
             # Health
             "get_health_data": self._wrap_async(get_health_data_tool),
             "log_nutrition": self._log_nutrition,  # Special handling
+            "log_subjective_energy": self._wrap_async(log_subjective_energy_tool),
+            # Energy / Schedule
+            "evaluate_schedule_drain": self._wrap_async(evaluate_schedule_drain_tool),
             # Strategy
             "get_current_strategy_json": self._wrap_async(get_current_strategy_json_tool),
             "update_strategy": self._wrap_async(update_strategy_tool),

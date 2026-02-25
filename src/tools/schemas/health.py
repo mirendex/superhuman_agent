@@ -48,4 +48,19 @@ HEALTH_TOOLS = [
             }
         }
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "log_subjective_energy",
+            "description": "Record user's subjective energy level at any point during the day. Call this when user rates their energy or answers the evening energy question.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "score": {"type": "integer", "description": "Energy level from 1 (exhausted) to 5 (full of energy)", "minimum": 1, "maximum": 5},
+                    "notes": {"type": "string", "description": "Optional notes about how the user feels"}
+                },
+                "required": ["score"]
+            }
+        }
+    },
 ]

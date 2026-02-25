@@ -6,7 +6,7 @@ from apscheduler.triggers.date import DateTrigger
 
 from src.infrastructure.container import get_container
 from src.tools.health_tools import GoogleFitManager
-from src.tools.calendar_tools import GoogleCalendarManager, GoogleTasksManager
+from src.tools.calendar_tools import GoogleCalendarManager, GoogleTasksManager, evaluate_schedule_drain_tool
 from src.prompts import get_prompt
 from src.utils.formatting import safe_send_message
 from src.keyboards import get_confirmation_keyboard
@@ -246,7 +246,8 @@ async def monthly_review_job():
 async def send_motivation_now(event_name: str):
     """
     EXECUTOR: Runs at exact event time (or fallback 07:00).
-    Collects physiological data + context and generates a personalised kick-off.
+    Collects physiological data + energy score + schedule drain
+    and generates a personalised morning kick-off.
     """
     try:
         container = get_container()
@@ -256,12 +257,14 @@ async def send_motivation_now(event_name: str):
         user_tz = container.user_tz
         memory = container.memory
         calendar = GoogleCalendarManager()
+        fit_manager = GoogleFitManager()
 
         now = pendulum.now(user_tz)
+        today_str = now.to_date_string()
 
         # Collect context data
         active_goal_task = memory.get_active_goals_context()
-        today_events_task = calendar.list_events(now.to_date_string(), days=1)
+        today_events_task = calendar.list_events(today_str, days=1)
 
         try:
             active_goal = await active_goal_task
@@ -272,6 +275,19 @@ async def send_motivation_now(event_name: str):
         except Exception:
             today_events = "No events loaded."
 
+        # --- Energy data collection ---
+        try:
+            energy_score = await fit_manager.get_energy_score()
+        except Exception as e:
+            logger.warning(f"Morning energy score fetch error: {e}")
+            energy_score = "Energy data unavailable."
+
+        try:
+            schedule_drain = await evaluate_schedule_drain_tool({"date": today_str})
+        except Exception as e:
+            logger.warning(f"Morning schedule drain eval error: {e}")
+            schedule_drain = "Schedule drain data unavailable."
+
         prompt = get_prompt(
             "core_agent.morning_motivation",
             current_time=now.format('HH:mm'),
@@ -279,6 +295,8 @@ async def send_motivation_now(event_name: str):
             first_event_name=event_name,
             active_goal=active_goal.text,
             today_events=today_events,
+            energy_score=energy_score,
+            schedule_drain=schedule_drain,
         )
 
         response = await agent.run(prompt)
@@ -355,3 +373,122 @@ async def plan_morning_motivation():
             
     except Exception as e:
         logger.error(f"Morning motivation scheduling error: {e}")
+
+
+async def weekly_burnout_check_job():
+    """
+    Sunday Burnout Protector.
+
+    Analyses the 14-day energy trend and, if burnout risk is detected,
+    asks the agent to warn the user and propose a Recovery Day.
+    The agent's response goes through _extract_approval so the user
+    gets Confirm / Cancel buttons in Telegram.
+    """
+    try:
+        logger.info("🛡️ Starting weekly burnout check...")
+        container = get_container()
+        agent = container.core_agent
+        bot = container.bot
+        user_id = container.user_id
+        energy_repo = container.energy_state_repo
+
+        # 1. Fetch 14-day trend
+        trend = await energy_repo.get_14_days_trend()
+        if not trend:
+            logger.info("No energy data — skipping burnout check.")
+            return
+
+        # 2. Compute heuristics
+        recent_5 = trend[-5:]  # last 5 days
+
+        # Subjective feel average (only entries that have a value)
+        subj_values = [r.subjective_feel for r in recent_5 if r.subjective_feel is not None]
+        avg_subjective = sum(subj_values) / len(subj_values) if subj_values else None
+
+        # Base score average
+        score_values = [r.base_score for r in recent_5 if r.base_score is not None]
+        avg_base_score = sum(score_values) / len(score_values) if score_values else None
+
+        # HRV declining trend (compare first half vs second half of 14 days)
+        hrv_values = [r.hrv_rmssd for r in trend if r.hrv_rmssd is not None]
+        hrv_declining = False
+        if len(hrv_values) >= 6:
+            mid = len(hrv_values) // 2
+            first_half_avg = sum(hrv_values[:mid]) / mid
+            second_half_avg = sum(hrv_values[mid:]) / (len(hrv_values) - mid)
+            if first_half_avg > 0 and (first_half_avg - second_half_avg) / first_half_avg > 0.10:
+                hrv_declining = True
+
+        # 3. Evaluate burnout risk
+        risk_signals = []
+        if avg_subjective is not None and avg_subjective <= 2.5:
+            risk_signals.append(f"Avg subjective energy over last 5 days: {avg_subjective:.1f}/5 (≤ 2.5)")
+        if avg_base_score is not None and avg_base_score < 40:
+            risk_signals.append(f"Avg Energy Score over last 5 days: {avg_base_score:.0f}/100 (< 40)")
+        if hrv_declining:
+            risk_signals.append("HRV RMSSD shows a >10% decline over the past 14 days")
+
+        if not risk_signals:
+            logger.info("✅ No burnout risk detected. All clear.")
+            return
+
+        # 4. Build trend summary for agent context
+        trend_lines = []
+        for r in trend:
+            parts = [f"{r.date}: score={r.base_score}"]
+            if r.subjective_feel is not None:
+                parts.append(f"feel={r.subjective_feel}/5")
+            if r.hrv_rmssd is not None:
+                parts.append(f"HRV={r.hrv_rmssd:.1f}")
+            if r.schedule_drain:
+                parts.append(f"drain={r.schedule_drain}")
+            trend_lines.append(", ".join(parts))
+
+        risk_report = "\n".join(f"⚠️ {s}" for s in risk_signals)
+        trend_report = "\n".join(trend_lines)
+
+        # 5. Send SYSTEM_EVENT to agent
+        prompt = (
+            "SYSTEM_EVENT: 🚨 BURNOUT RISK DETECTED\n\n"
+            f"RISK SIGNALS:\n{risk_report}\n\n"
+            f"14-DAY ENERGY TREND:\n{trend_report}\n\n"
+            "YOUR TASK (Coach Mode — MANDATORY ACTIONS):\n"
+            "1. Write a caring but direct message to the user explaining the burnout risk, "
+            "citing the specific signals above.\n"
+            "2. Call `create_calendar_event` to create an all-day event '🛑 RECOVERY DAY' "
+            "on the nearest free weekday (check calendar first with list_calendar_events). "
+            "Use color_category='rest'.\n"
+            "3. Suggest 2–3 concrete recovery actions (walk, nap, light reading, social time).\n"
+            "4. Remind the user that rest is productive — it prevents multi-week crashes."
+        )
+
+        response = await agent.run(prompt)
+
+        # 6. Extract approval tags and send to user
+        final_text, approval_ids, batch_id = _extract_approval(
+            f"🛡️ <b>Burnout Protection Report</b>\n\n{response}"
+        )
+        await safe_send_message(bot, user_id, final_text)
+
+        if approval_ids:
+            pending_actions_repo = container.pending_actions_repo
+            system_state_repo = container.system_state_repo
+            first_id = approval_ids[0]
+            remaining_ids = approval_ids[1:]
+            action = await pending_actions_repo.get_action(first_id)
+            preview = action.preview_text if action else "Recovery Day draft created."
+            approval_text = f"{preview}\n\n❓ <b>Confirmation required:</b>"
+            await safe_send_message(
+                bot,
+                user_id,
+                approval_text,
+                reply_markup=get_confirmation_keyboard(first_id),
+            )
+            if batch_id and remaining_ids:
+                await system_state_repo.set_state(
+                    f"approval_queue:{batch_id}",
+                    json.dumps(remaining_ids, ensure_ascii=False),
+                )
+
+    except Exception as e:
+        logger.error(f"Error in weekly_burnout_check_job: {e}")

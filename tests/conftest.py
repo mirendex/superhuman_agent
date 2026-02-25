@@ -80,6 +80,7 @@ async def container(memory):
         goals_repo=memory.goals_repo,
         reviews_repo=memory.reviews_repo,
         checkins_repo=memory.checkins_repo,
+        energy_state_repo=memory.energy_state_repo,
         token_service=memory.token_service
     )
     
