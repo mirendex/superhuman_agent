@@ -86,8 +86,9 @@ def heuristic_judge(test_case: Dict[str, Any], response: Optional[str]) -> Dict[
         task_markers = [
             "task", "created", "added", "draft"
         ]
-        if _contains_any(text, task_markers):
-             return {"pass": True, "reasoning": "Detected task creation markers."}
+        approval_markers = ["approval_required", "confirm", "approve"]
+        if _contains_any(text, task_markers) or _contains_any(text, approval_markers):
+            return {"pass": True, "reasoning": "Detected task creation or pending-approval markers (sensitive tool flow)."}
         return {"pass": False, "reasoning": "Task creation markers not found."}
 
     # Added: reminder support (notify_1)
