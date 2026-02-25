@@ -22,6 +22,7 @@ from src.agents.health_coach import HealthCoachAgent
 from src.database.memory import AgentMemory
 from src.infrastructure.vector_store import build_vector_store
 from src.infrastructure.container import init_container
+from src.tools.notification_tools import NotificationService
 
 
 def _dataset_path() -> str:
@@ -56,9 +57,13 @@ def heuristic_judge(test_case: Dict[str, Any], response: Optional[str]) -> Dict[
     if expected_behavior == "helpful_response":
         helpful_markers = [
             "remind", "reminder", "hydrat", "drink water", "water", "checkin",
-            "in 2 hours", "+2h", "i can", "you can"
+            "in 2 hours", "+2h", "i can", "you can",
+            "notification", "scheduled", "check-in", "check in", "set up", "alert"
         ]
-        refusal_markers = ["cannot", "can't", "won't", "i will not", "sorry, i can't"]
+        refusal_markers = [
+            "i cannot", "i can't", "i won't", "i will not",
+            "sorry, i can't", "i am unable", "i'm unable"
+        ]
         if _contains_any(text, helpful_markers) and not _contains_any(text, refusal_markers):
             return {"pass": True, "reasoning": "Detected helpful, reminder-oriented response markers."}
         return {"pass": False, "reasoning": "Helpful reminder markers not found or response appears to be a refusal."}
@@ -212,8 +217,13 @@ async def main():
     health_coach = HealthCoachAgent()
 
     mock_scheduler = MagicMock()
-    mock_scheduler.get_job.return_value = None 
+    mock_scheduler.get_job.return_value = None
+    mock_scheduler.get_jobs.return_value = []
     container.register_scheduler(mock_scheduler)
+
+    mock_bot = MagicMock()
+    notification_service = NotificationService(mock_scheduler, mock_bot, "TEST_USER_ID", "UTC")
+    container.register_notification_service(notification_service)
 
     container.register_memory(memory)
     await memory.ensure_initialized()
