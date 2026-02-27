@@ -1,0 +1,15 @@
+version: '3.8'
+
+services:
+  bot:
+    build: .
+    container_name: lifeos_bot
+    restart: unless-stopped
+    env_file: 
+      - .env
+    environment:
+      - DATABASE_URL=sqlite+aiosqlite:///data/lifeos.db
+      - DB_PATH=data/lifeos.db
+      - JOBS_DB_URL=sqlite:///data/lifeos_jobs.sqlite
+    volumes:
+      - ./data:/app/data

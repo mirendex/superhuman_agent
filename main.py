@@ -70,8 +70,9 @@ async def main():
     dp.callback_query.middleware(AccessControlMiddleware())
     
     # Scheduler
+    jobs_db = os.getenv("JOBS_DB_URL", "sqlite:///data/lifeos_jobs.sqlite")
     jobstores = {
-        'default': SQLAlchemyJobStore(url='sqlite:///lifeos_jobs.sqlite')
+        'default': SQLAlchemyJobStore(url=jobs_db)
     }
     scheduler = AsyncIOScheduler(timezone=USER_TZ, jobstores=jobstores)
     
@@ -82,7 +83,12 @@ async def main():
     agent = LifeOSAgent(container=container)
 
     embedding_service = OpenAIEmbeddingService(client=agent.client)
-    memory = AgentMemory(vector_store_factory=build_vector_store, embedding_service=embedding_service)
+    db_path = os.getenv("DB_PATH", "data/lifeos.db")
+    memory = AgentMemory(
+        db_path=db_path, 
+        vector_store_factory=build_vector_store, 
+        embedding_service=embedding_service
+    )
     strategist = StrategistAgent()
     health_coach = HealthCoachAgent()
     

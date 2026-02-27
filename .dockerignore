@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.git/
+.gitignore
+.env
+data/
+*.db
+*.sqlite
+*chroma/
+logs/
+.pytest_cache/
+tests/evaluation/test-results/
