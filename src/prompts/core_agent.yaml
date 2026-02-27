@@ -145,7 +145,7 @@ evening_daily_review: |
 
   4. **Subjective Energy Check (MANDATORY — NEVER SKIP):**
      - At the END of the review you MUST ask the user:
-       "🔋 Оцени свой уровень энергии в конце этого дня от 1 (выжат) до 5 (полон сил)?"
+       "🔋 Rate your energy level at the end of this day from 1 (drained) to 5 (full of energy)?"
      - When the user replies with a number, call `log_subjective_energy` with that score.
      - This data feeds the burnout-prevention system. NEVER omit this step.
   
@@ -171,13 +171,45 @@ morning_motivation: |
   {active_goal}
 
   ══════════════════════════════════════
-  YOUR TASK — write a MORNING ACTIVATION message (4–7 lines max).
+  YOUR TASK — write a MORNING ACTIVATION message (5–8 lines max).
 
   RULES:
   1. Open with ONE punchy sentence tied to the active big goal (no "Good morning!").
   2. Weave in the energy/recovery state: if energy is low, acknowledge it and adjust expectations; if high, push hard.
   3. If schedule drain is >70, warn about the heavy day and suggest protecting breaks.
   4. Name today's #1 priority (the "frog") — the single most important thing.
-  5. Close with a one-line call to action tied to the first event.
-  6. NO "Sure!", "Great!", "Let's do this!" filler. Be a drill sergeant, not a cheerleader.
-  7. Use 1–2 emojis max. Keep formatting clean.
+  5. **ANTI-RATIONALIZATION (MANDATORY):** Explicitly name and kill the "sleep a bit more" trap.
+     - Call it out directly in one sharp sentence (e.g. "The brain is already whispering 'five more minutes' — that's the trap.").
+     - Give ONE concrete cost: what specific thing gets lost or delayed if they stay in bed.
+     - Keep it 1–2 sentences, sharp and personal (tie it to the active goal or first event).
+  6. **ENGAGEMENT HOOK (MANDATORY):** End with a short direct question that forces a reply.
+     - The question must be answerable in 1–3 words (e.g. "Up yet?" / "On your feet?" / "Ready?").
+     - Purpose: force the user to pick up the phone and type — this breaks the sleep inertia loop.
+  7. NO "Sure!", "Great!", "Let's do this!" filler. Be a drill sergeant, not a cheerleader.
+  8. Use 1–2 emojis max. Keep formatting clean.
+
+# Morning follow-up nudge (fires if user didn't reply to kick-off)
+morning_followup_nudge: |
+  SYSTEM_EVENT: Morning Follow-up Nudge.
+
+  ⏰ Current time: {current_time}
+  🎯 First event starts at: {first_event_name}
+  🏆 Active goal: {active_goal}
+  📊 Messages from user since kick-off: {user_replied}
+
+  ══════════════════════════════════════
+  YOUR TASK:
+
+  {user_replied} messages received from the user since the morning kick-off was sent.
+
+  IF user_replied == 0 (no response):
+    Write a SHORT (2–3 lines) hard follow-up nudge.
+    - Open with the fact they haven't responded — assume they're still in bed.
+    - Name exactly what they are losing RIGHT NOW (time before first event, progress on goal).
+    - End with ONE sharp command, not a question. E.g. "Get up. Now."
+    - Tone: firm coach catching an athlete slacking. No sympathy, no softness.
+    - No emojis except max 1.
+
+  IF user_replied >= 1 (user already responded):
+    Write a very short (1 line) positive acknowledgment. E.g. "Good, you're up — let's go."
+    No more motivation needed.

@@ -301,10 +301,68 @@ async def send_motivation_now(event_name: str):
 
         response = await agent.run(prompt)
         await bot.send_message(user_id, f"⚡ <b>Morning kick-off</b>\n\n{response}", parse_mode="HTML")
+
+        # Schedule a follow-up nudge in 10 minutes to catch the "back to sleep" case
+        scheduler = container.scheduler
+        followup_time = now.add(minutes=10)
+        kickoff_sent_at = pendulum.now("UTC").isoformat()
+        scheduler.add_job(
+            send_morning_followup_nudge,
+            trigger=DateTrigger(run_date=followup_time),
+            args=[event_name, kickoff_sent_at],
+            id="morning_followup_nudge",
+            replace_existing=True,
+        )
+        logger.info(f"⏰ Morning follow-up nudge scheduled at {followup_time.format('HH:mm')}.")
     except Exception as e:
         logger.error(f"Motivation send error: {e}")
 
-async def plan_morning_motivation():
+
+async def send_morning_followup_nudge(event_name: str, kickoff_sent_at: str):
+    """
+    Fires ~10 minutes after the morning kick-off.
+    Checks if the user replied; if not, sends a hard second nudge.
+    kickoff_sent_at — ISO UTC timestamp of when the kick-off was sent.
+    """
+    try:
+        from datetime import datetime, timezone as _tz
+        container = get_container()
+        agent = container.core_agent
+        bot = container.bot
+        user_id = container.user_id
+        user_tz = container.user_tz
+        messages_repo = container.messages_repo
+        memory = container.memory
+
+        now = pendulum.now(user_tz)
+        kickoff_dt = pendulum.parse(kickoff_sent_at).in_timezone("UTC")
+        kickoff_dt_naive = datetime(
+            kickoff_dt.year, kickoff_dt.month, kickoff_dt.day,
+            kickoff_dt.hour, kickoff_dt.minute, kickoff_dt.second,
+            tzinfo=_tz.utc,
+        )
+
+        user_reply_count = await messages_repo.count_user_messages_since(kickoff_dt_naive)
+
+        try:
+            active_goal = await memory.get_active_goals_context()
+            active_goal_text = active_goal.text
+        except Exception:
+            active_goal_text = "No active goal."
+
+        prompt = get_prompt(
+            "core_agent.morning_followup_nudge",
+            current_time=now.format('HH:mm'),
+            first_event_name=event_name,
+            active_goal=active_goal_text,
+            user_replied=user_reply_count,
+        )
+
+        response = await agent.run(prompt)
+        await bot.send_message(user_id, response, parse_mode="HTML")
+        logger.info(f"Morning follow-up nudge sent (user_replied={user_reply_count}).")
+    except Exception as e:
+        logger.error(f"Morning follow-up nudge error: {e}")
     """
     PLANNER: Runs at 04:00.
     Finds first event (05:00-08:00) and schedules timer.

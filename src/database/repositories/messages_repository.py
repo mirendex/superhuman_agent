@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any, Dict, List, Callable
 
-from sqlalchemy import select, delete
+from sqlalchemy import select, delete, func
 
 from src.database.models import ChatMessage, SystemState
 from src.database.repositories.base import BaseRepository
@@ -107,3 +108,14 @@ class MessagesRepository(BaseRepository):
         async with self._session() as s:
             await s.execute(delete(ChatMessage).where(ChatMessage.id.in_(ids)))
             await s.commit()
+
+    async def count_user_messages_since(self, since: datetime) -> int:
+        """Count how many messages with role='user' were added after `since` (UTC)."""
+        async with self._session() as s:
+            result = await s.execute(
+                select(func.count())
+                .select_from(ChatMessage)
+                .where(ChatMessage.role == "user")
+                .where(ChatMessage.created_at >= since)
+            )
+            return result.scalar() or 0
