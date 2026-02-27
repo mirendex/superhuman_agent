@@ -8,6 +8,7 @@ from .goals_repository import GoalsRepository
 from .reviews_repository import ReviewsRepository
 from .checkins_repository import CheckinsRepository
 from .energy_state_repository import EnergyStateRepository
+from .google_integration_repository import GoogleIntegrationRepository
 from .base import BaseRepository
 
 __all__ = [
@@ -21,5 +22,6 @@ __all__ = [
     "ReviewsRepository",
     "CheckinsRepository",
     "EnergyStateRepository",
+    "GoogleIntegrationRepository",
     "BaseRepository",
 ]

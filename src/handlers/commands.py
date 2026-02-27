@@ -43,7 +43,7 @@ async def cmd_auth(message: Message):
         return
     auth_url = auth_service.generate_auth_url()
     if not auth_url:
-        await message.answer("❌ Failed to generate link. Check credentials.json.")
+        await message.answer("❌ Failed to generate link. Check GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET env vars.")
         return
     await message.answer(
         "🔐 <b>Google Authorization</b>\n\n"

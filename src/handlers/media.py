@@ -12,21 +12,6 @@ from src.services.voice_service import MAX_VOICE_SECONDS
 
 router = Router()
 
-@router.message(F.document)
-async def handle_token_upload(message: Message):
-    container = get_container()
-    bot = container.bot
-    auth_service = container.auth_service
-    
-    if message.document.file_name not in ["token.json", "credentials.json"]:
-        await message.answer("⚠️ I only accept token.json or credentials.json")
-        return
-    file = await bot.get_file(message.document.file_id)
-    await bot.download_file(file.file_path, message.document.file_name)
-
-    auth_service.invalidate_credentials()
-    await message.answer(f"✅ File <b>{message.document.file_name}</b> saved.")
-
 @router.message(F.photo)
 async def handle_photo(message: Message):
     container = get_container()

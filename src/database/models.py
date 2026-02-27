@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, Integer, String, Text, DateTime, Float, JSON, Boolean
+from sqlalchemy import Column, Integer, String, Text, DateTime, Float, JSON, Boolean, func
 from sqlalchemy.orm import declarative_base
 
 Base = declarative_base()
@@ -106,3 +106,10 @@ class DailyEnergyState(Base):
     resting_hr = Column(Float, nullable=True)          # resting heart rate (bpm)
     subjective_feel = Column(Integer, nullable=True)   # user self-rating 1-10
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class GoogleIntegration(Base):
+    __tablename__ = "google_integrations"
+    user_id = Column(String, primary_key=True)
+    token_json = Column(Text, nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now())

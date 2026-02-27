@@ -1,235 +1,185 @@
 """
 Centralized Google OAuth2 authorization service.
 
-This module removes duplicated auth logic across
-GoogleCalendarManager, GoogleFitManager, and GoogleTasksManager.
-
-Supports headless authorization for servers without GUI:
-1. Generates authorization URL
-2. User opens the link and receives a code
-3. Code is exchanged for a token
+Stores tokens in the database (GoogleIntegration table) instead of local files.
+OAuth client credentials are read from environment variables.
 """
 
+import asyncio
+import json
 import os
-from typing import Optional, List, Tuple
+from typing import Optional, List
+
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
-from google_auth_oauthlib.flow import InstalledAppFlow, Flow
+from google_auth_oauthlib.flow import Flow
 from loguru import logger
 
 
-class GoogleAuthService:
-    """
-    Singleton service for managing Google OAuth2 credentials.
+def _get_client_config() -> Optional[dict]:
+    client_id = os.getenv("GOOGLE_CLIENT_ID")
+    client_secret = os.getenv("GOOGLE_CLIENT_SECRET")
+    project_id = os.getenv("GOOGLE_PROJECT_ID", "lifeos")
+    if not client_id or not client_secret:
+        return None
+    return {
+        "installed": {
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "project_id": project_id,
+            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+            "token_uri": "https://oauth2.googleapis.com/token",
+            "auth_provider_x509_cert_url": "https://www.googleapis.com/oauth2/v1/certs",
+            "redirect_uris": ["urn:ietf:wg:oauth:2.0:oob", "http://localhost"],
+        }
+    }
 
-    Features:
-    - Caches credentials after first authorization
-    - Automatically refreshes expired tokens
-    - Supports CI/CD mode (without credentials files)
-    - Supports headless auth for GUI-less servers
-    """
-    
+
+def _run_async(coro):
+    """Run an async coroutine from synchronous code, reusing the running loop if possible."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+
+    if loop and loop.is_running():
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(asyncio.run, coro).result()
+    return asyncio.run(coro)
+
+
+class GoogleAuthService:
     _creds: Optional[Credentials] = None
-    _pending_flow: Optional[Flow] = None  # For headless OAuth
-    _credentials_file: str = "credentials.json"
-    _token_file: str = "token.json"
-    
-    # Redirect URI for headless (out-of-band) authorization
+    _pending_flow: Optional[Flow] = None
+    _repo = None  # GoogleIntegrationRepository — set via configure()
+    _user_id: str = "default"
+
     HEADLESS_REDIRECT_URI: str = "urn:ietf:wg:oauth:2.0:oob"
-    
-    # Unified set of scopes for all services
+
     DEFAULT_SCOPES: List[str] = [
-        'https://www.googleapis.com/auth/calendar',
-        'https://www.googleapis.com/auth/calendar.events',
-        'https://www.googleapis.com/auth/fitness.activity.read',
-        'https://www.googleapis.com/auth/fitness.sleep.read',
-        'https://www.googleapis.com/auth/fitness.nutrition.read',
-        'https://www.googleapis.com/auth/fitness.nutrition.write',
-        'https://www.googleapis.com/auth/fitness.heart_rate.read',
-        'https://www.googleapis.com/auth/fitness.oxygen_saturation.read',
-        'https://www.googleapis.com/auth/fitness.body.read',
-        'https://www.googleapis.com/auth/tasks',
-        'https://www.googleapis.com/auth/tasks.readonly'
+        "https://www.googleapis.com/auth/calendar",
+        "https://www.googleapis.com/auth/calendar.events",
+        "https://www.googleapis.com/auth/fitness.activity.read",
+        "https://www.googleapis.com/auth/fitness.sleep.read",
+        "https://www.googleapis.com/auth/fitness.nutrition.read",
+        "https://www.googleapis.com/auth/fitness.nutrition.write",
+        "https://www.googleapis.com/auth/fitness.heart_rate.read",
+        "https://www.googleapis.com/auth/fitness.oxygen_saturation.read",
+        "https://www.googleapis.com/auth/fitness.body.read",
+        "https://www.googleapis.com/auth/tasks",
+        "https://www.googleapis.com/auth/tasks.readonly",
     ]
-    
-    # Maximum number of token refresh retries
+
     MAX_AUTH_RETRIES: int = 2
-    
+
+    @classmethod
+    def configure(cls, repo, user_id: str = "default") -> None:
+        """Inject the GoogleIntegrationRepository and user_id at startup."""
+        cls._repo = repo
+        cls._user_id = user_id
+
+    # ==================== TOKEN PERSISTENCE (DB) ====================
+
+    @classmethod
+    def _load_token_from_db(cls) -> Optional[str]:
+        if cls._repo is None:
+            return None
+        return _run_async(cls._repo.get_token(cls._user_id))
+
+    @classmethod
+    def _save_token_to_db(cls, creds: Credentials) -> None:
+        if cls._repo is None:
+            logger.warning("GoogleAuthService: no repo configured, token NOT saved")
+            return
+        _run_async(cls._repo.save_token(cls._user_id, creds.to_json()))
+        logger.debug("💾 Token saved to database")
+
+    @classmethod
+    def _delete_token_from_db(cls) -> None:
+        if cls._repo is None:
+            return
+        _run_async(cls._repo.delete_token(cls._user_id))
+
+    # ==================== PUBLIC API ====================
+
     @classmethod
     def get_credentials(cls, scopes: Optional[List[str]] = None) -> Optional[Credentials]:
-        """
-        Get and return valid Google credentials.
-
-        Args:
-            scopes: List of OAuth scopes. If None, DEFAULT_SCOPES are used.
-
-        Returns:
-            Credentials object or None (for CI/tests without tokens).
-
-        Note:
-            Credentials are cached after first call. If scopes change,
-            use invalidate_credentials() to force re-authorization.
-        """
         if scopes is None:
             scopes = cls.DEFAULT_SCOPES
-        
-        # Return cached credentials if still valid
         if cls._creds and cls._creds.valid:
             return cls._creds
-        
-        # Try to obtain fresh credentials
         cls._creds = cls._authenticate(scopes, _retry_count=0)
         return cls._creds
-    
+
     @classmethod
     def invalidate_credentials(cls) -> None:
-        """
-        Reset credential cache.
-
-        Use when token must be forcibly refreshed
-        or scopes need to be changed.
-        """
         cls._creds = None
         logger.info("🔄 Google credentials cache invalidated")
 
     @classmethod
     def reset_auth(cls) -> None:
-        """Fully reset authorization and remove local token file."""
         cls._creds = None
         cls._pending_flow = None
-        cls._remove_token_file()
-        logger.info("🧹 Google auth reset (token removed)")
-    
+        cls._delete_token_from_db()
+        logger.info("🧹 Google auth reset (token removed from DB)")
+
+    # ==================== CORE AUTH LOGIC ====================
+
     @classmethod
     def _authenticate(cls, scopes: List[str], _retry_count: int = 0) -> Optional[Credentials]:
-        """
-        Internal OAuth2 authorization method.
-
-        Args:
-            scopes: Required OAuth scopes list.
-            _retry_count: Retry counter (protection against infinite recursion).
-
-        Returns:
-            Credentials object or None.
-        """
-        # Protection from infinite recursion
         if _retry_count >= cls.MAX_AUTH_RETRIES:
-            logger.error(
-                "Exceeded maximum number of Google authorization attempts",
-                max_retries=cls.MAX_AUTH_RETRIES
-            )
+            logger.error("Exceeded maximum Google authorization attempts")
             return None
-        
-        # CI/CD mode: no local authorization files
-        if not os.path.exists(cls._credentials_file) and not os.path.exists(cls._token_file):
-            logger.warning("⚠️ Google credentials not found. Using MOCK service (CI/Test Mode).")
+
+        client_config = _get_client_config()
+        token_json_str = cls._load_token_from_db()
+
+        if not client_config and not token_json_str:
+            logger.warning("⚠️ Google credentials not configured. CI/Test mode.")
             return None
-        
+
         creds = None
-        
-        # Try to load existing token
-        if os.path.exists(cls._token_file):
+
+        if token_json_str:
             try:
-                creds = Credentials.from_authorized_user_file(cls._token_file, scopes)
+                token_data = json.loads(token_json_str)
+                creds = Credentials.from_authorized_user_info(token_data, scopes)
             except Exception as e:
-                logger.warning(f"⚠️ Failed to load token.json: {e}")
+                logger.warning(f"⚠️ Failed to load token from DB: {e}")
                 creds = None
-        
-        # Validate and refresh if needed
+
         if not creds or not creds.valid:
             if creds and creds.expired and creds.refresh_token:
-                # Try to refresh expired token
                 try:
                     creds.refresh(Request())
                     logger.info("🔄 Google token refreshed successfully")
                 except Exception as e:
                     logger.warning(f"⚠️ Token refresh failed: {e}. Re-authenticating...")
-                    # Remove invalid token and restart authorization
-                    cls._remove_token_file()
+                    cls._delete_token_from_db()
                     return cls._authenticate(scopes, _retry_count=_retry_count + 1)
             else:
-                # In production do not open browser; request token.json upload via Telegram
-                if os.getenv("ENV") == "PRODUCTION":
-                    logger.error("❌ Token not found or invalid. Please upload token.json via Telegram bot.")
-                    return None
-                
-                # Locally, keep interactive flow for developer convenience
-                creds = cls._run_oauth_flow(scopes)
-            
-            # Save refreshed/new token
+                logger.error("❌ Token not found or invalid. Use /auth in Telegram.")
+                return None
+
             if creds:
-                cls._save_token(creds)
-        
+                cls._save_token_to_db(creds)
+
         return creds
-    
-    @classmethod
-    def _run_oauth_flow(cls, scopes: List[str]) -> Optional[Credentials]:
-        """
-        Run interactive OAuth2 flow.
 
-        Args:
-            scopes: Required OAuth scopes list.
+    # ==================== HEADLESS OAUTH ====================
 
-        Returns:
-            New Credentials or None on failure.
-        """
-        if not os.path.exists(cls._credentials_file):
-            logger.error(f"❌ {cls._credentials_file} not found. Cannot authenticate.")
-            return None
-        
-        try:
-            flow = InstalledAppFlow.from_client_secrets_file(
-                cls._credentials_file, 
-                scopes
-            )
-            creds = flow.run_local_server(port=0)
-            logger.info("✅ Google OAuth2 authentication successful")
-            return creds
-        except Exception as e:
-            logger.error(f"❌ OAuth Flow Error: {e}")
-            return None
-    
-    @classmethod
-    def _save_token(cls, creds: Credentials) -> None:
-        """Save token to file."""
-        try:
-            with open(cls._token_file, 'w') as token_file:
-                token_file.write(creds.to_json())
-            logger.debug(f"💾 Token saved to {cls._token_file}")
-        except Exception as e:
-            logger.error(f"❌ Failed to save token: {e}")
-    
-    @classmethod
-    def _remove_token_file(cls) -> None:
-        """Delete token file."""
-        if os.path.exists(cls._token_file):
-            try:
-                os.remove(cls._token_file)
-                logger.debug(f"🗑️ Removed invalid {cls._token_file}")
-            except Exception as e:
-                logger.warning(f"⚠️ Failed to remove {cls._token_file}: {e}")
-
-    # ==================== HEADLESS OAUTH FLOW ====================
-    
     @classmethod
     def needs_authorization(cls, scopes: Optional[List[str]] = None) -> bool:
-        """
-        Check whether authorization is required.
-
-        Returns:
-            True if authorization is needed, False if token is valid.
-        """
         if scopes is None:
             scopes = cls.DEFAULT_SCOPES
-            
-        # If valid cached credentials exist
         if cls._creds and cls._creds.valid:
             return False
-            
-        # Try loading token from file
-        if os.path.exists(cls._token_file):
+        token_json_str = cls._load_token_from_db()
+        if token_json_str:
             try:
-                creds = Credentials.from_authorized_user_file(cls._token_file, scopes)
+                token_data = json.loads(token_json_str)
+                creds = Credentials.from_authorized_user_info(token_data, scopes)
                 if creds.valid:
                     cls._creds = creds
                     return False
@@ -237,109 +187,62 @@ class GoogleAuthService:
                     try:
                         creds.refresh(Request())
                         cls._creds = creds
-                        cls._save_token(creds)
+                        cls._save_token_to_db(creds)
                         return False
                     except Exception:
                         pass
             except Exception:
                 pass
-        
         return True
-    
+
     @classmethod
     def generate_auth_url(cls, scopes: Optional[List[str]] = None) -> Optional[str]:
-        """
-        Generate an authorization URL (headless flow).
-
-        Used on GUI-less servers. The user opens the link,
-        authorizes access, and sends the code back to the bot.
-        
-        Args:
-            scopes: OAuth scopes. If `None`, `DEFAULT_SCOPES` are used.
-        
-        Returns:
-            Authorization URL or `None` on error.
-        
-        Example:
-            url = GoogleAuthService.generate_auth_url()
-            # Send URL to user
-            # Receive code from user
-            success = GoogleAuthService.exchange_auth_code(code)
-        """
         if scopes is None:
             scopes = cls.DEFAULT_SCOPES
-            
-        if not os.path.exists(cls._credentials_file):
-            logger.error(f"❌ {cls._credentials_file} not found. Cannot generate auth URL.")
+        client_config = _get_client_config()
+        if not client_config:
+            logger.error("❌ GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET not set.")
             return None
-        
         try:
-            cls._pending_flow = Flow.from_client_secrets_file(
-                cls._credentials_file,
+            cls._pending_flow = Flow.from_client_config(
+                client_config,
                 scopes=scopes,
-                redirect_uri=cls.HEADLESS_REDIRECT_URI
+                redirect_uri=cls.HEADLESS_REDIRECT_URI,
             )
-            
             auth_url, _ = cls._pending_flow.authorization_url(
-                access_type='offline',
-                include_granted_scopes='true',
-                prompt='consent'  # Always request refresh_token
+                access_type="offline",
+                include_granted_scopes="true",
+                prompt="consent",
             )
-            
             logger.info("🔗 Generated OAuth authorization URL")
             return auth_url
-            
         except Exception as e:
             logger.error(f"❌ Failed to generate auth URL: {e}")
             cls._pending_flow = None
             return None
-    
+
     @classmethod
     def exchange_auth_code(cls, auth_code: str) -> bool:
-        """
-        Exchange authorization code for token (headless flow).
-
-        Args:
-            auth_code: Authorization code received by user.
-
-        Returns:
-            True if exchange succeeded, otherwise False.
-
-        Note:
-            generate_auth_url() must be called before this.
-        """
         if not cls._pending_flow:
             logger.error("❌ No pending OAuth flow. Call generate_auth_url() first.")
             return False
-        
         try:
-            # Trim possible surrounding spaces
             auth_code = auth_code.strip()
-            
             cls._pending_flow.fetch_token(code=auth_code)
             cls._creds = cls._pending_flow.credentials
-            
-            # Save token
-            cls._save_token(cls._creds)
-            
-            # Clear pending flow
+            cls._save_token_to_db(cls._creds)
             cls._pending_flow = None
-            
-            logger.info("✅ OAuth code exchanged successfully. Token saved.")
+            logger.info("✅ OAuth code exchanged. Token saved to DB.")
             return True
-            
         except Exception as e:
             logger.error(f"❌ Failed to exchange auth code: {e}")
             cls._pending_flow = None
             return False
-    
+
     @classmethod
     def cancel_pending_auth(cls) -> None:
-        """Cancel pending OAuth flow."""
         cls._pending_flow = None
-        logger.debug("🚫 Pending OAuth flow cancelled")
-    
+
     @classmethod
     def has_pending_auth(cls) -> bool:
-        """Check whether pending OAuth flow exists."""
         return cls._pending_flow is not None

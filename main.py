@@ -24,6 +24,8 @@ from src.services.auth_service import AuthService
 from src.services.embedding_service import OpenAIEmbeddingService
 from src.services.voice_service import VoiceService
 from src.tools.notification_tools import init_notification_system
+from src.database.repositories import GoogleIntegrationRepository
+from src.infrastructure.google_auth import GoogleAuthService
 
 # Import handlers and jobs
 from src.handlers import commands, callbacks, media, messages, planning_callbacks, action_callbacks
@@ -104,6 +106,9 @@ async def main():
     container.register_strategist(strategist)
     container.register_health_coach(health_coach)
     container.register_user(ALLOWED_USER_ID, USER_TZ)
+
+    google_repo = GoogleIntegrationRepository(memory._session_maker)
+    GoogleAuthService.configure(repo=google_repo, user_id=ALLOWED_USER_ID)
 
     auth_service = AuthService()
     container.register_auth_service(auth_service)
