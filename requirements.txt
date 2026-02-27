@@ -18,6 +18,8 @@ aiosignal==1.4.0
     # via aiohttp
 aiosqlite==0.22.1
     # via -r requirements.in
+alembic==1.18.4
+    # via -r requirements.in
 annotated-types==0.7.0
     # via pydantic
 anyio==4.12.0
@@ -183,6 +185,8 @@ magic-filter==1.0.12
     # via aiogram
 markdown-it-py==4.0.0
     # via rich
+mako==1.3.10
+    # via alembic
 markupsafe==3.0.3
     # via jinja2
 mccabe==0.7.0

@@ -10,6 +10,10 @@ lifeos_chroma/
 lifeos_jobs.sqlite
 debug_history.py
 
+# Alembic
+*.db
+alembic/__pycache__/
+
 # Testing artifacts
 .pytest_cache/
 .coverage

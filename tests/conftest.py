@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src.database.core import create_engine_and_session, init_db
+from src.database.core import create_engine_and_session
+from src.database.models import Base
 from src.infrastructure.container import ServiceContainer, set_container
 from src.database.memory import AgentMemory
 from src.protocols import EmbeddingProtocol
@@ -43,24 +44,23 @@ async def db_session(tmp_path):
     """Creates an isolated SQLite database for testing."""
     db_path = tmp_path / "test.db"
     engine, session_maker = create_engine_and_session(str(db_path))
-    
-    # Initialize schema
-    await init_db(engine)
-    
-    yield session_maker
-    
+
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    yield engine, session_maker
+
     await engine.dispose()
 
 @pytest_asyncio.fixture
 async def memory(db_session, tmp_path):
     """Creates a fully initialized AgentMemory."""
+    engine, session_maker = db_session
     mem = AgentMemory(
-        session_maker=db_session,
-        # We don't strictly need engine here if session_maker is passed, 
-        # but the constructor might require it based on implementation
-        engine=MagicMock(), 
+        session_maker=session_maker,
+        engine=engine,
         embedding_service=MockEmbeddingService(),
-        use_chroma=False # Force SQLite vector search
+        use_chroma=False
     )
     await mem.ensure_initialized()
     return mem

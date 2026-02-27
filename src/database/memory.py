@@ -5,13 +5,11 @@ Uses async DB operations for non-blocking behavior.
 
 import json
 import asyncio
-import inspect
 
 from src.utils.logger import logger
-from sqlalchemy import text
 from typing import List, Optional, Dict, Any, Callable
 
-from src.database.core import create_engine_and_session, init_db
+from src.database.core import create_engine_and_session
 from src.infrastructure.vector_store import VectorStoreProtocol
 from src.database.repositories import (
     MessagesRepository,
@@ -80,11 +78,13 @@ class AgentMemory:
     ):
         if session_maker is None:
             self._engine, self._session_maker = create_engine_and_session(db_path)
+            self._owns_engine = True
         else:
             if engine is None:
                 raise ValueError("engine must be provided when session_maker is passed")
             self._engine = engine
             self._session_maker = session_maker
+            self._owns_engine = False
 
         self._use_chroma = use_chroma
         self._db_path = db_path
@@ -133,9 +133,12 @@ class AgentMemory:
             pass
     
     async def _init_db(self):
-        """Initialize DB tables."""
-        await init_db(self._engine)
-        await self._ensure_pending_actions_batch_id()
+        """Initialize DB. Schema is managed by Alembic in production.
+        In standalone mode (no external engine) create_all is used as a fallback."""
+        if self._owns_engine:
+            from src.database.models import Base
+            async with self._engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
         await self._init_defaults()
 
         if self.facts_repo is None:
@@ -151,17 +154,6 @@ class AgentMemory:
         """Initialize default values."""
         await self.profile_repo.ensure_default_profile()
         await self.system_state_repo.ensure_state("planning_phase", "IDLE")
-
-    async def _ensure_pending_actions_batch_id(self) -> None:
-        """Lazy schema update for pending_actions.batch_id (without migrations)."""
-        async with self._engine.begin() as conn:
-            result = await conn.execute(text("PRAGMA table_info(pending_actions)"))
-            rows = result.fetchall()
-            if inspect.isawaitable(rows):
-                rows = await rows
-            columns = [row[1] for row in rows]
-            if "batch_id" not in columns:
-                await conn.execute(text("ALTER TABLE pending_actions ADD COLUMN batch_id VARCHAR"))
 
     # --- VECTOR UTILS ---
     async def _get_embedding(self, text: str, use_cache: bool = True) -> List[float]:

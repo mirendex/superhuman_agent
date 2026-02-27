@@ -3,6 +3,7 @@ import pytest_asyncio
 from src.infrastructure.container import init_container
 from src.database.memory import AgentMemory
 from src.database.core import create_engine_and_session
+from src.database.models import Base
 from src.services.embedding_service import OpenAIEmbeddingService
 
 # Mock embedding service to avoid API calls
@@ -12,16 +13,18 @@ class MockEmbedding(OpenAIEmbeddingService):
 
 @pytest_asyncio.fixture
 async def memory(tmp_path):
-    # Setup temporary DB
     db_path = tmp_path / "test.db"
     engine, session_maker = create_engine_and_session(str(db_path))
-    
+
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
     mem = AgentMemory(
         db_path=str(db_path),
         session_maker=session_maker,
         engine=engine,
         embedding_service=MockEmbedding(),
-        use_chroma=False # Force SQLite vector search
+        use_chroma=False
     )
     await mem.ensure_initialized()
     yield mem

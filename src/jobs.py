@@ -363,10 +363,10 @@ async def send_morning_followup_nudge(event_name: str, kickoff_sent_at: str):
         logger.info(f"Morning follow-up nudge sent (user_replied={user_reply_count}).")
     except Exception as e:
         logger.error(f"Morning follow-up nudge error: {e}")
-    """
-    PLANNER: Runs at 04:00.
-    Finds first event (05:00-08:00) and schedules timer.
-    """
+
+
+async def plan_morning_motivation():
+    """PLANNER: Runs at 04:00. Finds first event (05:00-11:00) and schedules timer."""
     try:
         logger.info("📅 Planning morning wake-up...")
         container = get_container()

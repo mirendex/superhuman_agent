@@ -204,7 +204,11 @@ async def main():
 if __name__ == "__main__":
     if sys.platform == 'win32':
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-        
+
+    from alembic.config import Config
+    from alembic import command as alembic_command
+    alembic_command.upgrade(Config("alembic.ini"), "head")
+
     try:
         asyncio.run(main())
     except (KeyboardInterrupt, SystemExit):
