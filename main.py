@@ -89,9 +89,7 @@ async def main():
         vector_store_factory=build_vector_store, 
         embedding_service=embedding_service
     )
-    strategist = StrategistAgent()
-    health_coach = HealthCoachAgent()
-    
+
     container.register_bot(bot)
     container.register_scheduler(scheduler)
     container.register_memory(memory)
@@ -109,12 +107,17 @@ async def main():
         energy_state_repo=memory.energy_state_repo,
         token_service=memory.token_service,
     )
-    container.register_strategist(strategist)
-    container.register_health_coach(health_coach)
     container.register_user(ALLOWED_USER_ID, USER_TZ)
 
+    # Configure Google Auth BEFORE creating agents that use GoogleFitManager internally
     google_repo = GoogleIntegrationRepository(memory._session_maker)
     GoogleAuthService.configure(repo=google_repo, user_id=ALLOWED_USER_ID)
+
+    strategist = StrategistAgent()
+    health_coach = HealthCoachAgent()
+
+    container.register_strategist(strategist)
+    container.register_health_coach(health_coach)
 
     auth_service = AuthService()
     container.register_auth_service(auth_service)

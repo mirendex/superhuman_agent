@@ -81,7 +81,7 @@ class LifeOSAgent:
             default_headers={"HTTP-Referer": "https://github.com/LifeOS", "X-Title": "LifeOS Agent"}
         )
         
-        self.calendar_manager = GoogleCalendarManager()
+        self._calendar_manager: Optional[GoogleCalendarManager] = None
         self.security = SecurityGuardrails()
         
         # ToolExecutor for tool execution
@@ -151,6 +151,13 @@ class LifeOSAgent:
         """
         return self._container.strategist
     
+    @property
+    def calendar_manager(self) -> GoogleCalendarManager:
+        """Return GoogleCalendarManager (lazy-initialized on first access)."""
+        if self._calendar_manager is None:
+            self._calendar_manager = GoogleCalendarManager()
+        return self._calendar_manager
+
     @property
     def tool_executor(self) -> ToolExecutor:
         """Return ToolExecutor (lazy-initialized on first access)."""

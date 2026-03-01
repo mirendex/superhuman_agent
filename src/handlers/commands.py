@@ -11,7 +11,7 @@ async def cmd_start(message: Message):
     auth_service = get_container().auth_service
     auth_status = "🟢 Connected" if not auth_service.needs_authorization() else "🔴 /auth required"
     await message.answer(
-        "🚀 <b>LifeOS v3.3</b>\n\n"
+        "🚀 <b>LifeOS v1.0</b>\n\n"
         f"<b>Google:</b> {auth_status}\n\n"
         "<b>Commands:</b>\n"
         "/auth — Google authorization\n"

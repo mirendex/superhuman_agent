@@ -67,15 +67,19 @@ async def process_nutrition_photo(
         "content": (
             "You are an experienced LifeOS nutrition specialist. Give short pre-meal advice (1-2 sentences)."
             "Be objective. If it is unhealthy, say so gently but honestly."
+            " If the user asked a specific question or shared context, address it directly."
         ),
     }
+    user_content = (
+        f"I want to eat: {dish_name} ({calories} kcal, P{nutrition_data['protein']} F{nutrition_data['fat']} C{nutrition_data['carbs']}).\n"
+        f"Already eaten today: {today_summary}.\n\n"
+    )
+    if user_caption:
+        user_content += f"User's note: \"{user_caption}\"\n\n"
+    user_content += "Please advise: does this fit the diet and what should I watch out for?"
     user_msg = {
         "role": "user",
-        "content": (
-            f"I want to eat: {dish_name} ({calories} kcal, P{nutrition_data['protein']} F{nutrition_data['fat']} C{nutrition_data['carbs']}).\n"
-            f"Already eaten today: {today_summary}.\n\n"
-            "Please advise: does this fit the diet and what should I watch out for?"
-        ),
+        "content": user_content,
     }
 
     llm_response = await agent.client.chat.completions.create(
