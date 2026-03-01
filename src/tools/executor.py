@@ -360,14 +360,16 @@ class ToolExecutor:
                 return ToolExecutionResult(result=f"Error creating draft: {e}")
 
         # --- NORMAL EXECUTION ---
-        logger.info(f"Tool Execution: {tool_name} (Bypass: {bypass_safety})", extra={"props": args})
+        logger.debug(f"⚙️ Tool call: {tool_name} | args={args}")
 
         try:
             result = await self._tools[tool_name](args)
 
             if isinstance(result, ToolExecutionResult):
+                logger.debug(f"✅ Tool result [{tool_name}]: {str(result.result)[:200]}")
                 return result
 
+            logger.debug(f"✅ Tool result [{tool_name}]: {str(result)[:200]}")
             return ToolExecutionResult(result=str(result))
 
         except Exception as e:

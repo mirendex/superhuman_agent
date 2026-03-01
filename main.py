@@ -1,11 +1,12 @@
 import os
 import sys
 import asyncio
-import logging
 import pendulum
 import signal
 from dotenv import load_dotenv
 from datetime import datetime, timedelta
+
+load_dotenv(override=True)
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties 
@@ -14,7 +15,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 
 from src.infrastructure.container import init_container, ServiceContainer
-from src.infrastructure.middlewares import AccessControlMiddleware
+from src.infrastructure.middlewares import AccessControlMiddleware, LoggingMiddleware
 from src.database.memory import AgentMemory
 from src.infrastructure.vector_store import build_vector_store
 from src.agents.core_agent import LifeOSAgent
@@ -30,14 +31,7 @@ from src.infrastructure.google_auth import GoogleAuthService
 # Import handlers and jobs
 from src.handlers import commands, callbacks, media, messages, planning_callbacks, action_callbacks
 from src.jobs import evening_daily_review, weekly_review_job, monthly_review_job, plan_morning_motivation, weekly_burnout_check_job
-
-load_dotenv()
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-)
-logger = logging.getLogger(__name__)
+from src.utils.logger import logger, setup_logging
 
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 ALLOWED_USER_ID = str(os.getenv("ALLOWED_USER_ID"))
@@ -66,6 +60,8 @@ async def main():
     dp = Dispatcher()
     
     # Middleware
+    dp.message.middleware(LoggingMiddleware())
+    dp.callback_query.middleware(LoggingMiddleware())
     dp.message.middleware(AccessControlMiddleware())
     dp.callback_query.middleware(AccessControlMiddleware())
     
@@ -222,6 +218,8 @@ if __name__ == "__main__":
     from alembic.config import Config
     from alembic import command as alembic_command
     alembic_command.upgrade(Config("alembic.ini"), "head")
+
+    setup_logging()
 
     try:
         asyncio.run(main())

@@ -158,6 +158,10 @@ class LifeOSAgent:
             self._calendar_manager = GoogleCalendarManager()
         return self._calendar_manager
 
+    @calendar_manager.setter
+    def calendar_manager(self, value) -> None:
+        self._calendar_manager = value
+
     @property
     def tool_executor(self) -> ToolExecutor:
         """Return ToolExecutor (lazy-initialized on first access)."""
@@ -263,8 +267,11 @@ class LifeOSAgent:
                 response_format={"type": "json_object"}
             )
             data = json.loads(resp.choices[0].message.content)
-            return data.get("intent", "CHAT")
-        except: return "CHAT"
+            intent = data.get("intent", "CHAT")
+            logger.debug(f"📌 Intent classified: {intent!r} for {user_text[:60]!r}")
+            return intent
+        except:
+            return "CHAT"
 
     # --- Updated method in LifeOSAgent ---
     async def _construct_context(self) -> str:
@@ -336,7 +343,9 @@ class LifeOSAgent:
         async def report_progress(status: str, emoji: str = "⏳"):
             if progress_callback:
                 await progress_callback(status, emoji)
-        
+
+        logger.info(f"💬 User: {user_text[:120]!r}")
+
         # 0. Save user message into history
         await self.messages_repo.add_message({
             "role": "user", 
@@ -460,6 +469,7 @@ class LifeOSAgent:
         current_batch_id: str | None = None
 
         while turn_count < max_turns:
+            logger.debug(f"🔄 LLM turn {turn_count + 1}/{max_turns} | messages={len(messages)} | tools={len(tools)}")
             try:
                 response = await self._safe_api_call(
                     model=self.model, messages=messages, tools=tools, tool_choice="auto"
@@ -470,6 +480,7 @@ class LifeOSAgent:
             
             if not ai_msg.tool_calls:
                 content = ai_msg.content or "Done."
+                logger.debug(f"💬 Final response ({len(content)} chars): {content[:120]!r}")
                 content, inline_checkins = self._extract_inline_checkins(content)
                 for checkin in inline_checkins:
                     try:
@@ -491,9 +502,9 @@ class LifeOSAgent:
 
             for tool in ai_msg.tool_calls:
                 fn_name = tool.function.name
+                logger.debug(f"🔧 Tool call requested: {fn_name} | args={tool.function.arguments[:200]}")
 
-                # Detect repeated tool usage within one response
-                tool_usage[fn_name] = tool_usage.get(fn_name, 0) + 1
+                # Detect repeated tool usage within one response                tool_usage[fn_name] = tool_usage.get(fn_name, 0) + 1
                 if tool_usage[fn_name] == 3:
                     logger.warning(f"Tool loop detected for {fn_name}. Injecting warning.")
                     messages.append({

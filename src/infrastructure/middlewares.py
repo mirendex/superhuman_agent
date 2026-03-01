@@ -73,12 +73,22 @@ class LoggingMiddleware(BaseMiddleware):
         if isinstance(event, (Message, CallbackQuery)):
             user_id = event.from_user.id if event.from_user else "unknown"
         
-        logger.debug(f"📥 Incoming {event_type} from user {user_id}")
+        # Log message text / callback data for better observability
+        extra = ""
+        if isinstance(event, Message) and event.text:
+            extra = f": {event.text[:80]!r}"
+        elif isinstance(event, Message) and event.caption:
+            extra = f" [photo/media] caption={event.caption[:60]!r}"
+        elif isinstance(event, Message) and (event.photo or event.voice or event.audio):
+            extra = f" [media: {type(event).__name__}]"
+        elif isinstance(event, CallbackQuery):
+            extra = f": data={event.data!r}"
+        logger.info(f"📥 {event_type} from user {user_id}{extra}")
         
         start_time = time.perf_counter()
         result = await handler(event, data)
         process_time = time.perf_counter() - start_time
         
-        logger.debug(f"📤 Processed {event_type} in {process_time:.3f}s")
+        logger.info(f"📤 {event_type} done in {process_time:.3f}s")
         
         return result
