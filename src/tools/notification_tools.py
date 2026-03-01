@@ -141,7 +141,7 @@ class NotificationService:
         self._scheduler = scheduler
         self._bot = bot
         self._user_id = user_id
-        self._user_tz = user_tz or os.getenv("USER_TIMEZONE", "Europe/Berlin")
+        self._user_tz = user_tz or os.getenv("USER_TIMEZONE", "UTC")
         
         # Log reminders restored from database
         restored_jobs = [j for j in scheduler.get_jobs() if j.id.startswith("notification_")]

@@ -41,7 +41,7 @@ logger = logging.getLogger(__name__)
 
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 ALLOWED_USER_ID = str(os.getenv("ALLOWED_USER_ID"))
-USER_TZ = os.getenv("USER_TIMEZONE", "Europe/Berlin")
+USER_TZ = os.getenv("USER_TIMEZONE", "UTC")
 
 async def on_shutdown(container: "ServiceContainer", scheduler: AsyncIOScheduler, bot: Bot):
     """Graceful shutdown."""

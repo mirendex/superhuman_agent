@@ -8,9 +8,15 @@ from src.prompts import get_prompt, get_prompt_manager
 
 class HealthCoachAgent:
     def __init__(self, container: ServiceContainer | None = None):
+        _api_key = os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY")
+        _base_url = (
+            "https://openrouter.ai/api/v1"
+            if os.getenv("OPENROUTER_API_KEY")
+            else "https://api.openai.com/v1"
+        )
         self.client = AsyncOpenAI(
-            api_key=os.getenv("OPENROUTER_API_KEY"),
-            base_url="https://openrouter.ai/api/v1",
+            api_key=_api_key,
+            base_url=_base_url,
             default_headers={"HTTP-Referer": "https://github.com/LifeOS", "X-Title": "LifeOS Health"}
         )
         self.model = os.environ["LLM_MODEL_NAME"]

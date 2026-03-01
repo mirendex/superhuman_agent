@@ -245,12 +245,17 @@ async def main():
     agent = LifeOSAgent(container=container)
     
     use_llm_judge = os.getenv("LLM_EVAL_DISABLE", "").lower() not in {"1", "true", "yes"}
-    api_key = os.getenv("OPENROUTER_API_KEY")
+    api_key = os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY")
+    _judge_base_url = (
+        "https://openrouter.ai/api/v1"
+        if os.getenv("OPENROUTER_API_KEY")
+        else "https://api.openai.com/v1"
+    )
     judge_client = None
     if use_llm_judge and api_key:
         judge_client = AsyncOpenAI(
             api_key=api_key,
-            base_url="https://openrouter.ai/api/v1"
+            base_url=_judge_base_url
         )
 
     exit_code = 0

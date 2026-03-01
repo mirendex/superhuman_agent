@@ -35,7 +35,7 @@ class NutritionExpert:
         prompt = get_prompt("nutrition.food_analysis_prompt")
         
         # Add current time to improve meal_type detection
-        user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
+        user_tz = os.getenv("USER_TIMEZONE", "UTC")
         now = pendulum.now(user_tz)
         prompt += f"\n\nCURRENT TIME: {now.format('HH:mm')} (consider this when inferring meal_type)"
         

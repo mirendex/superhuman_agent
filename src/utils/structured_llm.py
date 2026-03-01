@@ -35,7 +35,7 @@ class StructuredLLMClient:
     ):
         """
         Args:
-            api_key: API key (default from OPENROUTER_API_KEY)
+            api_key: API key (default: OPENROUTER_API_KEY, fallback: OPENAI_API_KEY)
             base_url: API URL (default OpenRouter)
             model: Default model (from LLM_MODEL_NAME env var)
             default_headers: Additional headers

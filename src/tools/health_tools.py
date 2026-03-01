@@ -66,7 +66,7 @@ class GoogleFitManager:
             return
             
         # Timezone is important for correct local-time rendering
-        self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
+        self.user_tz = os.getenv("USER_TIMEZONE", "UTC")
         self._refresh_credentials()
             
         self._initialized = True
@@ -1044,7 +1044,7 @@ async def log_subjective_energy_tool(args: dict) -> str:
 
     try:
         import pendulum, os
-        user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
+        user_tz = os.getenv("USER_TIMEZONE", "UTC")
         today = pendulum.now(tz=user_tz).format("YYYY-MM-DD")
 
         repo = get_container().energy_state_repo

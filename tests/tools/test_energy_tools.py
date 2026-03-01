@@ -299,7 +299,7 @@ async def test_log_subjective_energy_valid_score(container):
     assert "Good" in result
 
     # Verify it was persisted
-    today = pendulum.now(tz=os.getenv("USER_TIMEZONE", "Europe/Berlin")).format("YYYY-MM-DD")
+    today = pendulum.now(tz=os.getenv("USER_TIMEZONE", "UTC")).format("YYYY-MM-DD")
     repo = container.energy_state_repo
     record = await repo.get_by_date(today)
     assert record is not None

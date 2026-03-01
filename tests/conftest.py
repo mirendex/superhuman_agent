@@ -10,6 +10,7 @@ os.environ.setdefault("LLM_MODEL_NAME", "test/model")
 os.environ.setdefault("VOICE_TRANSCRIPTION_MODEL", "test/model")
 os.environ.setdefault("OPENROUTER_API_KEY", "DUMMY_TEST_KEY")
 os.environ.setdefault("OPENAI_API_KEY", "DUMMY_TEST_KEY")
+os.environ.setdefault("USER_TIMEZONE", "UTC")
 
 # Add src to path
 ROOT = Path(__file__).resolve().parents[1]

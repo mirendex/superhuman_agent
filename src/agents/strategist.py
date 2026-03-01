@@ -67,7 +67,7 @@ class UserIntent(BaseModel):
 
 class StrategistAgent:
     def __init__(self, container: Optional[ServiceContainer] = None):
-        self.user_tz = os.getenv("USER_TIMEZONE", "Europe/Berlin")
+        self.user_tz = os.getenv("USER_TIMEZONE", "UTC")
         self.model = os.environ["LLM_MODEL_NAME"]
         self.llm = StructuredLLMClient(
             model=self.model,
