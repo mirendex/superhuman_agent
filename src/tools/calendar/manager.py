@@ -582,11 +582,8 @@ class GoogleCalendarManager(BaseGoogleManager):
             data = DeleteEventSchema(**args)
 
             if dry_run:
-                try:
-                    request = self.service.events().get(
-                        calendarId="primary", eventId=data.event_id
-                    )
-                    event = await self._execute_async(request)
+                event = await self.get_event(data.event_id)
+                if event:
                     summary = event.get("summary", "Untitled")
                     start_raw = event.get("start", {}).get(
                         "dateTime", event.get("start", {}).get("date", "???")
@@ -605,7 +602,7 @@ class GoogleCalendarManager(BaseGoogleManager):
                         f"📅 {time_str}\n\n"
                         f"⚠️ This action is irreversible."
                     )
-                except Exception:
+                else:
                     return (
                         f"🗑️ <b>Event deletion preview</b>\n"
                         f"ID: {data.event_id}\n"

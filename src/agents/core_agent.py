@@ -504,7 +504,8 @@ class LifeOSAgent:
                 fn_name = tool.function.name
                 logger.debug(f"🔧 Tool call requested: {fn_name} | args={tool.function.arguments[:200]}")
 
-                # Detect repeated tool usage within one response                tool_usage[fn_name] = tool_usage.get(fn_name, 0) + 1
+                # Detect repeated tool usage within one response
+                tool_usage[fn_name] = tool_usage.get(fn_name, 0) + 1
                 if tool_usage[fn_name] == 3:
                     logger.warning(f"Tool loop detected for {fn_name}. Injecting warning.")
                     messages.append({
