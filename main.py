@@ -146,13 +146,13 @@ async def main():
 
     scheduler.add_job(
         evening_daily_review, 
-        CronTrigger(hour=r_hour, minute=r_minute), 
+        CronTrigger(hour=r_hour, minute=r_minute, timezone=container.user_tz), 
         id="daily_review", 
         replace_existing=True
     )
     logger.info(f"📅 Evening brief scheduled at {r_hour:02d}:{r_minute:02d}")
 
-    scheduler.add_job(weekly_review_job, CronTrigger(day_of_week='sun', hour=22, minute=0), id="weekly_review", replace_existing=True)
+    scheduler.add_job(weekly_review_job, CronTrigger(day_of_week='sun', hour=22, minute=0, timezone=container.user_tz), id="weekly_review", replace_existing=True)
     scheduler.add_job(
         monthly_review_job,
         trigger="cron",
@@ -163,10 +163,10 @@ async def main():
         replace_existing=True,
         timezone=container.user_tz
     )
-    scheduler.add_job(plan_morning_motivation, CronTrigger(hour=4, minute=0), id="planner_morning", replace_existing=True)
+    scheduler.add_job(plan_morning_motivation, CronTrigger(hour=4, minute=0, timezone=container.user_tz), id="planner_morning", replace_existing=True)
     scheduler.add_job(
         weekly_burnout_check_job,
-        CronTrigger(day_of_week='sun', hour=19, minute=0),
+        CronTrigger(day_of_week='sun', hour=19, minute=0, timezone=container.user_tz),
         id="weekly_burnout_check",
         replace_existing=True,
     )
