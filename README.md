@@ -9,15 +9,23 @@ A production-ready Telegram AI agent that manages your calendar, goals, and heal
 
 ## Features
 
-**Multi-agent orchestration** — Three specialized agents (Core, Strategist, Health Coach) collaborate under a single routing layer. Each has its own YAML system prompt and Pydantic-enforced tool schemas.
+**Multi-agent orchestration** — Core Agent, Strategist, and Health Coach collaborate under a routing layer. Each has its own YAML system prompt and Pydantic-enforced tool schemas.
 
-**Semantic memory (RAG)** — ChromaDB stores and retrieves past interactions by meaning, not keywords. The agent recalls relevant context from thousands of prior messages.
+**Semantic memory (RAG)** — ChromaDB stores past interactions and user facts by vector embedding. The agent recalls relevant context semantically, plus compresses old history automatically to stay within context limits.
 
-**Human-in-the-Loop safety** — Destructive operations (event deletion, task removal) are never executed directly. They are queued to SQLite and require explicit Telegram Inline Keyboard confirmation.
+**Human-in-the-Loop safety** — Destructive operations (event/task deletion) are never executed directly. They are queued to SQLite and require explicit Telegram Inline Keyboard confirmation.
 
-**LLM-as-a-Judge evaluation** — CI/CD quality gate that scores agent responses against a golden dataset using a separate judge LLM. Fails the build on regression.
+**Dynamic tool routing** — Tools are assembled per-request based on classified intent (calendar, health, tasks, strategy). Only the relevant subset is sent to the LLM instead of the full 20+ tool list, significantly reducing token usage per call.
 
-**Proactive scheduling** — APScheduler triggers daily check-ins, reminders, and health summaries without any user prompt.
+**Biometric-aware Health Coach** — Tracks height, weight, and BMI. Dynamically calculates a per-day calorie budget. Also acts as a red-team critic: it audits Strategist plans for health risks before they are presented to the user.
+
+**Selective memory management** — The agent can save categorized user facts, edit or delete individual facts by ID, and wipe all memories related to a topic (e.g., when a goal is abandoned).
+
+**Calendar & Tasks integration** — Full Google Calendar and Google Tasks CRUD, including subtasks and task moving. Before every response the agent pulls today's events and injects current time-of-day (morning / evening / night) into its context.
+
+**LLM-as-a-Judge evaluation** — CI/CD quality gate that scores agent responses against a golden dataset using a separate judge LLM. Fails the build if any test case does not meet the quality threshold.
+
+**Proactive scheduling** — APScheduler triggers reminders and recurring agent self-wakeups via cron. The agent can schedule its own follow-up check-ins mid-conversation.
 
 ---
 
