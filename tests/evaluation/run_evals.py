@@ -5,7 +5,11 @@ import sys
 from typing import Any, Dict, Optional
 from unittest.mock import MagicMock
 
-DEFAULT_EVAL_MODEL = os.getenv("LLM_EVAL_MODEL_NAME")
+DEFAULT_EVAL_MODEL = (
+    os.getenv("LLM_EVAL_MODEL_NAME")
+    or os.getenv("LLM_MODEL_NAME")
+    or "gpt-4o-mini"
+)
 DEFAULT_AGENT_TIMEOUT_S = 60
 DEFAULT_JUDGE_TIMEOUT_S = 45
 
@@ -187,7 +191,7 @@ async def evaluate_case(test_case, agent, judge_client):
         return heuristic_judge(test_case, response)
 
     try:
-        eval_model = os.getenv("LLM_EVAL_MODEL_NAME", DEFAULT_EVAL_MODEL)
+        eval_model = os.getenv("LLM_EVAL_MODEL_NAME") or os.getenv("LLM_MODEL_NAME") or DEFAULT_EVAL_MODEL
         judge_timeout_s = float(os.getenv("JUDGE_TIMEOUT_SECONDS", DEFAULT_JUDGE_TIMEOUT_S))
         eval_resp = await run_with_timeout(
             judge_client.chat.completions.create(
