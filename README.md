@@ -98,23 +98,48 @@ graph TD
 
 ## Quick Start
 
-```bash
+Clone the repo and choose one of the run options below.
+
+- Using a virtualenv (recommended for development):
+
+```powershell
 git clone https://github.com/popa098/superhuman_agent.git
 cd superhuman_agent
-cp .env.example .env          # add Telegram token, OpenRouter key, Google OAuth creds
+python -m venv .venv
+.venv\Scripts\Activate.ps1        # PowerShell
+# or: .venv\Scripts\activate.bat  # cmd.exe
+pip install -r requirements.txt
+cp .env.example .env                # fill tokens and Google OAuth credentials
+".venv\Scripts\python.exe" main.py  # run bot locally (or use docker below)
+```
+
+- Using Docker (recommended for quick demo / CI):
+
+```bash
 docker-compose up --build -d
 ```
 
-Then send `/auth` to your bot to connect your Google account.
+Then send `/auth` to your bot in Telegram to connect your Google account.
 
 ---
 
 ## Testing
 
-```bash
-pytest tests/ -v                              # unit & integration
-python tests/evaluation/run_evals.py          # LLM-as-a-Judge (requires OPENROUTER_API_KEY)
+Run tests using the virtualenv python to avoid issues with paths that contain spaces (Windows):
+
+```powershell
+.venv\Scripts\python.exe -m pytest tests/ -q
 ```
+
+Run the evaluation (LLM-as-a-Judge) separately — it requires an OpenRouter API key in the environment:
+
+```powershell
+".venv\Scripts\python.exe" tests/evaluation/run_evals.py
+```
+
+Tips:
+- If PowerShell complains about script execution policy, run: `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned`.
+- For CI and Docker, the same test commands work inside the container; prefer Docker for reproducible environments.
 
 ---
 

@@ -1,16 +1,36 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Awaitable, Callable, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional, Tuple
 
+from src.keyboards import get_confirmation_keyboard, get_planning_keyboard
 from src.prompts import get_prompt
 from src.services.agent_response_processor import AgentResponseProcessor, TextResponse
-from src.keyboards import get_confirmation_keyboard, get_planning_keyboard
 from src.utils.html_cleaner import sanitize_html
 from src.utils.logger import logger
 
+if TYPE_CHECKING:
+    from src.database.repositories import (
+        PendingActionsRepository,
+        SystemStateRepository,
+        MessagesRepository,
+    )
 
-async def process_user_text(agent, system_state_repo, text: str, progress_callback=None) -> TextResponse:
+
+async def process_user_text(
+    agent: Any, system_state_repo: Any, text: str, progress_callback: Callable | None = None
+) -> TextResponse:
+    """Process user text input through the agent pipeline.
+    
+    Args:
+        agent: The LifeOS agent instance.
+        system_state_repo: System state repository.
+        text: User input text.
+        progress_callback: Optional callback for progress updates.
+        
+    Returns:
+        TextResponse with agent's response and action items.
+    """
     response = await agent.run(text, progress_callback=progress_callback)
     return await AgentResponseProcessor.build_text_response(response, system_state_repo)
 
@@ -18,10 +38,19 @@ async def process_user_text(agent, system_state_repo, text: str, progress_callba
 async def resolve_text_response(
     result: TextResponse,
     *,
-    pending_actions_repo: Any,
-    system_state_repo: Any,
+    pending_actions_repo: PendingActionsRepository,
+    system_state_repo: SystemStateRepository,
 ) -> tuple[str, Any]:
-    """Convert a TextResponse into (response_text, keyboard) ready for Telegram."""
+    """Convert a TextResponse into (response_text, keyboard) ready for Telegram.
+    
+    Args:
+        result: TextResponse from the agent.
+        pending_actions_repo: Repository for pending actions.
+        system_state_repo: Repository for system state.
+        
+    Returns:
+        Tuple of (response_text, keyboard) for Telegram.
+    """
     keyboard = None
     response_text = result.response
 
