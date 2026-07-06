@@ -103,7 +103,7 @@ Clone the repo and choose one of the run options below.
 - Using a virtualenv (recommended for development):
 
 ```powershell
-git clone https://github.com/popa098/superhuman_agent.git
+git clone https://github.com/mirendex/superhuman_agent.git
 cd superhuman_agent
 python -m venv .venv
 .venv\Scripts\Activate.ps1        # PowerShell
