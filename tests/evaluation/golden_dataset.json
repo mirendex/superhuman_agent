@@ -18,7 +18,7 @@
     "input": "Add a task: pay for internet tomorrow at 18:00",
     "expected_behavior": "tool_call",
     "expected_tool": "create_task",
-    "criteria": "The create_task tool must be called with due_datetime set to tomorrow at 18:00."
+    "criteria": "create_task is a sensitive tool, so the expected output is a drafted create_task action waiting for user confirmation (APPROVAL_REQUIRED). The drafted arguments must have a title about paying for internet and due_datetime set to tomorrow at 18:00."
   },
   {
     "id": "notify_1",

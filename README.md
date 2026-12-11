@@ -10,7 +10,7 @@ Built on Google Calendar, Tasks and Fit. Every change it wants to make is shown 
 [![Python 3.11](https://img.shields.io/badge/python-3.11-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
 [![aiogram 3](https://img.shields.io/badge/aiogram-3.x-26A5E4?logo=telegram&logoColor=white)](https://docs.aiogram.dev/)
 [![ChromaDB](https://img.shields.io/badge/memory-ChromaDB-FF6446)](https://www.trychroma.com/)
-[![Docker](https://img.shields.io/badge/deploy-Docker-2496ED?logo=docker&logoColor=white)](./docker-compose.yml)
+[![Docker](https://img.shields.io/badge/run-Docker-2496ED?logo=docker&logoColor=white)](./docker-compose.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](./LICENSE)
 
 [What it does](#what-it-does) ·
@@ -124,10 +124,10 @@ Every push and pull request to `main` runs `.github/workflows/agent_quality.yml`
 
 1. `flake8` for syntax errors and undefined names.
 2. `tests/evaluation/run_evals.py` runs the real agent (with mocked scheduler and bot) on a golden dataset in `tests/evaluation/golden_dataset.json`. The cases cover tool calls, refusals, auth guidance without Google credentials and reminder handling.
-3. A judge model scores each answer against the case criteria and returns JSON `{pass, reasoning}`. If the judge is unavailable, a keyword-based heuristic judge gives the verdict instead.
+3. A judge model scores each answer against the case criteria and returns JSON `{pass, reasoning}`. For write tools the agent only drafts the action, so the judge also gets those drafts from the approval queue with their exact arguments and checks what the agent actually tried to do, not just the reply text. If the judge is unavailable, a keyword-based heuristic judge gives the verdict instead.
 4. The build fails if any case fails.
 
-The judge model is set with `LLM_EVAL_MODEL_NAME`, so it can differ from the agent model. On a green build, `deploy.yml` pulls the code on the VPS and restarts it with Docker Compose.
+The judge model is set with `LLM_EVAL_MODEL_NAME`, so it can differ from the agent model.
 
 Beyond the eval, `tests/` has about 190 pytest tests for agents, repositories, services, tools and utils.
 
@@ -197,7 +197,7 @@ superhuman_agent/
 │   ├── evaluation/          # golden dataset and judge pipeline
 │   └── agents/ database/ services/ tools/ utils/
 ├── alembic/                 # migrations
-├── .github/workflows/       # quality gate and VPS deploy
+├── .github/workflows/       # quality gate (lint + LLM-as-a-Judge)
 ├── Dockerfile
 └── docker-compose.yml
 ```

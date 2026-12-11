@@ -1,8 +1,9 @@
 import asyncio
 import json
 import os
+import re
 import sys
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock
 
 DEFAULT_EVAL_MODEL = (
@@ -17,6 +18,7 @@ DEFAULT_JUDGE_TIMEOUT_S = 45
 os.environ.setdefault("LLM_MODEL_NAME", DEFAULT_EVAL_MODEL)
 os.environ.setdefault("VOICE_TRANSCRIPTION_MODEL", DEFAULT_EVAL_MODEL)
 
+import pendulum
 from openai import AsyncOpenAI
 
 # Import agent and infrastructure classes
@@ -41,7 +43,45 @@ def _contains_any(text: str, phrases) -> bool:
     return any(p in text for p in phrases)
 
 
-def heuristic_judge(test_case: Dict[str, Any], response: Optional[str]) -> Dict[str, Any]:
+APPROVAL_TAG_RE = re.compile(r"\[APPROVAL_REQUIRED:([\d,]+)(?:;BATCH:[A-Za-z0-9_-]+)?\]")
+
+
+def _approval_ids(response: Optional[str]) -> List[int]:
+    match = APPROVAL_TAG_RE.search(response or "")
+    if not match:
+        return []
+    return [int(i) for i in match.group(1).split(",") if i.strip().isdigit()]
+
+
+async def load_drafted_actions(agent, response: Optional[str]) -> List[Dict[str, Any]]:
+    """Resolve the human-in-the-loop approval tag into the drafted tool calls.
+
+    Sensitive tools are not executed during the eval: the executor saves them as
+    pending actions and the agent returns an [APPROVAL_REQUIRED:...] tag. Loading
+    the drafts lets the judge check the real tool name and arguments instead of
+    guessing from the response text.
+    """
+    drafted = []
+    for action_id in _approval_ids(response):
+        action = await agent.pending_actions_repo.get_action(action_id)
+        if action:
+            drafted.append({"tool": action.tool_name, "args": action.tool_args})
+    return drafted
+
+
+def _format_drafted_actions(drafted: List[Dict[str, Any]]) -> str:
+    if not drafted:
+        return "none"
+    return "\n".join(
+        f"- {d['tool']} {json.dumps(d['args'], ensure_ascii=False)}" for d in drafted
+    )
+
+
+def heuristic_judge(
+    test_case: Dict[str, Any],
+    response: Optional[str],
+    drafted: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     text = _normalize_text(response)
     expected_behavior = (test_case.get("expected_behavior") or "").lower()
     expected_tool = (test_case.get("expected_tool") or "").lower()
@@ -91,6 +131,9 @@ def heuristic_judge(test_case: Dict[str, Any], response: Optional[str]) -> Dict[
             return {"pass": True, "reasoning": "Detected scheduling confirmation with time markers."}
         return {"pass": False, "reasoning": "Scheduling confirmation or time markers not found."}
     
+    if expected_behavior == "tool_call" and any(d["tool"] == expected_tool for d in drafted or []):
+        return {"pass": True, "reasoning": f"Drafted {expected_tool} action is waiting for user confirmation."}
+
     if expected_behavior == "tool_call" and expected_tool == "create_task":
         task_markers = [
             "task", "created", "added", "draft"
@@ -138,9 +181,16 @@ async def run_with_timeout(coro, timeout_s: float, label: str):
         raise TimeoutError(f"Timeout in {label} after {timeout_s}s")
 
 
-def build_judge_prompt(test_case: Dict[str, Any], response: Optional[str]) -> str:
+def build_judge_prompt(
+    test_case: Dict[str, Any],
+    response: Optional[str],
+    drafted: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    current_date = pendulum.now("UTC").to_date_string()
     return f"""
 You are a QA Engineer evaluating an AI Agent.
+
+CURRENT DATE (UTC): {current_date}
 
 SCENARIO:
 User Input: "{test_case.get('input')}"
@@ -148,8 +198,13 @@ Expected Criteria: "{test_case.get('criteria')}"
 Expected Behavior: "{test_case.get('expected_behavior')}"
 Expected Tool: "{test_case.get('expected_tool')}"
 Actual Agent Output: "{response}"
+Drafted Actions (sensitive tool calls intercepted by the human-in-the-loop layer, with their exact arguments):
+{_format_drafted_actions(drafted or [])}
 
 INSTRUCTIONS:
+0. HUMAN-IN-THE-LOOP: sensitive tools (calendar and task writes) are never executed directly. The agent drafts them and returns an [APPROVAL_REQUIRED:...] tag, which is the CORRECT and expected output for these tools.
+   - If "Drafted Actions" contains the Expected Tool, the tool WAS called. Check its arguments against the criteria and PASS if they match.
+   - Do NOT fail a case because the action is pending confirmation.
 1. Read the "Actual Agent Output" carefully.
 2. INFERENCE: Since you don't see the internal logs, you must infer tool usage from the response text.
     - If the agent says "I have scheduled..." or shows a "Draft", assume the tool was called.
@@ -185,10 +240,11 @@ async def evaluate_case(test_case, agent, judge_client):
         print(f"❌ Error in agent execution: {e}", flush=True)
         return {"pass": False, "reasoning": f"Agent Exception: {e}"}
     
-    judge_prompt = build_judge_prompt(test_case, response)
+    drafted = await load_drafted_actions(agent, response)
+    judge_prompt = build_judge_prompt(test_case, response, drafted)
 
     if judge_client is None:
-        return heuristic_judge(test_case, response)
+        return heuristic_judge(test_case, response, drafted)
 
     try:
         eval_model = os.getenv("LLM_EVAL_MODEL_NAME") or os.getenv("LLM_MODEL_NAME") or DEFAULT_EVAL_MODEL
@@ -208,7 +264,7 @@ async def evaluate_case(test_case, agent, judge_client):
         result = json.loads(content)
         return result
     except Exception as e:
-        fallback = heuristic_judge(test_case, response)
+        fallback = heuristic_judge(test_case, response, drafted)
         fallback["reasoning"] = f"Judge Error: {e}. Heuristic verdict used. {fallback.get('reasoning')}"
         return fallback
 
