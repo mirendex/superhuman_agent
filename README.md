@@ -1,172 +1,171 @@
-# 🧠 LifeOS — Autonomous AI Executive Assistant
+# LifeOS
 
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
+A personal AI assistant in Telegram that plans your day, your goals and your health on top of Google Calendar, Tasks and Fit. Every change to your calendar or task list is shown as a preview and waits for your tap before it runs.
+
+[![Python 3.11](https://img.shields.io/badge/python-3.11-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+![aiogram 3](https://img.shields.io/badge/aiogram-3.x-2CA5E0.svg)
+![LLM-as-a-Judge in CI](https://img.shields.io/badge/CI-LLM--as--a--Judge-success.svg)
 
-A production-ready Telegram AI agent that manages your calendar, goals, and health. Talks to Google APIs, remembers context across sessions, and never takes destructive actions without your explicit confirmation.
+| Food photo to macros, logged to Google Fit | Confirm before any calendar change | Goal to monthly plan |
+|---|---|---|
+| <img src="./docs/assets/demo_nutrition.gif" width="260" alt="Nutrition logging demo"/> | <img src="./docs/assets/demo_hitl.gif" width="260" alt="Human-in-the-loop demo"/> | <img src="./docs/assets/demo_strategist.gif" width="260" alt="Strategist demo"/> |
 
----
+## What it does
 
-## Features
-
-**Multi-agent orchestration** — Core Agent, Strategist, and Health Coach collaborate under a routing layer. Each has its own YAML system prompt and Pydantic-enforced tool schemas.
-
-**Semantic memory (RAG)** — ChromaDB stores past interactions and user facts by vector embedding. The agent recalls relevant context semantically, plus compresses old history automatically to stay within context limits.
-
-**Human-in-the-Loop safety** — Destructive operations (event/task deletion) are never executed directly. They are queued to SQLite and require explicit Telegram Inline Keyboard confirmation.
-
-**Dynamic tool routing** — Tools are assembled per-request based on classified intent (calendar, health, tasks, strategy). Only the relevant subset is sent to the LLM instead of the full 20+ tool list, significantly reducing token usage per call.
-
-**Biometric-aware Health Coach** — Tracks height, weight, and BMI. Dynamically calculates a per-day calorie budget. Also acts as a red-team critic: it audits Strategist plans for health risks before they are presented to the user.
-
-**Selective memory management** — The agent can save categorized user facts, edit or delete individual facts by ID, and wipe all memories related to a topic (e.g., when a goal is abandoned).
-
-**Calendar & Tasks integration** — Full Google Calendar and Google Tasks CRUD, including subtasks and task moving. Before every response the agent pulls today's events and injects current time-of-day (morning / evening / night) into its context.
-
-**LLM-as-a-Judge evaluation** — CI/CD quality gate that scores agent responses against a golden dataset using a separate judge LLM. Fails the build if any test case does not meet the quality threshold.
-
-**Proactive scheduling** — APScheduler triggers reminders and recurring agent self-wakeups via cron. The agent can schedule its own follow-up check-ins mid-conversation.
-
----
-
-## Demos
-
-| | |
-|---|---|
-| Computer vision nutrition logging — photo → macros → Google Fit | <img src="./docs/assets/demo_nutrition.gif" width="320" alt="Nutrition demo"/> |
-| Human-in-the-Loop safety confirmation flow | <img src="./docs/assets/demo_hitl.gif" width="320" alt="HitL demo"/> |
-| Strategic planner — goal → structured monthly roadmap | <img src="./docs/assets/demo_strategist.gif" width="320" alt="Strategist demo"/> |
-
----
+- **Calendar and tasks.** Create, move, shift and batch-reschedule Google Calendar events; full Google Tasks support including subtasks. Finds free slots and checks overlaps before booking.
+- **Goal planning.** A dedicated Strategist agent turns a goal into a goal tree, a phased roadmap and a first-month plan through a short interview.
+- **Health.** Steps, sleep, resting heart rate against a personal 7-day baseline, HRV (RMSSD) and a daily energy score from Google Fit. BMI-based daily calorie budget.
+- **Nutrition from photos.** Send a photo of a meal, get macros back, logged to Google Fit.
+- **Voice messages.** Transcribed and handled like text.
+- **Memory.** Saves facts about you, finds them again by meaning, and lets you edit, delete or forget a whole topic.
+- **Proactive check-ins.** Morning motivation, evening review at your chosen time, weekly and monthly reviews, a weekly burnout check. The agent can also schedule its own follow-up mid-conversation.
 
 ## Architecture
 
 ```mermaid
-graph TD
-    User["Telegram User"]
+flowchart TD
+    U["Telegram user<br/>text / voice / photo"] --> B["aiogram dispatcher<br/>allow-list + logging middleware"]
+    B --> G["Input guardrails"]
+    G --> R["Intent classifier"]
 
-    subgraph Interface["Interface Layer"]
-        Bot["Aiogram Dispatcher"]
-        Mid["Auth & Rate-limit Middlewares"]
-        Bot --> Mid
-    end
+    R -->|"NEW_GOAL or active planning"| S["Strategist agent"]
+    R -->|"calendar, tasks, health,<br/>memory, notifications..."| C["Core agent<br/>tool loop, max 10 turns"]
 
-    subgraph Core["Application Core (DI Container)"]
-        CA["Core Agent — Intent Router"]
-        Strat["Strategist Agent"]
-        Health["Health Coach Agent"]
-        CA --> Strat
-        CA --> Health
-    end
+    S -->|"audit every plan"| H["Health Coach agent"]
+    C -->|"consult_health_specialist"| H
 
-    subgraph Safety["Execution & Safety"]
-        HitL{"HitL Queue"}
-        Exec["Tool Executor"]
-        Jobs["APScheduler"]
-        CA -->|"propose"| HitL
-        HitL -->|"approved"| Exec
-        Jobs --> CA
-    end
+    C --> T["Tool executor"]
+    T -->|"read-only tools"| API["Google Calendar / Tasks / Fit"]
+    T -->|"write tools"| P[("Pending actions<br/>SQLite")]
+    P -->|"user taps Confirm"| T
 
-    subgraph Data["Data Layer"]
-        DB[("SQLite + ChromaDB")]
-        GAPI["Google APIs (OAuth2)"]
-    end
-
-    User <-->|"text / voice / photo"| Bot
-    Mid --> CA
-    CA <--> DB
-    Exec <--> GAPI
+    C <--> M[("Memory<br/>SQLite + ChromaDB")]
+    J["APScheduler jobs"] -->|"system wake-ups"| C
 ```
 
----
+**Routing.** Every message is classified into an intent (`CALENDAR`, `TASKS`, `HEALTH`, `MEMORY`, `NOTIFICATIONS`, `STRATEGY_UPDATE`, `NEW_GOAL`, `CHAT`...). The core agent gets only the tool group for that intent instead of all 30+ tools, which cuts tool-description tokens per call by roughly 60 to 70 percent (`src/tools/definitions.py`).
+
+**Agents.**
+- *Core agent* (`src/agents/core_agent.py`) runs the tool-calling loop.
+- *Strategist* (`src/agents/strategist.py`) is a four-phase state machine: interview, goal hierarchy, roadmap, monthly tactics. Each phase produces a Pydantic model through `instructor`, and the user approves or sends feedback before moving on.
+- *Health Coach* (`src/agents/health_coach.py`) answers health questions and works as a critic: every monthly plan from the Strategist goes through `audit_plan`. If it is not approved, the Strategist regenerates the plan using the critique.
+
+**Memory.** Facts are embedded (`text-embedding-3-small`) and stored in ChromaDB, with a SQLite + numpy fallback when ChromaDB is not installed. Before each reply the agent pulls the user profile, active goals, the last conversation summary and today's calendar. When history grows past a token limit (counted with `tiktoken`), it is summarized in the background after the reply is sent, so the user never waits for it.
+
+## Safety: nothing changes without your tap
+
+Ten write tools (create, update and delete events, batch and day shifts, create, update and delete tasks, subtasks, task moves) never run directly. The executor intercepts them:
+
+```mermaid
+sequenceDiagram
+    participant A as Core agent
+    participant E as Tool executor
+    participant DB as Pending actions
+    participant U as User
+    participant G as Google API
+
+    A->>E: create_calendar_event(args)
+    E->>E: dry run, build preview
+    E->>DB: save draft (dedup by args and batch)
+    E-->>A: requires approval
+    A-->>U: preview + Confirm / Cancel buttons
+    U->>E: Confirm
+    E->>G: execute with the saved args
+```
+
+Drafts from one turn form a batch. The user confirms or cancels each one, and once the whole batch is decided the agent gets the results and continues. Other guardrails in the loop:
+
+- Telegram access limited to one `ALLOWED_USER_ID`.
+- Keyword filter for prompt-injection phrases on input, PII redaction (emails, phone numbers) on output, HTML sanitization of everything sent to Telegram.
+- Loop protection: a warning is injected when the same tool is called three times in one turn, a "you are stuck" prompt at turn 5, a hard stop at turn 10.
+- A circuit breaker on repeated calendar deletions.
+- Pydantic validation of tool arguments before any Google API call.
+
+## Quality gate: LLM-as-a-Judge in CI
+
+Every push and pull request to `main` runs `.github/workflows/agent_quality.yml`:
+
+1. `flake8` for syntax errors and undefined names.
+2. `tests/evaluation/run_evals.py` runs the real agent (with mocked scheduler and bot) on a golden dataset in `tests/evaluation/golden_dataset.json`. The cases cover tool calls, refusals, auth guidance without Google credentials and reminder handling.
+3. A judge model scores each answer against the case criteria and returns JSON `{pass, reasoning}`. If the judge is unavailable, a keyword-based heuristic judge gives the verdict instead.
+4. The build fails if any case fails.
+
+The judge model is set with `LLM_EVAL_MODEL_NAME`, so it can differ from the agent model. On a green build, `deploy.yml` pulls the code on the VPS and restarts it with Docker Compose.
+
+Beyond the eval, `tests/` has about 190 pytest tests for agents, repositories, services, tools and utils.
 
 ## Stack
 
 | Layer | Technology |
 |---|---|
-| AI / Agents | OpenRouter API, `instructor`, ChromaDB |
-| Bot | `aiogram 3.x` |
-| Database | `SQLAlchemy 2.0` async, `aiosqlite`, `Alembic` |
-| Google | Calendar, Tasks, Fit — `google-api-python-client` + OAuth2 |
-| Scheduling | `APScheduler` (SQLite job store) |
-| Audio / Vision | `pydub`, `ffmpeg`, Gemini vision (via OpenRouter) |
+| LLM | OpenRouter (OpenAI-compatible API), `instructor` for structured outputs |
+| Bot | `aiogram` 3 |
+| Storage | SQLAlchemy 2.0 async, `aiosqlite`, Alembic migrations |
+| Memory | ChromaDB, OpenAI embeddings, `tiktoken` |
+| Google | Calendar, Tasks, Fit via `google-api-python-client` and OAuth2 |
+| Scheduling | APScheduler with a SQLite job store |
+| Media | Multimodal LLM for voice and food photos, `pydub` + `ffmpeg` |
+| Prompts | YAML files with hot reload (`src/prompts/`) |
 | Infra | Docker, Docker Compose, GitHub Actions |
-| Testing | `pytest`, `pytest-asyncio`, LLM-as-a-Judge |
+| Tests | `pytest`, `pytest-asyncio`, LLM-as-a-Judge |
 
----
+## Run it
 
-## Quick Start
+You need a Telegram bot token, an OpenRouter (or OpenAI) API key and a Google OAuth client of type Desktop App. All settings are listed in [`.env.example`](./.env.example).
 
-Clone the repo and choose one of the run options below.
-
-- Using a virtualenv (recommended for development):
-
-```powershell
-git clone https://github.com/mirendex/superhuman_agent.git
-cd superhuman_agent
-python -m venv .venv
-.venv\Scripts\Activate.ps1        # PowerShell
-# or: .venv\Scripts\activate.bat  # cmd.exe
-pip install -r requirements.txt
-cp .env.example .env                # fill tokens and Google OAuth credentials
-".venv\Scripts\python.exe" main.py  # run bot locally (or use docker below)
-```
-
-- Using Docker (recommended for quick demo / CI):
+**Docker**
 
 ```bash
-docker-compose up --build -d
+git clone https://github.com/mirendex/superhuman_agent.git
+cd superhuman_agent
+cp .env.example .env   # fill in tokens and Google OAuth credentials
+docker compose up --build -d
 ```
 
-Then send `/auth` to your bot in Telegram to connect your Google account.
+**Local**
 
----
-
-## Testing
-
-Run tests using the virtualenv python to avoid issues with paths that contain spaces (Windows):
-
-```powershell
-.venv\Scripts\python.exe -m pytest tests/ -q
+```bash
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env
+python main.py
 ```
 
-Run the evaluation (LLM-as-a-Judge) separately — it requires an OpenRouter API key in the environment:
+Then send `/auth` to the bot in Telegram to connect your Google account.
 
-```powershell
-".venv\Scripts\python.exe" tests/evaluation/run_evals.py
+**Tests and evals**
+
+```bash
+python -m pytest tests/ -q
+PYTHONPATH=. python tests/evaluation/run_evals.py   # needs OPENROUTER_API_KEY
 ```
 
-Tips:
-- If PowerShell complains about script execution policy, run: `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned`.
-- For CI and Docker, the same test commands work inside the container; prefer Docker for reproducible environments.
-
----
-
-## Project Structure
+## Project structure
 
 ```
 superhuman_agent/
-├── main.py                 # entry point
+├── main.py                  # bot startup, scheduler, graceful shutdown
 ├── src/
-│   ├── agents/             # Core, Strategist, Health Coach
-│   ├── handlers/           # Telegram handlers
-│   ├── services/           # business logic
-│   ├── tools/              # LLM-callable tools + HitL layer
-│   ├── database/           # models, repositories, RAG memory
-│   ├── infrastructure/     # DI container, middlewares, OAuth
-│   ├── prompts/            # YAML system prompts
+│   ├── agents/              # core agent, strategist, health coach
+│   ├── handlers/            # Telegram messages, media, commands, approval callbacks
+│   ├── services/            # voice, nutrition photos, auth, tokens, planning
+│   ├── tools/               # LLM tools, schemas, executor with the approval layer
+│   ├── database/            # models, repositories, memory
+│   ├── infrastructure/      # DI container, middlewares, guardrails, OAuth, vector store
+│   ├── prompts/             # YAML system prompts
+│   ├── jobs.py              # morning, evening, weekly, monthly and burnout jobs
 │   └── utils/
 ├── tests/
-│   ├── evaluation/         # golden dataset + judge pipeline
-│   ├── agents/
-│   └── database/
-├── alembic/
+│   ├── evaluation/          # golden dataset and judge pipeline
+│   └── agents/ database/ services/ tools/ utils/
+├── alembic/                 # migrations
+├── .github/workflows/       # quality gate and VPS deploy
 ├── Dockerfile
-├── docker-compose.yml
-└── .env.example
+└── docker-compose.yml
 ```
 
----
+## License
 
-MIT © 2026
+MIT, see [LICENSE](./LICENSE).
