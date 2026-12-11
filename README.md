@@ -124,7 +124,7 @@ Every push and pull request to `main` runs `.github/workflows/agent_quality.yml`
 
 1. `flake8` for syntax errors and undefined names.
 2. `tests/evaluation/run_evals.py` runs the real agent (with mocked scheduler and bot) on a golden dataset in `tests/evaluation/golden_dataset.json`. The cases cover tool calls, refusals, auth guidance without Google credentials and reminder handling.
-3. A judge model scores each answer against the case criteria and returns JSON `{pass, reasoning}`. For write tools the agent only drafts the action, so the judge also gets those drafts from the approval queue with their exact arguments and checks what the agent actually tried to do, not just the reply text. If the judge is unavailable, a keyword-based heuristic judge gives the verdict instead.
+3. A judge model scores each answer against the case criteria and returns JSON `{pass, reasoning}`. The judge also gets every tool call the agent made, with exact arguments and whether it ran or was drafted for approval, so it checks what the agent actually did, not just the reply text. If the judge is unavailable, a keyword-based heuristic judge gives the verdict instead.
 4. The build fails if any case fails.
 
 The judge model is set with `LLM_EVAL_MODEL_NAME`, so it can differ from the agent model.

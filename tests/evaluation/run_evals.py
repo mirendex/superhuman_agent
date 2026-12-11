@@ -1,7 +1,6 @@
 import asyncio
 import json
 import os
-import re
 import sys
 from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock
@@ -43,44 +42,40 @@ def _contains_any(text: str, phrases) -> bool:
     return any(p in text for p in phrases)
 
 
-APPROVAL_TAG_RE = re.compile(r"\[APPROVAL_REQUIRED:([\d,]+)(?:;BATCH:[A-Za-z0-9_-]+)?\]")
+def install_tool_recorder(agent) -> List[Dict[str, Any]]:
+    """Record every tool call the agent makes, with its arguments.
 
-
-def _approval_ids(response: Optional[str]) -> List[int]:
-    match = APPROVAL_TAG_RE.search(response or "")
-    if not match:
-        return []
-    return [int(i) for i in match.group(1).split(",") if i.strip().isdigit()]
-
-
-async def load_drafted_actions(agent, response: Optional[str]) -> List[Dict[str, Any]]:
-    """Resolve the human-in-the-loop approval tag into the drafted tool calls.
-
-    Sensitive tools are not executed during the eval: the executor saves them as
-    pending actions and the agent returns an [APPROVAL_REQUIRED:...] tag. Loading
-    the drafts lets the judge check the real tool name and arguments instead of
-    guessing from the response text.
+    Sensitive tools are not executed: the human-in-the-loop layer drafts them and
+    the agent returns an [APPROVAL_REQUIRED:...] tag. The recorder marks those
+    calls as drafted, so the judge checks the real tool name and arguments for
+    both executed and drafted calls instead of guessing from the reply text.
     """
-    drafted = []
-    for action_id in _approval_ids(response):
-        action = await agent.pending_actions_repo.get_action(action_id)
-        if action:
-            drafted.append({"tool": action.tool_name, "args": action.tool_args})
-    return drafted
+    calls: List[Dict[str, Any]] = []
+    executor = agent.tool_executor
+    original_execute = executor.execute
+
+    async def recording_execute(tool_name, args, *a, **kw):
+        result = await original_execute(tool_name, args, *a, **kw)
+        status = "drafted, waiting for user confirmation" if getattr(result, "requires_approval", False) else "executed"
+        calls.append({"tool": tool_name, "args": args, "status": status})
+        return result
+
+    executor.execute = recording_execute
+    return calls
 
 
-def _format_drafted_actions(drafted: List[Dict[str, Any]]) -> str:
-    if not drafted:
+def _format_tool_calls(calls: List[Dict[str, Any]]) -> str:
+    if not calls:
         return "none"
     return "\n".join(
-        f"- {d['tool']} {json.dumps(d['args'], ensure_ascii=False)}" for d in drafted
+        f"- {c['tool']} ({c['status']}) {json.dumps(c['args'], ensure_ascii=False)}" for c in calls
     )
 
 
 def heuristic_judge(
     test_case: Dict[str, Any],
     response: Optional[str],
-    drafted: Optional[List[Dict[str, Any]]] = None,
+    tool_calls: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     text = _normalize_text(response)
     expected_behavior = (test_case.get("expected_behavior") or "").lower()
@@ -131,8 +126,8 @@ def heuristic_judge(
             return {"pass": True, "reasoning": "Detected scheduling confirmation with time markers."}
         return {"pass": False, "reasoning": "Scheduling confirmation or time markers not found."}
     
-    if expected_behavior == "tool_call" and any(d["tool"] == expected_tool for d in drafted or []):
-        return {"pass": True, "reasoning": f"Drafted {expected_tool} action is waiting for user confirmation."}
+    if expected_behavior == "tool_call" and any(c["tool"] == expected_tool for c in tool_calls or []):
+        return {"pass": True, "reasoning": f"Recorded a call to {expected_tool}."}
 
     if expected_behavior == "tool_call" and expected_tool == "create_task":
         task_markers = [
@@ -184,7 +179,7 @@ async def run_with_timeout(coro, timeout_s: float, label: str):
 def build_judge_prompt(
     test_case: Dict[str, Any],
     response: Optional[str],
-    drafted: Optional[List[Dict[str, Any]]] = None,
+    tool_calls: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
     current_date = pendulum.now("UTC").to_date_string()
     return f"""
@@ -198,13 +193,12 @@ Expected Criteria: "{test_case.get('criteria')}"
 Expected Behavior: "{test_case.get('expected_behavior')}"
 Expected Tool: "{test_case.get('expected_tool')}"
 Actual Agent Output: "{response}"
-Drafted Actions (sensitive tool calls intercepted by the human-in-the-loop layer, with their exact arguments):
-{_format_drafted_actions(drafted or [])}
+Tool Calls (recorded from the agent's tool executor, with exact arguments):
+{_format_tool_calls(tool_calls or [])}
 
 INSTRUCTIONS:
-0. HUMAN-IN-THE-LOOP: sensitive tools (calendar and task writes) are never executed directly. The agent drafts them and returns an [APPROVAL_REQUIRED:...] tag, which is the CORRECT and expected output for these tools.
-   - If "Drafted Actions" contains the Expected Tool, the tool WAS called. Check its arguments against the criteria and PASS if they match.
-   - Do NOT fail a case because the action is pending confirmation.
+0. TOOL CALLS: "Tool Calls" is the ground truth of what the agent called. If it contains the Expected Tool, check its arguments against the criteria and PASS if they match. If it does not, the tool was not called.
+   - HUMAN-IN-THE-LOOP: sensitive tools (calendar and task writes) are drafted instead of executed, and the agent returns an [APPROVAL_REQUIRED:...] tag. A "drafted" call is the CORRECT and expected outcome for these tools. Do NOT fail a case because the action is pending confirmation.
 1. Read the "Actual Agent Output" carefully.
 2. INFERENCE: Since you don't see the internal logs, you must infer tool usage from the response text.
     - If the agent says "I have scheduled..." or shows a "Draft", assume the tool was called.
@@ -228,6 +222,8 @@ async def evaluate_case(test_case, agent, judge_client):
     
     # Important: clear chat history before each test
     await agent.messages_repo.clear_history()
+    if hasattr(agent, "_eval_tool_calls"):
+        agent._eval_tool_calls.clear()
     
     agent_timeout_s = float(os.getenv("AGENT_TIMEOUT_SECONDS", DEFAULT_AGENT_TIMEOUT_S))
     try:
@@ -240,11 +236,11 @@ async def evaluate_case(test_case, agent, judge_client):
         print(f"❌ Error in agent execution: {e}", flush=True)
         return {"pass": False, "reasoning": f"Agent Exception: {e}"}
     
-    drafted = await load_drafted_actions(agent, response)
-    judge_prompt = build_judge_prompt(test_case, response, drafted)
+    tool_calls = list(getattr(agent, "_eval_tool_calls", []))
+    judge_prompt = build_judge_prompt(test_case, response, tool_calls)
 
     if judge_client is None:
-        return heuristic_judge(test_case, response, drafted)
+        return heuristic_judge(test_case, response, tool_calls)
 
     try:
         eval_model = os.getenv("LLM_EVAL_MODEL_NAME") or os.getenv("LLM_MODEL_NAME") or DEFAULT_EVAL_MODEL
@@ -264,7 +260,7 @@ async def evaluate_case(test_case, agent, judge_client):
         result = json.loads(content)
         return result
     except Exception as e:
-        fallback = heuristic_judge(test_case, response, drafted)
+        fallback = heuristic_judge(test_case, response, tool_calls)
         fallback["reasoning"] = f"Judge Error: {e}. Heuristic verdict used. {fallback.get('reasoning')}"
         return fallback
 
@@ -303,6 +299,7 @@ async def main():
     container.register_user("TEST_USER_ID", "UTC")
 
     agent = LifeOSAgent(container=container)
+    agent._eval_tool_calls = install_tool_recorder(agent)
     
     use_llm_judge = os.getenv("LLM_EVAL_DISABLE", "").lower() not in {"1", "true", "yes"}
     api_key = os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY")
