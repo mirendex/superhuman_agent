@@ -1,15 +1,51 @@
+<div align="center">
+
 # LifeOS
 
-A personal AI assistant in Telegram that plans your day, your goals and your health on top of Google Calendar, Tasks and Fit. Every change to your calendar or task list is shown as a preview and waits for your tap before it runs.
+**A personal AI assistant in Telegram for your calendar, goals and health.**
 
-[![Python 3.11](https://img.shields.io/badge/python-3.11-blue.svg)](https://www.python.org/downloads/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
-![aiogram 3](https://img.shields.io/badge/aiogram-3.x-2CA5E0.svg)
-![LLM-as-a-Judge in CI](https://img.shields.io/badge/CI-LLM--as--a--Judge-success.svg)
+Built on Google Calendar, Tasks and Fit. Every change it wants to make is shown as a preview and waits for your tap.
 
-| Food photo to macros, logged to Google Fit | Confirm before any calendar change | Goal to monthly plan |
-|---|---|---|
-| <img src="./docs/assets/demo_nutrition.gif" width="260" alt="Nutrition logging demo"/> | <img src="./docs/assets/demo_hitl.gif" width="260" alt="Human-in-the-loop demo"/> | <img src="./docs/assets/demo_strategist.gif" width="260" alt="Strategist demo"/> |
+[![Agent Quality Gate](https://github.com/mirendex/superhuman_agent/actions/workflows/agent_quality.yml/badge.svg)](https://github.com/mirendex/superhuman_agent/actions/workflows/agent_quality.yml)
+[![Python 3.11](https://img.shields.io/badge/python-3.11-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
+[![aiogram 3](https://img.shields.io/badge/aiogram-3.x-26A5E4?logo=telegram&logoColor=white)](https://docs.aiogram.dev/)
+[![ChromaDB](https://img.shields.io/badge/memory-ChromaDB-FF6446)](https://www.trychroma.com/)
+[![Docker](https://img.shields.io/badge/deploy-Docker-2496ED?logo=docker&logoColor=white)](./docker-compose.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](./LICENSE)
+
+[What it does](#what-it-does) ·
+[Architecture](#architecture) ·
+[Safety](#safety-nothing-changes-without-your-tap) ·
+[Quality gate](#quality-gate-llm-as-a-judge-in-ci) ·
+[Stack](#stack) ·
+[Run it](#run-it)
+
+</div>
+
+<br/>
+
+<table>
+  <tr>
+    <th align="center">Food photo to macros, logged to Google Fit</th>
+    <th align="center">Confirm before any calendar change</th>
+    <th align="center">Goal to monthly plan</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="./docs/assets/demo_nutrition.gif" width="250" alt="Nutrition logging demo"/></td>
+    <td align="center"><img src="./docs/assets/demo_hitl.gif" width="250" alt="Human-in-the-loop demo"/></td>
+    <td align="center"><img src="./docs/assets/demo_strategist.gif" width="250" alt="Strategist demo"/></td>
+  </tr>
+</table>
+
+## At a glance
+
+| | |
+|---|---|
+| **3 agents** | Core agent, Strategist, Health Coach as plan critic |
+| **30+ tools** | Loaded per intent, not all at once |
+| **10 write tools behind approval** | Dry-run preview, then Confirm or Cancel in Telegram |
+| **LLM-as-a-Judge in CI** | Golden dataset runs on every push and PR to `main` |
+| **~190 tests** | pytest for agents, repositories, services, tools |
 
 ## What it does
 
