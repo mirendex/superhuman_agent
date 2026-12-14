@@ -4,7 +4,7 @@
 
 **A personal AI assistant in Telegram for your calendar, goals and health.**
 
-Built on Google Calendar, Tasks and Fit. Every change it wants to make is shown as a preview and waits for your tap.
+Built on Google Calendar, Tasks and Fit. Safe actions run at once. Changes to your calendar and tasks, and anything that deletes data for good, are shown as a preview and wait for your tap.
 
 [![Agent Quality Gate](https://github.com/mirendex/superhuman_agent/actions/workflows/agent_quality.yml/badge.svg)](https://github.com/mirendex/superhuman_agent/actions/workflows/agent_quality.yml)
 [![Python 3.11](https://img.shields.io/badge/python-3.11-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
@@ -15,8 +15,8 @@ Built on Google Calendar, Tasks and Fit. Every change it wants to make is shown 
 
 [What it does](#what-it-does) ·
 [Architecture](#architecture) ·
-[Safety](#safety-nothing-changes-without-your-tap) ·
-[Quality gate](#quality-gate-llm-as-a-judge-in-ci) ·
+[Safety](#safety-risky-actions-wait-for-your-tap) ·
+[Quality gate](#quality-gate) ·
 [Stack](#stack) ·
 [Run it](#run-it)
 
@@ -43,9 +43,9 @@ Built on Google Calendar, Tasks and Fit. Every change it wants to make is shown 
 |---|---|
 | **3 agents** | Core agent, Strategist, Health Coach as plan critic |
 | **30+ tools** | Loaded per intent, not all at once |
-| **10 write tools behind approval** | Dry-run preview, then Confirm or Cancel in Telegram |
-| **LLM-as-a-Judge in CI** | Golden dataset runs on every push and PR to `main` |
-| **~190 tests** | pytest for agents, repositories, services, tools |
+| **Risk-based approval** | 12 risky tools show a dry-run preview and wait for Confirm or Cancel; safe ones run at once |
+| **200+ tests** | pytest for agents, repositories, services, tools, guardrails; run in CI on every push |
+| **LLM-as-a-Judge** | 11-case golden dataset, run on demand from the Actions tab |
 
 ## What it does
 
@@ -72,8 +72,8 @@ flowchart TD
     C -->|"consult_health_specialist"| H
 
     C --> T["Tool executor"]
-    T -->|"read-only tools"| API["Google Calendar / Tasks / Fit"]
-    T -->|"write tools"| P[("Pending actions<br/>SQLite")]
+    T -->|"read-only and safe tools"| API["Google Calendar / Tasks / Fit"]
+    T -->|"risky tools"| P[("Pending actions<br/>SQLite")]
     P -->|"user taps Confirm"| T
 
     C <--> M[("Memory<br/>SQLite + ChromaDB")]
@@ -89,9 +89,18 @@ flowchart TD
 
 **Memory.** Facts are embedded (`text-embedding-3-small`) and stored in ChromaDB, with a SQLite + numpy fallback when ChromaDB is not installed. Before each reply the agent pulls the user profile, active goals, the last conversation summary and today's calendar. When history grows past a token limit (counted with `tiktoken`), it is summarized in the background after the reply is sent, so the user never waits for it.
 
-## Safety: nothing changes without your tap
+## Safety: risky actions wait for your tap
 
-Ten write tools (create, update and delete events, batch and day shifts, create, update and delete tasks, subtasks, task moves) never run directly. The executor intercepts them:
+Asking for confirmation on every action makes an assistant tiring to use, so tools are split by risk:
+
+| Tier | Tools | What happens |
+|---|---|---|
+| **Read** | list events and tasks, find free slots, health data, memory search | Runs at once |
+| **Safe write** | log a meal or energy level, save a fact, complete a task, schedule or cancel a reminder, update profile settings | Runs at once. Easy to undo, touches nothing shared |
+| **Risky write** | create, update and delete events, batch and day shifts, create, update and delete tasks, subtasks, task moves | Dry-run preview, then Confirm or Cancel |
+| **Destructive** | `forget_topic` (deletes every matching fact), `delete_checkin` | Preview lists exactly what will be deleted, then Confirm or Cancel |
+
+The set of risky tools is `SENSITIVE_TOOLS` in `src/tools/executor.py`. The executor intercepts them:
 
 ```mermaid
 sequenceDiagram
@@ -110,26 +119,34 @@ sequenceDiagram
     E->>G: execute with the saved args
 ```
 
-Drafts from one turn form a batch. The user confirms or cancels each one, and once the whole batch is decided the agent gets the results and continues. Other guardrails in the loop:
+Drafts from one turn form a batch. The user confirms or cancels each one, and once the whole batch is decided the agent gets the results and continues. For `forget_topic` the draft stores the ids of the facts shown in the preview, so Confirm deletes exactly those and nothing saved later. Other guardrails in the loop:
 
 - Telegram access limited to one `ALLOWED_USER_ID`.
-- Keyword filter for prompt-injection phrases on input, PII redaction (emails, phone numbers) on output, HTML sanitization of everything sent to Telegram.
+- Prompt-injection filter on input (English and Russian patterns, after Unicode normalization and removal of zero-width characters).
+- Tool output that reads like instructions (a calendar invite or a task note written by someone else) is marked as untrusted data before it goes back to the model.
+- PII redaction (emails, phone numbers) on output, HTML sanitization of everything sent to Telegram.
 - Loop protection: a warning is injected when the same tool is called three times in one turn, a "you are stuck" prompt at turn 5, a hard stop at turn 10.
-- A circuit breaker on repeated calendar deletions.
+- A sliding-window rate limit on destructive tools, for example at most 5 calendar deletions per minute.
+- Malformed tool-call JSON from the model is sent back as an error to retry, instead of crashing the turn.
 - Pydantic validation of tool arguments before any Google API call.
 
-## Quality gate: LLM-as-a-Judge in CI
+## Quality gate
 
-Every push and pull request to `main` runs `.github/workflows/agent_quality.yml`:
+`.github/workflows/agent_quality.yml` has two jobs.
 
-1. `flake8` for syntax errors and undefined names.
-2. `tests/evaluation/run_evals.py` runs the real agent (with mocked scheduler and bot) on a golden dataset in `tests/evaluation/golden_dataset.json`. The cases cover tool calls, refusals, auth guidance without Google credentials and reminder handling.
-3. A judge model scores each answer against the case criteria and returns JSON `{pass, reasoning}`. The judge also gets every tool call the agent made, with exact arguments and whether it ran or was drafted for approval, so it checks what the agent actually did, not just the reply text. If the judge is unavailable, a keyword-based heuristic judge gives the verdict instead.
-4. The build fails if any case fails.
+**On every push and pull request to `main`** (free, no network calls to models):
+
+1. `flake8` for syntax errors and undefined names in `src` and `tests`.
+2. `pytest` runs 200+ tests for agents, repositories, services, tools, guardrails and the eval harness itself.
+
+**LLM-as-a-Judge, started by hand** from the Actions tab (`run_eval`), because it calls a paid model:
+
+1. `tests/evaluation/run_evals.py` runs the real agent (with mocked scheduler and bot) on the golden dataset in `tests/evaluation/golden_dataset.json`. The 11 cases cover tool calls, which tools must wait for approval and which must run at once, refusals and prompt injection in English and Russian, auth guidance without Google credentials, and reminders.
+2. A judge model scores each answer against the case criteria and returns JSON `{pass, reasoning}`. It also gets every tool call the agent made, with exact arguments and whether it ran or was drafted for approval, so it checks what the agent did, not just the reply text. A reply without a boolean `pass` counts as a judge error.
+3. If the judge fails on a case, a keyword heuristic gives a verdict for the log, but the run is marked incomplete and fails unless `EVAL_ALLOW_HEURISTIC_FALLBACK=1` is set. Without an API key, or with `LLM_EVAL_DISABLE=1`, the whole run uses the heuristic and says so.
+4. The job fails if any case fails.
 
 The judge model is set with `LLM_EVAL_MODEL_NAME`, so it can differ from the agent model.
-
-Beyond the eval, `tests/` has about 190 pytest tests for agents, repositories, services, tools and utils.
 
 ## Stack
 
@@ -197,7 +214,7 @@ superhuman_agent/
 │   ├── evaluation/          # golden dataset and judge pipeline
 │   └── agents/ database/ services/ tools/ utils/
 ├── alembic/                 # migrations
-├── .github/workflows/       # quality gate (lint + LLM-as-a-Judge)
+├── .github/workflows/       # CI: lint + pytest, LLM-as-a-Judge on demand
 ├── Dockerfile
 └── docker-compose.yml
 ```
