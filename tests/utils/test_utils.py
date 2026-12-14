@@ -1,4 +1,3 @@
-import pytest
 from src.utils.html_cleaner import sanitize_html
 from src.infrastructure.security import SecurityGuardrails
 

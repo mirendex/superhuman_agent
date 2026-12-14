@@ -5,7 +5,7 @@ Deliberately free of I/O and Google API calls — making it trivially testable.
 """
 from __future__ import annotations
 
-from typing import Dict, Optional, Tuple
+from typing import Dict, Tuple
 
 import pendulum
 

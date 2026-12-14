@@ -42,7 +42,6 @@ async def _clean_planning_artifacts() -> int:
     Remove temporary JSON dumps (drafts) to prevent them from becoming
     stale "zombie facts" that conflict with approved strategy.
     """
-    memory = get_memory()
     facts_repo, _, _ = _get_repos()
     try:
         return await facts_repo.delete_planning_artifacts()
@@ -98,7 +97,7 @@ async def create_strategy_tool(args: dict):
     # Save roadmap draft
     await memory.save_fact(f"TEMP_ROADMAP: {roadmap.model_dump_json()}", category="planning_temp")
 
-    report = f"🗓 <b>ROADMAP (Monthly Plan)</b>\n\n"
+    report = "🗓 <b>ROADMAP (Monthly Plan)</b>\n\n"
     for phase in roadmap.phases:
         report += f"🗓 <b>{phase.phase_name}</b>\n"
         report += f"   🎯 <i>{phase.description}</i>\n"
@@ -112,8 +111,6 @@ async def save_strategy_tool(args: dict):
     """
     Step 3: Finalize and save.
     """
-    goal_name = args.get("goal_name")
-    memory = get_memory()
     strategist = get_strategist()
     
     # Get hierarchy for final generation
@@ -195,7 +192,7 @@ async def perform_weekly_review_tool(args: dict):
     
     try:
         calendar_data = await GoogleCalendarManager().list_events(start_of_week, days=7)
-    except:
+    except Exception:
         calendar_data = "No calendar access."
 
     current_focus = await memory.get_active_goals_context()

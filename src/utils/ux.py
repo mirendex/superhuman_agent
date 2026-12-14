@@ -77,7 +77,7 @@ class ProgressReporter:
         if self.current_message:
             try:
                 await self.current_message.delete()
-            except:
+            except Exception:
                 pass
         self.current_message = None
         self.last_status = ""
@@ -142,5 +142,5 @@ async def continue_in_same_message(message: Message, base_text: str, system_prom
         logger.error(f"Error continuing dialog: {e}")
         try:
             await message.edit_text(f"{base_text}\n\n⚠️ Agent error: {e}", parse_mode="HTML")
-        except:
+        except Exception:
             pass

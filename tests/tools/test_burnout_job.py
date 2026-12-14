@@ -6,10 +6,9 @@ Tests for weekly_burnout_check_job (Part 3.2):
   - Empty data handling
 """
 
-import json
 import pytest
 import pendulum
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 from src.jobs import weekly_burnout_check_job
 

@@ -1,5 +1,5 @@
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 from src.agents.core_agent import LifeOSAgent
 
 @pytest.mark.asyncio

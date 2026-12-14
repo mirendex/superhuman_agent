@@ -1,6 +1,5 @@
 import pytest
 import pytest_asyncio
-from src.infrastructure.container import init_container
 from src.database.memory import AgentMemory
 from src.database.core import create_engine_and_session
 from src.database.models import Base

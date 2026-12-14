@@ -13,7 +13,6 @@ if TYPE_CHECKING:
     from src.database.repositories import (
         PendingActionsRepository,
         SystemStateRepository,
-        MessagesRepository,
     )
 
 

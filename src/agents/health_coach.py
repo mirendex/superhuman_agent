@@ -1,6 +1,7 @@
 import os
 import json
 import pendulum
+from loguru import logger
 from openai import AsyncOpenAI
 from src.infrastructure.container import ServiceContainer, get_container
 from src.tools.health_tools import GoogleFitManager, log_nutrition_tool, get_health_data_tool
@@ -154,7 +155,7 @@ class HealthCoachAgent:
                 # Keep async-compatible if implementation changes
                 active_cals_str = await self.fit_manager.get_calories_expended(start_day, end_day)
                 active_cals = int(active_cals_str)
-            except:
+            except Exception:
                 active_cals = 500
             
             if weight and height:
@@ -261,7 +262,7 @@ class HealthCoachAgent:
         try:
             recovery = await self.fit_manager.get_recovery_status()
             weight_trend = await self.fit_manager.get_weight_trend()
-        except:
+        except Exception:
             recovery = "No data"
             weight_trend = "No data"
         
@@ -283,5 +284,7 @@ class HealthCoachAgent:
                 messages=[{"role": "user", "content": prompt}]
             )
             return resp.choices[0].message.content
-        except:
+        except Exception as e:
+            # Fail open: a critic outage should not block planning, but it must be visible.
+            logger.warning(f"Health audit unavailable, plan passed without review: {e}")
             return "APPROVED"

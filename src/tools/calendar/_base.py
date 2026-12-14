@@ -10,7 +10,6 @@ import os
 from typing import Optional
 
 from googleapiclient.discovery import build
-from loguru import logger
 
 from src.infrastructure.google_auth import GoogleAuthService
 

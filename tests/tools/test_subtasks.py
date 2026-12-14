@@ -10,7 +10,7 @@ Covers:
 """
 
 import pytest
-from unittest.mock import MagicMock, patch, AsyncMock
+from unittest.mock import MagicMock, patch
 
 from src.tools.calendar_tools import GoogleTasksManager
 from src.tools.executor import ToolExecutor, SENSITIVE_TOOLS, GOOGLE_TOOLS

@@ -1,5 +1,4 @@
 import pytest
-from src.database.dto import FactDTO
 
 @pytest.mark.asyncio
 async def test_user_profile_repository(memory):

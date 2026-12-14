@@ -3,7 +3,7 @@ import sys
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from src.services.voice_service import VoiceService, MAX_VOICE_SECONDS, _MIME_TO_FORMAT
+from src.services.voice_service import VoiceService, MAX_VOICE_SECONDS
 
 
 # ---------------------------------------------------------------------------

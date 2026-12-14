@@ -1,4 +1,3 @@
-import pytest
 
 import src.services.token_service as token_module
 from src.services.token_service import TokenService

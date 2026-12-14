@@ -1,9 +1,8 @@
 import os
 import time
-import json
 import asyncio
 import pendulum
-from typing import Literal, Optional
+from typing import Literal
 from pydantic import BaseModel, Field
 from googleapiclient.discovery import build
 from loguru import logger

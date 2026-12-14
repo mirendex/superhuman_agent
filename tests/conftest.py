@@ -1,5 +1,4 @@
 import os
-import pytest
 import pytest_asyncio
 import sys
 from pathlib import Path

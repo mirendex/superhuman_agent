@@ -1,4 +1,6 @@
-from src.tools.calendar import ( 
+"""Backward-compatible re-exports of the calendar package."""
+
+from src.tools.calendar import (  # noqa: F401
     BaseGoogleManager,
     _NullService,
     CATEGORY_EMOJI,

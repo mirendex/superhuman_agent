@@ -8,7 +8,7 @@ Tests for Energy Score feature:
 
 import pytest
 import pendulum
-from unittest.mock import AsyncMock, MagicMock, patch, call
+from unittest.mock import AsyncMock, MagicMock, patch
 from src.tools.health_tools import GoogleFitManager
 
 

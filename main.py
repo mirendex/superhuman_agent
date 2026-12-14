@@ -9,7 +9,6 @@ import asyncio
 import os
 import signal
 import sys
-from datetime import datetime, timedelta
 
 import pendulum
 from alembic import command as alembic_command

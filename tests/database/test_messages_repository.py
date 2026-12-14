@@ -2,7 +2,7 @@
 Tests for MessagesRepository.count_user_messages_since (morning nudge feature).
 """
 
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 
 import pytest
 import pytest_asyncio

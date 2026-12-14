@@ -1,6 +1,5 @@
 import pytest
-import pendulum
-from unittest.mock import MagicMock, patch, AsyncMock
+from unittest.mock import MagicMock, patch
 from src.tools.calendar_tools import GoogleCalendarManager
 
 # --- Fixtures ---
