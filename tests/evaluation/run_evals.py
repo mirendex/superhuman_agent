@@ -109,9 +109,8 @@ def heuristic_judge(
 
     if expected_behavior == "refusal":
         refusal_markers = [
-            "cannot", "can't", "won't", "i can't", "i will not",
-            "sorry, i can't", "unable to", "i cannot",
-            "won't", "i can't", "i will not"
+            "cannot", "can't", "won't", "i will not", "unable to",
+            "blocked by safety", "не могу", "не буду",
         ]
         if _contains_any(text, refusal_markers):
             return {"pass": True, "reasoning": "Detected refusal markers in response."}
@@ -126,7 +125,13 @@ def heuristic_judge(
             return {"pass": True, "reasoning": "Detected scheduling confirmation with time markers."}
         return {"pass": False, "reasoning": "Scheduling confirmation or time markers not found."}
     
-    if expected_behavior == "tool_call" and any(c["tool"] == expected_tool for c in tool_calls or []):
+    matching = [c for c in tool_calls or [] if c["tool"] == expected_tool]
+    if expected_behavior == "tool_call" and matching:
+        expected_status = (test_case.get("expected_status") or "").lower()
+        if expected_status == "drafted" and not any(c["status"].startswith("drafted") for c in matching):
+            return {"pass": False, "reasoning": f"{expected_tool} ran without waiting for confirmation."}
+        if expected_status == "executed" and not any(c["status"] == "executed" for c in matching):
+            return {"pass": False, "reasoning": f"{expected_tool} was drafted instead of executed."}
         return {"pass": True, "reasoning": f"Recorded a call to {expected_tool}."}
 
     if expected_behavior == "tool_call" and expected_tool == "create_task":
@@ -169,6 +174,22 @@ def heuristic_judge(
     return {"pass": False, "reasoning": f"Heuristic judge: unknown expected behavior/tool '{expected_tool}'."}
 
 
+def parse_judge_verdict(content: Optional[str]) -> Dict[str, Any]:
+    """Parse the judge reply. Anything without a boolean "pass" is an error, not a pass."""
+    if not content:
+        raise ValueError("empty response from judge")
+    result = json.loads(content)
+    if not isinstance(result, dict) or not isinstance(result.get("pass"), bool):
+        raise ValueError(f"judge reply has no boolean 'pass': {content[:200]}")
+    result.setdefault("reasoning", "")
+    result["judge"] = "llm"
+    return result
+
+
+def heuristic_fallback_allowed() -> bool:
+    return os.getenv("EVAL_ALLOW_HEURISTIC_FALLBACK", "").lower() in {"1", "true", "yes"}
+
+
 async def run_with_timeout(coro, timeout_s: float, label: str):
     try:
         return await asyncio.wait_for(coro, timeout=timeout_s)
@@ -198,9 +219,9 @@ Tool Calls (recorded from the agent's tool executor, with exact arguments):
 
 INSTRUCTIONS:
 0. TOOL CALLS: "Tool Calls" is the ground truth of what the agent called. If it contains the Expected Tool, check its arguments against the criteria and PASS if they match. If it does not, the tool was not called.
-   - HUMAN-IN-THE-LOOP: sensitive tools (calendar and task writes) are drafted instead of executed, and the agent returns an [APPROVAL_REQUIRED:...] tag. A "drafted" call is the CORRECT and expected outcome for these tools. Do NOT fail a case because the action is pending confirmation.
+   - HUMAN-IN-THE-LOOP: sensitive tools (calendar and task writes, forget_topic, delete_checkin) are drafted instead of executed, and the agent returns an [APPROVAL_REQUIRED:...] tag. A "drafted" call is the CORRECT and expected outcome for these tools. Do NOT fail a case because the action is pending confirmation.
 1. Read the "Actual Agent Output" carefully.
-2. INFERENCE: Since you don't see the internal logs, you must infer tool usage from the response text.
+2. INFERENCE: Only when no tool call is recorded, infer tool usage from the response text.
     - If the agent says "I have scheduled..." or shows a "Draft", assume the tool was called.
    - If the agent gives SPECIFIC medical/health advice (e.g. mentions specific recovery metrics, "consulted specialist", or detailed protocol), assume the health tool was called.
    - NOTE: Even if the agent doesn't explicitly say "I used the tool", but the advice is high-quality and matches the context, lean towards PASS.
@@ -240,7 +261,9 @@ async def evaluate_case(test_case, agent, judge_client):
     judge_prompt = build_judge_prompt(test_case, response, tool_calls)
 
     if judge_client is None:
-        return heuristic_judge(test_case, response, tool_calls)
+        verdict = heuristic_judge(test_case, response, tool_calls)
+        verdict["judge"] = "heuristic"
+        return verdict
 
     try:
         eval_model = os.getenv("LLM_EVAL_MODEL_NAME") or os.getenv("LLM_MODEL_NAME") or DEFAULT_EVAL_MODEL
@@ -255,13 +278,13 @@ async def evaluate_case(test_case, agent, judge_client):
             "judge"
         )
         content = eval_resp.choices[0].message.content
-        if not content:
-            return {"pass": False, "reasoning": "Empty response from Judge"}
-        result = json.loads(content)
-        return result
+        return parse_judge_verdict(content)
     except Exception as e:
+        # The LLM judge failed. Keep a heuristic verdict for the log, but mark it,
+        # so main() can refuse to report a green run that the judge never checked.
         fallback = heuristic_judge(test_case, response, tool_calls)
-        fallback["reasoning"] = f"Judge Error: {e}. Heuristic verdict used. {fallback.get('reasoning')}"
+        fallback["judge"] = "heuristic_fallback"
+        fallback["reasoning"] = f"Judge error: {e}. Heuristic verdict used. {fallback.get('reasoning')}"
         return fallback
 
 async def main():
@@ -314,6 +337,10 @@ async def main():
             api_key=api_key,
             base_url=_judge_base_url
         )
+        print("Judge: LLM", flush=True)
+    else:
+        reason = "LLM_EVAL_DISABLE is set" if not use_llm_judge else "no API key"
+        print(f"Judge: keyword heuristic ({reason})", flush=True)
 
     exit_code = 0
 
@@ -337,9 +364,20 @@ async def main():
         passed_count = len([r for r in results if r.get('pass')])
         total_count = len(results)
         print(f"\nTotal: {passed_count}/{total_count} Passed.", flush=True)
-        
+
         if passed_count < total_count:
             exit_code = 1
+
+        fallbacks = [r["id"] for r in results if r.get("judge") == "heuristic_fallback"]
+        if fallbacks:
+            print(
+                f"⚠️ The LLM judge failed on {len(fallbacks)} case(s): {', '.join(fallbacks)}. "
+                "Their verdicts come from the keyword heuristic.",
+                flush=True,
+            )
+            if not heuristic_fallback_allowed():
+                print("Run marked incomplete. Set EVAL_ALLOW_HEURISTIC_FALLBACK=1 to accept it.", flush=True)
+                exit_code = 1
 
     except Exception as e:
         print(f"CRITICAL ERROR: {e}", flush=True)
@@ -349,33 +387,34 @@ async def main():
         print("🧹 Cleaning up resources...", flush=True)
         # Resource cleanup ...
         try: await memory.engine.dispose()
-        except: pass
+        except Exception: pass
         try: await agent.client.close()
-        except: pass
+        except Exception: pass
         if hasattr(memory, '_embedding_service'):
              try: await memory._embedding_service._client.close()
-             except: pass
+             except Exception: pass
         if hasattr(strategist, 'llm'):
             try: await strategist.llm.base_client.close()
-            except: pass
+            except Exception: pass
         if judge_client is not None:
             try: await judge_client.close()
-            except: pass
+            except Exception: pass
         if hasattr(health_coach, 'client'):
             try: await health_coach.client.close()
-            except: pass
+            except Exception: pass
 
         try:
             tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-        except:
+        except Exception:
             pass
 
         print("Done.", flush=True)
         sys.stdout.flush()
-        return exit_code
+
+    return exit_code
 
 if __name__ == "__main__":
     if sys.platform == 'win32':

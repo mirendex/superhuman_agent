@@ -5,35 +5,66 @@ on:
     branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
+  workflow_dispatch:
+    inputs:
+      run_eval:
+        description: "Run the LLM-as-a-judge eval (paid OpenRouter calls)"
+        type: boolean
+        default: false
 
 jobs:
-  quality-gate:
+  tests:
+    runs-on: ubuntu-latest
+    env:
+      USER_TIMEZONE: "UTC"
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+        cache: pip
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+
+    - name: Static analysis
+      run: flake8 src tests --count --select=E9,F63,F7,F82 --show-source --statistics
+
+    - name: Unit and integration tests (no network, no paid calls)
+      env:
+        PYTHONPATH: .
+      run: pytest -q
+
+  eval:
+    # The eval calls a real model for the agent and for the judge, so it costs money.
+    # It runs only when started by hand from the Actions tab.
+    if: github.event_name == 'workflow_dispatch' && inputs.run_eval
+    needs: tests
     runs-on: ubuntu-latest
     env:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       USER_TIMEZONE: "UTC"
       LLM_MODEL_NAME: ${{ secrets.LLM_MODEL_NAME }}
       VOICE_TRANSCRIPTION_MODEL: ${{ secrets.VOICE_TRANSCRIPTION_MODEL }}
-      
     steps:
-    - uses: actions/checkout@v3
-    
+    - uses: actions/checkout@v4
+
     - name: Set up Python
-      uses: actions/setup-python@v4
+      uses: actions/setup-python@v5
       with:
         python-version: "3.11"
-        
-    - name: Install Dependencies
+        cache: pip
+
+    - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
         pip install -r requirements.txt
-        
-    - name: Run Static Analysis (Linting)
-      run: |
-        pip install flake8
-        flake8 src --count --select=E9,F63,F7,F82 --show-source --statistics
-        
-    - name: Run Agent Evaluation (LLM-as-a-Judge)
+
+    - name: Agent evaluation (LLM-as-a-judge)
       env:
-        PYTHONPATH: .  # IMPORTANT: this makes the src folder visible to tests
+        PYTHONPATH: .
       run: python tests/evaluation/run_evals.py
