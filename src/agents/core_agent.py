@@ -270,7 +270,7 @@ class LifeOSAgent:
             intent = data.get("intent", "CHAT")
             logger.debug(f"📌 Intent classified: {intent!r} for {user_text[:60]!r}")
             return intent
-        except:
+        except Exception:
             return "CHAT"
 
     # --- Updated method in LifeOSAgent ---
@@ -298,7 +298,7 @@ class LifeOSAgent:
                 days=2, 
                 max_events=12
             )
-        except: 
+        except Exception:
             today_ev = "No data."
 
         # 2. Energy Score — inject once per day, starting from 5:00 AM
@@ -521,7 +521,16 @@ class LifeOSAgent:
                 if not self.security.validate_tool_usage(fn_name):
                     res = "Circuit Breaker Blocked: Too many requests."
                 else:
-                    args = json.loads(tool.function.arguments)
+                    try:
+                        args = json.loads(tool.function.arguments or "{}")
+                    except json.JSONDecodeError as e:
+                        # Let the model fix its own arguments instead of failing the whole reply.
+                        logger.warning(f"Invalid JSON arguments for {fn_name}: {e}")
+                        messages.append({
+                            "role": "tool", "tool_call_id": tool.id, "name": fn_name,
+                            "content": f"Error: arguments are not valid JSON ({e}). Call the tool again with valid JSON.",
+                        })
+                        continue
 
                     if self.tool_executor.is_sensitive_tool(fn_name) and current_batch_id is None:
                         current_batch_id = uuid.uuid4().hex
@@ -555,15 +564,17 @@ class LifeOSAgent:
                             final_resp = await self._safe_api_call(
                                 model=self.model, messages=messages, max_tokens=100
                             )
-                            comment = final_resp.choices[0].message.content.strip()
-                        except:
+                            comment = (final_resp.choices[0].message.content or "").strip()
+                        except Exception as e:
+                            logger.warning(f"Nutrition comment failed: {e}")
                             comment = ""
                         full_response = f"{res}\n\n💬 {comment}" if comment else res
                         await self.messages_repo.add_message({"role": "assistant", "content": full_response})
                         return sanitize_html(full_response)
                 
                 if exec_result is None or not exec_result.requires_approval:
-                    messages.append({"role": "tool", "tool_call_id": tool.id, "name": fn_name, "content": str(res)})
+                    content = self.security.mark_untrusted_tool_output(fn_name, str(res))
+                    messages.append({"role": "tool", "tool_call_id": tool.id, "name": fn_name, "content": content})
 
             if approval_ids:
                 logger.info("⏸️ Stopping agent loop for user confirmation.")
