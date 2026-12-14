@@ -82,6 +82,18 @@ class FactsRepository(BaseRepository):
             result = await s.execute(stmt)
             return [row[0] for row in result.all()]
 
+    async def get_fact_texts(self, fact_ids: List[int]) -> List[Tuple[int, str]]:
+        if not fact_ids:
+            return []
+        async with self._session() as s:
+            stmt = (
+                select(UserFact.id, UserFact.fact_text)
+                .where(UserFact.id.in_(fact_ids))
+                .order_by(UserFact.id.asc())
+            )
+            result = await s.execute(stmt)
+            return [(row[0], row[1]) for row in result.all()]
+
     async def delete_facts_by_ids(self, fact_ids: List[int]) -> int:
         if not fact_ids:
             return 0

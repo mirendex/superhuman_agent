@@ -73,7 +73,7 @@ def _build_status_line(tool_name: str, preview: str, action: str) -> str:
         verb = "Created"
     elif "update" in tool_name or "batch" in tool_name or "shift" in tool_name:
         verb = "Updated"
-    elif "delete" in tool_name:
+    elif "delete" in tool_name or "forget" in tool_name:
         verb = "Deleted"
     else:
         verb = "Confirmed"

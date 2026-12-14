@@ -6,8 +6,7 @@ Uses async DB operations for non-blocking behavior.
 import json
 import asyncio
 
-from src.utils.logger import logger
-from typing import List, Optional, Dict, Any, Callable
+from typing import List, Optional, Any, Callable
 
 from src.database.core import create_engine_and_session
 from src.infrastructure.vector_store import VectorStoreProtocol
@@ -26,7 +25,6 @@ from src.database.repositories import (
 from src.database.dto import (
     TextResult,
     FactsListDTO,
-    FactDTO,
 )
 from src.services.profile_service import UserProfileService
 from src.services.token_service import TokenService
@@ -309,6 +307,28 @@ class AgentMemory:
         if old_text:
             return TextResult(f"✏️ Fact updated.\nBefore: {old_text}\nAfter: {new_text}")
         return TextResult(f"⚠️ Fact with ID {fact_id} not found.")
+
+    async def find_facts_by_topic(self, topic: str, threshold: float = 0.85) -> List[tuple[int, str]]:
+        """Return (id, text) of the facts that forget_topic would delete."""
+        await self._ensure_initialized()
+        if not self.facts_repo:
+            return []
+        query_vec = await self._get_embedding(topic)
+        if not query_vec:
+            return []
+        fact_ids = await self.facts_repo.search_fact_ids(query_vec, min_score=threshold)
+        return await self.facts_repo.get_fact_texts(fact_ids)
+
+    async def delete_facts_by_ids(self, fact_ids: List[int], topic: str) -> TextResult:
+        """Delete exactly the given facts (the ones shown in the approval preview)."""
+        await self._ensure_initialized()
+        if not self.facts_repo or not fact_ids:
+            return TextResult(f"🤷‍♂️ No facts found for topic '{topic}'.")
+        existing = await self.facts_repo.get_fact_texts(fact_ids)
+        deleted_count = await self.facts_repo.delete_facts_by_ids([fid for fid, _ in existing])
+        if deleted_count == 0:
+            return TextResult(f"🤷‍♂️ No facts found for topic '{topic}'.")
+        return TextResult(f"🗑 Deleted {deleted_count} facts for topic '{topic}'.")
 
     async def delete_facts_by_topic(self, topic: str, threshold: float = 0.85) -> TextResult:
         """Delete facts by topic."""

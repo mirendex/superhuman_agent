@@ -70,7 +70,7 @@ async def manage_memory_tool(args: dict):
     # Guard against non-numeric IDs
     try:
         f_id = int(fact_id)
-    except:
+    except Exception:
         return "⚠️ Error: fact ID must be a number."
 
     if action == "delete":
@@ -84,17 +84,37 @@ async def manage_memory_tool(args: dict):
     
     return "⚠️ Unknown action. Use 'delete' or 'edit'."
 
-async def forget_topic_tool(args: dict):
+FORGET_PREVIEW_LIMIT = 5
+
+
+async def forget_topic_tool(args: dict, dry_run: bool = False):
     """
     Strong forgetting tool. Deletes all memories related to a topic.
     Use when a user cancels a goal (e.g., "I don't want to learn guitar anymore").
+
+    Deletion can't be undone, so it goes through approval. The dry run finds the
+    matching facts and stores their ids in args, so the confirmed action deletes
+    exactly what the preview showed, even if new facts were saved in between.
     """
     memory = get_container().memory
     topic = args.get("topic")
     if not topic:
         return "⚠️ Provide topic."
-    
-    # Optional safeguard: archive removed facts to a log file if needed
+
+    if dry_run:
+        facts = await memory.find_facts_by_topic(topic)
+        if not facts:
+            return f"⚠️ No facts found for topic '{topic}'."
+        args["fact_ids"] = [fid for fid, _ in facts]
+        lines = [f"🧠 Forget {len(facts)} facts about '{topic}'"]
+        lines += [f"• {text}" for _, text in facts[:FORGET_PREVIEW_LIMIT]]
+        if len(facts) > FORGET_PREVIEW_LIMIT:
+            lines.append(f"…and {len(facts) - FORGET_PREVIEW_LIMIT} more")
+        return "\n".join(lines)
+
+    fact_ids = args.get("fact_ids")
+    if fact_ids:
+        return await memory.delete_facts_by_ids([int(i) for i in fact_ids], topic)
     return await memory.delete_facts_by_topic(topic)
 
 async def get_full_profile_tool(args):

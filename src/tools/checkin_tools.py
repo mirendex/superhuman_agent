@@ -61,13 +61,23 @@ async def create_checkin_tool(args: dict):
     )
 
 
-async def delete_checkin_tool(args: dict):
+async def delete_checkin_tool(args: dict, dry_run: bool = False):
     repo = _get_repo()
 
     try:
         checkin_id = int(args.get("checkin_id"))
     except (TypeError, ValueError):
         return "⚠️ checkin_id must be an integer."
+
+    if dry_run:
+        checkin = await repo.get_checkin(checkin_id)
+        if checkin is None:
+            return f"⚠️ Check-in {checkin_id} not found."
+        return (
+            f"🗑 Delete check-in #{checkin_id}\n"
+            f"⏰ {checkin.cron_schedule}\n"
+            f"💬 {checkin.context}"
+        )
 
     success = await repo.delete_checkin(checkin_id)
     if success:

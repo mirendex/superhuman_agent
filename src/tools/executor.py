@@ -23,7 +23,6 @@ from src.tools.calendar_tools import (
     batch_update_schedule_tool,
     shift_day_schedule_tool,
     find_calendar_slots_tool,
-    get_calendar_density_tool,
     evaluate_schedule_drain_tool,
     # Tasks API
     list_tasks_tool,
@@ -31,8 +30,6 @@ from src.tools.calendar_tools import (
     update_task_tool,
     delete_task_tool,
     complete_task_tool,
-    list_task_lists_tool,
-    # Subtask API
     create_subtask_tool,
     list_subtasks_tool,
     move_task_tool,
@@ -112,6 +109,9 @@ SENSITIVE_TOOLS = {
     # Subtasks
     "create_subtask",
     "move_task",
+    # Local data that can't be restored once deleted
+    "forget_topic",
+    "delete_checkin",
 }
 
 # Tools requiring connected Google integration

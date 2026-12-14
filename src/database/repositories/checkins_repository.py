@@ -27,6 +27,10 @@ class CheckinsRepository(BaseRepository):
             result = await s.execute(select(AgentCheckIn).order_by(AgentCheckIn.id.asc()))
             return list(result.scalars().all())
 
+    async def get_checkin(self, checkin_id: int) -> AgentCheckIn | None:
+        async with self._session() as s:
+            return await s.get(AgentCheckIn, checkin_id)
+
     async def update_checkin(self, checkin_id: int, **kwargs) -> bool:
         async with self._session() as s:
             stmt = (
