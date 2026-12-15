@@ -87,7 +87,7 @@ def test_circuit_breaker_window_slides():
         clock.now = 1000.0 + i * 10  # calls at 0, 10, 20, 30, 40 s
         assert guard.validate_tool_usage("delete_task") is True
 
-    clock.now = 1055.0  # the call at 0 s left the window, the rest are still in it
+    clock.now = 1061.0  # the call at 0 s left the window, the rest are still in it
     assert guard.validate_tool_usage("delete_task") is True
     assert guard.validate_tool_usage("delete_task") is False
 
